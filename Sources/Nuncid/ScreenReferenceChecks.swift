@@ -61,6 +61,42 @@ enum ScreenReferenceChecks {
         }
         let clippedAEON = OCRContextFragment(text: "https://aeon.barta.cm/p/NUNCID/NUNCID-111", lineIndex: 0, order: 0, endClipped: true)
         check(ScreenReferenceClassifier.classify(.init(fragments: [clippedAEON])).flatMap(\.lookupSpecs).isEmpty, "clipped AEON link does not dispatch")
+        let ambiguous = "https://github.com/example/project/pul1/42"
+        check(specs(ambiguous).isEmpty, "a malformed path alone cannot trigger a lookup")
+        check(PullURLCheck.onlyCandidate(in: ["PR #42", ambiguous]) == 1, "find the suspect line")
+        check(PullURLCheck.onlyCandidate(in: [ambiguous, "https://github.com/other/project/pul1/42"]) == nil,
+              "do not make one of two possible repositories look unique")
+        let tallBounds = CGRect(x: 0.1, y: 0.90, width: 0.4, height: 0.02)
+        func confirmation(_ text: String, height: CGFloat = 1_000, scale: CGFloat = 2,
+                          bounds: CGRect? = nil) -> PullURLCheck? {
+            PullURLCheck(text: text, bounds: bounds ?? tallBounds,
+                         capture: CGSize(width: 1_000, height: height),
+                         pixels: CGSize(width: 1_000 * scale, height: height * scale))
+        }
+        let exact = "https://github.com/example/project/pull/42"
+        for text in [exact, "https://example.org/?next=" + ambiguous, ambiguous + ".txt",
+                     "https://github.com.evil.example/example/project/pul1/42", ambiguous + " another"] {
+            check(confirmation(text) == nil, "only a standalone GitHub path is eligible for a second read")
+        }
+        check(confirmation(ambiguous, height: 300) == nil, "ordinary tiles are never reread")
+        check(confirmation(ambiguous, bounds: CGRect(x: 0, y: 0.9, width: 0.4, height: 0.02)) == nil,
+              "edge-clipped URL cannot be confirmed")
+        for scale: CGFloat in [1, 2] {
+            let probe = confirmation(ambiguous, scale: scale)
+            check(probe?.crop == CGRect(x: 0, y: 0, width: 620 * scale, height: 300 * scale),
+                  "top-left crop stays inside the same image")
+            let same = CGRect(x: 100.0 / 620, y: 200.0 / 300, width: 400.0 / 620, height: 20.0 / 300)
+            check(probe?.confirms(exact, bounds: same) == true, "second reading confirms full URL at source position")
+            check(probe?.confirms(exact, bounds: same.offsetBy(dx: 0, dy: -0.10)) == false, "reject a nearby line")
+            for text in [ambiguous, exact + "0", "https://github.com/other/project/pull/42",
+                         "https://github.com/example/project/actions/runs/42"] {
+                check(probe?.confirms(text, bounds: same) == false, "host, path, owner, repo and ID must agree")
+            }
+            let owner = confirmation("https://github.com/pul1/project/pul1/42", scale: scale)
+            check(owner?.confirms("https://github.com/pul1/project/pull/42", bounds: same) == true
+                  && owner?.confirms("https://github.com/pull/project/pull/42", bounds: same) == false,
+                  "an owner named pul1 must remain unchanged")
+        }
         check(specs("https://github.com/example/project/pull/42") == [.pullRequest(number: 42, repo: "example/project")], "PR URL")
         check(specs("https://github.com/example/project/actions/runs/34000001234") == [.workflowRun(id: 34000001234, repo: "example/project")], "run URL")
         check(specs("gh run view 34000001234 --repo example/project --json jobs --jq '.jobs[0]' --attempt 2") == [.workflowRun(id: 34000001234, repo: "example/project")], "run argv and non-ID flag values")

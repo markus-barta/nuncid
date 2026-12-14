@@ -131,6 +131,53 @@ struct RecognizedTextFragment: Hashable, Sendable {
     }
 }
 
+/// Large context reads can confuse the last "l" in a GitHub pull URL
+/// with "1". Only accept an independent, complete reading at the same
+/// position in a tile of the original image. Never infer a URL from a typo.
+struct PullURLCheck {
+    private static let ambiguous = try! NSRegularExpression(
+        pattern: #"\Ahttps://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/pul1/[0-9]+\z"#
+    )
+
+    // Checking only the first of two suspect lines could make its repository
+    // look unique and lend it to an otherwise ambiguous PR mention.
+    static func onlyCandidate(in lines: [String]) -> Int? {
+        let indices = lines.indices.filter { lines[$0].contains("/pul1/") }
+        return indices.count == 1 ? indices[0] : nil
+    }
+
+    let crop: CGRect
+    private let line: CGRect
+    private let expected: String
+
+    init?(text: String, bounds: CGRect, capture: CGSize, pixels: CGSize) {
+        guard capture.height > 300, capture.width > 0, let path = text.range(of: "/pul1/", options: .backwards),
+              Self.ambiguous.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil else { return nil }
+        // Vision uses a bottom-left origin, CGImage cropping a top-left origin.
+        line = Self.pixelRect(bounds, in: CGRect(origin: .zero, size: pixels))
+        let width = min(pixels.width, 620 * pixels.width / capture.width)
+        let height = 300 * pixels.height / capture.height
+        crop = CGRect(x: min(max(0, line.midX - width / 2), pixels.width - width),
+                      y: min(max(0, line.midY - height / 2), pixels.height - height),
+                      width: width, height: height).integral
+        guard !line.isEmpty, crop.insetBy(dx: 2, dy: 2).contains(line) else { return nil }
+        expected = text.replacingCharacters(in: path, with: "/pull/")
+    }
+
+    private static func pixelRect(_ box: CGRect, in image: CGRect) -> CGRect {
+        CGRect(x: image.minX + box.minX * image.width, y: image.minY + (1 - box.maxY) * image.height,
+               width: box.width * image.width, height: box.height * image.height)
+    }
+
+    func confirms(_ text: String, bounds: CGRect) -> Bool {
+        guard text == expected else { return false }
+        let other = Self.pixelRect(bounds, in: crop)
+        let overlap = line.intersection(other)
+        let largerArea = max(line.width * line.height, other.width * other.height)
+        return !overlap.isNull && overlap.width * overlap.height > 0.6 * largerArea
+    }
+}
+
 actor ScreenOCR {
     private static let identifierRegex = try! NSRegularExpression(
         pattern: #"[A-Za-z][A-Za-z0-9]{1,31}-[0-9]+|#[0-9]+|[0-9]+(?:\.[0-9]+){2,}|[0-9]+"#
@@ -157,23 +204,33 @@ actor ScreenOCR {
             [.boundsIgnoreFraming, .bestResolution]
         ) else { return [] }
 
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["en-US", "de-DE"]
-        request.usesLanguageCorrection = false
-        request.minimumTextHeight = 0.018
-        do { try VNImageRequestHandler(cgImage: image).perform([request]) } catch { return [] }
-
+        let observations = observe(image)
+        guard !Task.isCancelled else { return [] }
+        let target = plan.rect.height > 300 ? PullURLCheck.onlyCandidate(in: observations.map {
+            $0.topCandidates(1).first?.string ?? ""
+        }) : nil
         let focus = plan.normalizedFocus
-        return (request.results ?? []).compactMap { observation -> (RecognizedTextFragment, CGFloat)? in
+        return observations.enumerated().compactMap { index, observation -> (RecognizedTextFragment, CGFloat)? in
             guard let candidate = observation.topCandidates(1).first else { return nil }
             let normalizedBounds = observation.boundingBox.standardized
+            var text = candidate.string
+            if index == target, !Task.isCancelled,
+               let check = PullURLCheck(text: text, bounds: normalizedBounds, capture: plan.rect.size,
+                                        pixels: CGSize(width: image.width, height: image.height)),
+               let crop = image.cropping(to: check.crop) {
+                for line in observe(crop) {
+                    if let reading = line.topCandidates(1).first, check.confirms(reading.string, bounds: line.boundingBox) {
+                        text = reading.string
+                        break
+                    }
+                }
+            }
             let fragment = RecognizedTextFragment(
-                text: candidate.string,
+                text: text,
                 confidence: candidate.confidence,
                 normalizedBounds: normalizedBounds,
                 screenBounds: plan.appKitRect(forVisionNormalized: normalizedBounds),
-                spans: preservingIdentifierGeometry ? identifierSpans(in: candidate, plan: plan) : []
+                spans: preservingIdentifierGeometry ? identifierSpans(in: candidate, text: text, plan: plan) : []
             )
             let distance = hypot(normalizedBounds.midX - focus.x, normalizedBounds.midY - focus.y)
             return (fragment, distance)
@@ -182,8 +239,21 @@ actor ScreenOCR {
         .map(\.0)
     }
 
-    private func identifierSpans(in candidate: VNRecognizedText, plan: CapturePlan) -> [RecognizedTextSpan] {
-        let string = candidate.string
+    private func observe(_ image: CGImage) -> [VNRecognizedTextObservation] {
+        guard !Task.isCancelled else { return [] }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US", "de-DE"]
+        request.usesLanguageCorrection = false
+        request.minimumTextHeight = 0.018
+        do { try VNImageRequestHandler(cgImage: image).perform([request]) } catch { return [] }
+
+        return request.results ?? []
+    }
+
+    private func identifierSpans(in candidate: VNRecognizedText, text string: String, plan: CapturePlan) -> [RecognizedTextSpan] {
+        // The only confirmed substitution is one ASCII character. The number
+        // keeps its original UTF-16 offset and full-capture Vision geometry.
         let nsString = string as NSString
         // This deliberately recognizes shapes rather than projects/sources.
         // Project inference remains the resolver's responsibility.
@@ -191,7 +261,7 @@ actor ScreenOCR {
         var spans: [RecognizedTextSpan] = []
         for match in Self.identifierRegex.matches(in: string, range: NSRange(location: 0, length: nsString.length)) {
             guard !occupied.contains(where: { NSIntersectionRange($0, match.range).length > 0 }),
-                  let swiftRange = Range(match.range, in: string),
+                  let swiftRange = Range(match.range, in: candidate.string),
                   let box = try? candidate.boundingBox(for: swiftRange) else { continue }
             let normalizedBounds = box.boundingBox.standardized
             spans.append(RecognizedTextSpan(
