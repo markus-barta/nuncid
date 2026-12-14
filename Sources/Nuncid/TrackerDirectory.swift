@@ -172,12 +172,31 @@ final class TrackerDirectory: @unchecked Sendable {
         }
     }
 
-    func routes(for project: String, preferred: Tracker? = nil, allowUndiscovered: Bool = false) -> [Tracker] {
+    enum ManualRoute: Equatable {
+        case unavailable
+        case direct(Tracker)
+        case choose([Tracker], verified: Bool)
+    }
+
+    /// A number may continue the visible result's project and tracker. A
+    /// remembered preference or a fuzzy match is never consent to pick an owner.
+    func manualRoute(for project: String, continuing tracker: Tracker? = nil) -> ManualRoute {
+        let key = project.uppercased()
+        return lock.withLock {
+            let owners = catalog.routes[key == "GLINT" ? "NUNCID" : key] ?? []
+            // The currently displayed, verified ticket can be newer than
+            // discovery. Never silently redirect its next number elsewhere.
+            if let tracker, catalog.enabled.contains(tracker) { return .direct(tracker) }
+            let options = owners.isEmpty ? catalog.enabled : owners
+            guard let only = options.first else { return .unavailable }
+            return options.count == 1 ? .direct(only) : .choose(options, verified: !owners.isEmpty)
+        }
+    }
+
+    func routes(for project: String, preferred: Tracker? = nil) -> [Tracker] {
         let key = project.uppercased()
         let canonical = key == "GLINT" ? "NUNCID" : key
-        // OCR requires verified project ownership. Only intentional typed/pasted
-        // keys may opt into probing instances when discovery is unavailable.
-        let routes = lock.withLock { catalog.routes[canonical] ?? (allowUndiscovered ? catalog.enabled : []) }
+        let routes = lock.withLock { catalog.routes[canonical] ?? [] }
         guard let preferred, routes.count > 1, routes.contains(preferred) else { return routes }
         return routes.filter { $0 == preferred } + routes.filter { $0 != preferred }
     }

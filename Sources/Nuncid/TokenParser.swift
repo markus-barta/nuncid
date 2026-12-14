@@ -165,11 +165,11 @@ enum CandidatePlanner {
         TrackerDirectory.shared.routes(for: project, preferred: context.lastSeenTracker).first ?? context.lastSeenTracker
     }
 
-    static func candidates(for token: NearbyToken, context: ResolutionContext, allowUndiscovered: Bool = false) -> [CandidateSpec] {
+    static func candidates(for token: NearbyToken, context: ResolutionContext) -> [CandidateSpec] {
         switch token.kind {
         case let .issueKey(project, number):
             let key = "\(project)-\(number)"
-            return TrackerDirectory.shared.routes(for: project, preferred: context.lastSeenTracker, allowUndiscovered: allowUndiscovered)
+            return TrackerDirectory.shared.routes(for: project, preferred: context.lastSeenTracker)
                 .map { .issue(tracker: $0, key: key) }
         case let .hashNumber(number), let .bareNumber(number):
             let first = context.lastSeenTracker
