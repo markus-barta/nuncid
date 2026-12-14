@@ -668,11 +668,13 @@ struct VersionHistoryView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                     HStack(spacing: 6) {
-                        Text(note.date)
+                        Text(note.versionScheme.usesFixedCoordinate ? note.theme : note.date)
+                            .lineLimit(1)
                             .font(.caption2)
                             .foregroundStyle(Color.secondary)
                         if current {
                             Text("CURRENT")
+                                .fixedSize()
                                 .font(.system(size: 8, weight: .bold))
                                 .tracking(0.5)
                                 .foregroundStyle(Color.accentColor)

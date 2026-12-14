@@ -375,7 +375,7 @@ enum CanonicalReleaseChecker {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         let rest = VersionDisplay.attributed(version, scheme: scheme, prefix: prefix, font: font)
         let full = VersionDisplay.attributed(version, scheme: scheme, prefix: prefix, font: font,
-                                             color: .selectedMenuItemTextColor, reveal: 1)
+                                             reveal: 1, menuHighlight: true)
         item.attributedTitle = rest
         versionTitles.append((item, rest, full))
     }

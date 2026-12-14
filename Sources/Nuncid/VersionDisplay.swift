@@ -52,11 +52,14 @@ import SwiftUI
 
     static func attributed(_ version: String, scheme: VersionScheme?, prefix: String = "",
                            font: NSFont, color: NSColor = .labelColor, appearance: NSAppearance? = nil,
-                           reveal: Double = 0) -> NSAttributedString {
-        var inherited = color
+                           reveal: Double = 0, menuHighlight: Bool = false) -> NSAttributedString {
+        // The menu selection already uses the accent as its background.
+        // Match AppKit's selected foreground for both digits and separators.
+        let foreground: NSColor = menuHighlight ? .selectedMenuItemTextColor : color
+        var inherited = foreground
         var accent = NSColor.controlAccentColor
         (appearance ?? NSApplication.shared.effectiveAppearance).performAsCurrentDrawingAppearance {
-            inherited = color.usingColorSpace(.sRGB) ?? color
+            inherited = foreground.usingColorSpace(.sRGB) ?? foreground
             accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .controlAccentColor
         }
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: inherited]
@@ -64,7 +67,7 @@ import SwiftUI
             return NSAttributedString(string: prefix + version, attributes: attributes)
         }
         let result = NSMutableAttributedString(string: prefix == "v" ? "" : prefix, attributes: attributes)
-        let tinted = mix(inherited, accent, amount: design.tint.mix)
+        let tinted = menuHighlight ? inherited : mix(inherited, accent, amount: design.tint.mix)
         let visible = design.segments.enumerated().filter { reveal > 0 || design.weights[$0.element] != 0 }
         for (index, key) in visible {
             let digits = String(version.dropFirst(index * 2).prefix(2))
@@ -75,14 +78,14 @@ import SwiftUI
                 .font: font, .foregroundColor: base.withAlphaComponent(base.alphaComponent * opacity)
             ]))
             guard index != visible.last?.offset, let separator = design.pretty.separators[key] else { continue }
-            let ink = separatorColor(separator.color, fallback: accent)
+            let ink = menuHighlight ? inherited : separatorColor(separator.color, fallback: accent)
             let fading = design.segments.dropFirst(index + 1).allSatisfy { design.weights[$0] == 0 }
             if separator.paddingLeft > 0 {
                 result.addAttribute(.kern, value: font.pointSize * separator.paddingLeft,
                                     range: NSRange(location: result.length - 1, length: 1))
             }
             result.append(NSAttributedString(string: separator.text, attributes: [
-                .font: font, .foregroundColor: fading ? ink.withAlphaComponent(reveal) : ink
+                .font: font, .foregroundColor: fading ? ink.withAlphaComponent(ink.alphaComponent * reveal) : ink
             ]))
         }
         return result

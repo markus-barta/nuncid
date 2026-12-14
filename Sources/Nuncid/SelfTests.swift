@@ -133,6 +133,23 @@ private actor ResolverConcurrencyProbe {
         plain.enumerateAttributes(in: NSRange(location: 0, length: plain.length)) { _, _, _ in runs += 1 }
         guard plain.string == finalV1.rawVersion, runs == 1 else { exit(1) }
         for (name, dark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true)] {
+            let appearance = NSAppearance(named: name)!
+            let highlighted = VersionDisplay.attributed(first.rawVersion, scheme: .calVer3,
+                font: font, appearance: appearance, reveal: 1, menuHighlight: true)
+            appearance.performAsCurrentDrawingAppearance {
+                let expected = NSColor.selectedMenuItemTextColor.usingColorSpace(.sRGB)!
+                for index in 0..<highlighted.length {
+                    guard let ink = highlighted.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor,
+                          let rgb = ink.usingColorSpace(.sRGB),
+                          abs(rgb.redComponent - expected.redComponent) < 0.001,
+                          abs(rgb.greenComponent - expected.greenComponent) < 0.001,
+                          abs(rgb.blueComponent - expected.blueComponent) < 0.001,
+                          rgb.alphaComponent >= expected.alphaComponent * 0.7 - 0.001 else {
+                        fputs("self-test failed: highlighted menu digits and separators use selected text color\n", stderr)
+                        exit(1)
+                    }
+                }
+            }
             let rendered = VersionDisplay.attributed(first.rawVersion, scheme: .calendarV2,
                 font: .monospacedSystemFont(ofSize: 13, weight: .regular), appearance: NSAppearance(named: name))
             guard let color = rendered.attribute(.foregroundColor, at: 9, effectiveRange: nil) as? NSColor,

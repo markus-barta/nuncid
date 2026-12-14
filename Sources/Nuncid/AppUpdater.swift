@@ -150,6 +150,17 @@ enum SignedUpdatePolicy {
         instance.checkForUpdatesInBackground()
     }
 #endif
+    var installedRelease: (version: String, scheme: VersionScheme?) {
+#if DEBUG
+        // The release preview shows the previous build upgrading to this one.
+        if settingsPreview,
+           let previous = ReleaseHistory.notes.dropFirst().first {
+            return (previous.version, previous.versionScheme)
+        }
+#endif
+        return (NuncidBrand.version, NuncidBrand.versionScheme)
+    }
+
     var available: Bool {
 #if DEBUG
         if settingsPreview { return true }
