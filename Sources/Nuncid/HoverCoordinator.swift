@@ -494,6 +494,7 @@ enum LookupSourceLifecyclePolicy {
         let overlay = coordinator.overlay
         overlay.showExploration([], status: "Ready", near: center)
         defer { overlay.hide() }
+        overlay.onInput = { [weak coordinator] in coordinator?.handleInput($0) }
         var pauses: [UInt64] = []
         coordinator.entryPause = { pauses.append($0) }
         refresh([sand, salt])
@@ -511,12 +512,16 @@ enum LookupSourceLifecyclePolicy {
               defaults.object(forKey: "pinnedProject") == nil, await reads.sent.isEmpty else {
             return ["standalone project changed without confirmation"]
         }
-        coordinator.handleInput(.submit)
-        guard defaults.string(forKey: "pinnedProject") == "SALT" else { return ["missing confirmed project"] }
+        guard overlay.debugReturn(repeated: true), overlay.debugReturn(), overlay.isConfirmingProject,
+              defaults.object(forKey: "pinnedProject") == nil, overlay.debugReturn(release: true),
+              overlay.debugReturn(), overlay.debugReturn(release: true),
+              defaults.string(forKey: "pinnedProject") == "SALT" else { return ["expected a fresh project confirmation"] }
         coordinator.handleInput(.letters("sand"))
         refresh([salt, moved])
-        coordinator.handleInput(.submit)
-        guard overlay.isConfirmingProject, defaults.string(forKey: "pinnedProject") == "SALT" else {
+        guard overlay.debugReturn(), overlay.isConfirmingProject,
+              overlay.debugReturn(repeated: true), overlay.debugReturn(), overlay.isConfirmingProject,
+              overlay.debugReturn(release: true),
+              defaults.string(forKey: "pinnedProject") == "SALT" else {
             return ["a standalone owner change saved a project"]
         }
         coordinator.handleInput(.paste("2"))

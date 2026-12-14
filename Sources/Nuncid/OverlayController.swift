@@ -1600,6 +1600,7 @@ private struct OverlayRootView: View {
     private var manualMiss = false
     private var statusText: String? { didSet { missedIssue = nil; manualMiss = false } }
     private var eventMonitor: Any?
+    private var heldSubmitKeys = Set<UInt16>()
     private var globalScrollMonitor: Any?
     private var preferenceObserver: NSObjectProtocol?
     private var interactionPreferenceObserver: NSObjectProtocol?
@@ -1644,6 +1645,16 @@ private struct OverlayRootView: View {
     func debugChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> Bool {
         handleChoiceKey(code, modifiers: modifiers)
     }
+    func debugReturn(repeated: Bool = false, release: Bool = false) -> Bool {
+        guard debugOnProbeDisplay else { return false }
+        panel.makeKeyAndOrderFront(nil)
+        guard panel.isKeyWindow, let event = NSEvent.keyEvent(with: release ? .keyUp : .keyDown, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeated, keyCode: 36)
+        else { return false }
+        let result = localEvent(event)
+        return release ? result === event : result == nil
+    }
     var debugTrackerFrame: CGRect { panel.frame }
     var debugVisibleStatus: String? { viewState.visibleStatus }
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
@@ -1666,8 +1677,8 @@ private struct OverlayRootView: View {
         }
         showExploration([], status: "Ready", near: point)
         func key(_ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = [],
-                 window: Int? = nil, repeated: Bool = false) -> NSEvent? {
-            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                 window: Int? = nil, repeated: Bool = false, release: Bool = false) -> NSEvent? {
+            NSEvent.keyEvent(with: release ? .keyUp : .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                             windowNumber: window ?? panel.windowNumber, context: nil,
                             characters: text, charactersIgnoringModifiers: text, isARepeat: repeated, keyCode: code)
         }
@@ -1703,6 +1714,18 @@ private struct OverlayRootView: View {
                 entries.removeLast()
             }
         }
+        guard let releaseReturn = key(36, "\r", release: true), let releaseEnter = key(76, "\u{3}", .numericPad, release: true),
+              let heldReturn = key(36, "\r", repeated: true), let heldEnter = key(76, "\u{3}", .numericPad, repeated: true),
+              let otherReturn = key(36, "\r", window: 0, repeated: true),
+              let enter = key(76, "\u{3}", .numericPad), let heldDelete = key(51, "\u{7F}", repeated: true),
+              let heldArrow = key(125, "\u{F701}", repeated: true), localEvent(otherReturn) === otherReturn,
+              let heldLetter = key(0, "a", repeated: true), let heldDigit = key(19, "2", repeated: true),
+              localEvent(heldReturn) == nil, localEvent(heldEnter) == nil, localEvent(enter) == nil, entries == expected,
+              localEvent(releaseEnter) === releaseEnter, localEvent(enter) == nil,
+              localEvent(heldLetter) == nil, localEvent(heldDigit) == nil, localEvent(heldDelete) == nil,
+              entries == expected + ["return", "a", "2", "delete"]
+        else { return ["held submission, fresh Enter or repeated editing crossed input boundaries"] }
+        entries.removeLast(4)
         var choices: [Tracker] = []
         guard chooseTracker(for: "SAMPLE-42", options: [.ppm, .pma], verified: true, completion: {
             if let tracker = $0 { choices.append(tracker) }
@@ -1720,8 +1743,12 @@ private struct OverlayRootView: View {
         }
         guard let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                  wheel1: 12, wheel2: 0, wheel3: 0).flatMap({ NSEvent(cgEvent: $0) }),
-              localEvent(scroll) === scroll, localEvent(next) == nil, localEvent(submit) == nil,
-              choices == [.ppm], entries == expected else { return ["picker must own scroll and handle selection once"] }
+              localEvent(scroll) === scroll, localEvent(next) == nil, localEvent(heldArrow) == nil,
+              localEvent(heldReturn) == nil, localEvent(heldEnter) == nil,
+              localEvent(submit) == nil, localEvent(enter) == nil, choices.isEmpty,
+              localEvent(releaseEnter) === releaseEnter, localEvent(submit) == nil, choices.isEmpty,
+              localEvent(releaseReturn) === releaseReturn, debugChoice?.highlighted == 1, localEvent(submit) == nil,
+              choices == [.pma], entries == expected else { return ["picker must own scroll and handle selection once"] }
         hide()
         guard localEvent(a) === a, localEvent(scroll) === scroll, localEvent(paste) === paste, reads == 6, entries == expected else {
             return ["hidden card intercepted an event"]
@@ -1934,7 +1961,7 @@ private struct OverlayRootView: View {
         content.onPointerInside = { [weak self] inside in self?.viewState.pointerInside = inside }
         content.clearRoundedBacking()
         panel.contentView = content
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown], handler: localEvent)
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .keyUp], handler: localEvent)
         globalScrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             self?.handleGlobalScroll(event)
         }
@@ -2225,6 +2252,7 @@ private struct OverlayRootView: View {
         hide()
     }
     func hide() {
+        heldSubmitKeys.removeAll()
         cancelTrackerChoice()
         resetResultInteraction()
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
@@ -2237,6 +2265,7 @@ private struct OverlayRootView: View {
 
     func windowDidBecomeKey(_ notification: Notification) { viewState.focused = true }
     func windowDidResignKey(_ notification: Notification) {
+        heldSubmitKeys.removeAll()
         viewState.focused = false
         onLeaveInput?()
     }
@@ -2329,6 +2358,10 @@ private struct OverlayRootView: View {
 
     private func handle(_ event: NSEvent) -> NSEvent? {
         guard panel.isVisible else { return event }
+        if event.type == .keyUp {
+            if event.window === panel { heldSubmitKeys.remove(event.keyCode) }
+            return event
+        }
         if requiresPermissionGuide {
             if event.window === panel, event.type == .keyDown, event.keyCode == 53 { onClose?(); return nil }
             return event
@@ -2352,6 +2385,11 @@ private struct OverlayRootView: View {
             guard flags == .command || flags == [.command, .shift] || flags == [.command, .option, .shift] else { return event }
             if !event.isARepeat { onInput?(.paste(readPaste())) }
             return nil
+        }
+        // The first press may have revealed a new project or tracker.
+        // Holding Return or keypad Enter must never confirm that change.
+        if event.keyCode == 36 || event.keyCode == 76 {
+            guard heldSubmitKeys.insert(event.keyCode).inserted, !event.isARepeat else { return nil }
         }
         if handleChoiceKey(event.keyCode, modifiers: event.modifierFlags) { return nil }
         switch event.keyCode {
