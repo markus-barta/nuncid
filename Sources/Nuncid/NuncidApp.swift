@@ -664,11 +664,17 @@ enum AutomatedWindowProbe {
 #endif
         NSApp.setActivationPolicy(.accessory)
 #if DEBUG
+        if AutomatedWindowProbe.active, CommandLine.arguments.contains("--privacy-dark-probe") {
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--permission-capture-probe"),
            CommandLine.arguments.indices.contains(index + 2) {
             let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
             let appURL = URL(fileURLWithPath: CommandLine.arguments[index + 2])
             let flow = ScreenRecordingPermissionFlow(granted: false, appURL: appURL)
+            if CommandLine.arguments.contains("--permission-stale-probe") {
+                flow.applyLiveVerdict(.stale, preflightGranted: true, confirmStaleImmediately: true)
+            }
             let helper = CommandLine.arguments.contains("--permission-helper-probe")
             if !helper {
                 let overlay = OverlayController(allowsCapture: true)
@@ -1430,18 +1436,20 @@ struct SettingsView: View {
     }
 
     private var privacyPage: some View {
-        SettingsPage(title: "Privacy", subtitle: "Screen understanding stays on your Mac.") {
+        SettingsPage(title: "Privacy", subtitle: "Turn off detection to stop scanning. An open pinned card stays available.") {
             SettingsCard {
                 PermissionPrivacyStatus(flow: state.permissionFlow)
             }
 
             SettingsCard {
-                SettingsCardHeader(icon: "lock.laptopcomputer", title: "On-device by design", subtitle: "Nuncid uses Apple Vision locally. Screen pixels never leave your Mac.")
+                SettingsCardHeader(icon: "lock.laptopcomputer", title: "Local detection and read-only lookups",
+                                   subtitle: "Apple Vision reads text on this Mac. Nuncid doesn’t save or upload screen images.")
                 VStack(spacing: 10) {
-                    privacyRow("viewfinder", "Screen detection", "Scans awake displays in sections and may reread a wider area for context.")
-                    privacyRow("text.viewfinder", "Local OCR", "Recognition runs entirely through Apple Vision.")
+                    privacyRow("viewfinder", "Screen detection", "Nuncid scans awake displays in sections. Surrounding text stays on this Mac.")
                     privacyRow("macwindow", "Window changes", "Optional source refresh compares window titles. Manual entry uses no app ID or title.")
-                    privacyRow("externaldrive.badge.xmark", "No pixel storage", "Images are never saved, uploaded, or sent to a model.")
+                    privacyRow("tray", "Ticket lookups", "Paimos reads project lists and can send ticket keys to configured trackers. For a shared project, more than one tracker may receive a detected key.")
+                    privacyRow("network", "GitHub lookups", "GitHub can receive a repository name and a pull request number or workflow run ID.")
+                    privacyRow("arrow.down.circle", "Updates", "Nuncid checks GitHub for signed updates. Change automatic checks in Updates.")
                 }
             }
 
@@ -1658,15 +1666,16 @@ private struct AboutView: View {
     let onVersionHistory: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 10) {
             Image(nsImage: NuncidBrand.appIcon).resizable().interpolation(.high).frame(width: 112, height: 112)
             Text("Nuncid").font(.largeTitle.weight(.bold))
             Text("Pronounced NUN-sid").font(.caption.weight(.medium)).foregroundStyle(Color.accentColor)
             Text("Ticket context, right where you point.").font(.headline).foregroundStyle(.secondary)
             VersionText(version: NuncidBrand.version, scheme: NuncidBrand.versionScheme, prefix: "Version ")
             Button("Version History…", action: onVersionHistory)
-            Text("Reads a tiny on-screen region locally and resolves real PPM, PMA, and GitHub records—never invented placeholders.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 330)
+            Text(LookupPrivacy.summary)
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .frame(maxWidth: 350).fixedSize(horizontal: false, vertical: true)
             Divider().frame(width: 250)
             HStack(spacing: 4) {
                 Text("Open source under")

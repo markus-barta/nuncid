@@ -190,7 +190,7 @@ gh pr view … --json …
 gh run view … --json …
 ```
 
-Those tools may contact their configured services using your existing credentials. Nuncid never writes to either service. Scan and lookup-marker panels opt out of screen capture.
+Those tools use your existing credentials for read-only lookups. Paimos requests project lists and can send ticket keys to configured trackers. GitHub can receive the repository name and a pull request number or workflow run ID. These identifiers can come from detection or manual entry. Nuncid never writes to either service. Scan and lookup-marker panels opt out of screen capture.
 
 Detection scans awake displays in sections and may reread a wider area for context. It compares the front window’s title for changes only when **Refresh when the source window changes** is on. This option is off by default. Separately, the screen recording permission check tests whether macOS exposes window titles, without keeping the title text. Manual ticket entry uses no foreground app identifier or window title.
 
