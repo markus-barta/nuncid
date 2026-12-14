@@ -790,18 +790,18 @@ private struct PinnedContext: View {
     /// The project is the destination of the upcoming lookup. Keep all
     /// twelve possible characters visible, even for the widest letters.
     private func match(_ label: ProjectMatchLabel) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             if let query = label.query {
                 Text(query)
                     .font(.caption.monospaced())
                     .lineLimit(1).truncationMode(.head)
                     .measureForCardProbe("chip")
-                Image(systemName: "arrow.right")
+                Image(systemName: "chevron.right")
                     .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                     .fixedSize()
             }
             Text(label.key)
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .lineLimit(1).fixedSize()
                 .padding(.horizontal, 5).padding(.vertical, 3)
                 .background(Color.accentColor.opacity(0.14), in: Capsule())
