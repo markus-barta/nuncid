@@ -243,6 +243,18 @@ struct ReleaseIdentity: Equatable, Sendable {
         ReleaseIdentity(rawVersion: rawVersion, scheme: .legacy)
     }
 
+    /// Legacy bridge releases read tags with an optional metadata block.
+    /// Sparkle always requires metadata and never falls back to this parser.
+    static func fromReleaseTag(_ tag: String, body: String?) -> ReleaseIdentity? {
+        let rawVersion = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        guard !rawVersion.isEmpty, tag == rawVersion || tag == "v\(rawVersion)" else { return nil }
+        if body?.contains("nuncid-release-metadata") == true {
+            guard let metadata = ReleaseMetadata.parse(body), metadata.version == rawVersion else { return nil }
+            return ReleaseIdentity(rawVersion: rawVersion, scheme: metadata.scheme, sequence: metadata.sequence)
+        }
+        return ReleaseIdentity.unclassified(rawVersion)
+    }
+
     /// Whether this release is newer than `other`. Nil means indeterminate
     /// (fail closed): the caller must not offer an update on nil.
     func isNewerThan(_ other: ReleaseIdentity) -> Bool? {
@@ -274,4 +286,90 @@ struct ReleaseIdentity: Equatable, Sendable {
         }
     }
 
+}
+
+struct SemanticVersion: Comparable, Equatable {
+    let major: Int
+    let minor: Int
+    let patch: Int
+
+    init?(_ rawValue: String) {
+        let components = rawValue.split(separator: ".", omittingEmptySubsequences: false)
+        guard components.count == 3 else { return nil }
+        var values: [Int] = []
+        for component in components {
+            guard !component.isEmpty,
+                  component.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  (component.count == 1 || component.first != "0"),
+                  let value = Int(component) else { return nil }
+            values.append(value)
+        }
+        major = values[0]
+        minor = values[1]
+        patch = values[2]
+    }
+
+    static func < (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool {
+        [lhs.major, lhs.minor, lhs.patch].lexicographicallyPrecedes([rhs.major, rhs.minor, rhs.patch])
+    }
+}
+
+/// Machine-readable release metadata carried in the release body. Releases
+/// published before the calendar migration have no block; their era comes
+/// from the migration anchor, not from punctuation. Unknown blocks fail
+/// closed.
+struct ReleaseMetadata: Equatable, Sendable {
+    static let marker = "<!-- nuncid-release-metadata"
+
+    let scheme: VersionScheme
+    let version: String
+    let channel: String
+    let sequence: Int
+
+    static func parse(_ body: String?) -> ReleaseMetadata? {
+        guard let body else { return nil }
+        guard body.components(separatedBy: marker).count == 2 else { return nil }
+        var lines: [String] = []
+        var inBlock = false
+        var closed = false
+        for line in body.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if inBlock, trimmed == "-->" { closed = true; break }
+            if trimmed == marker {
+                inBlock = true
+                continue
+            }
+            if inBlock { lines.append(trimmed) }
+        }
+        guard closed, !lines.isEmpty else { return nil }
+        var scheme: String?
+        var version: String?
+        var channel: String?
+        var sequence: String?
+        for line in lines where !line.isEmpty {
+            guard let colon = line.firstIndex(of: ":") else { return nil }
+            let key = line[line.startIndex..<colon].trimmingCharacters(in: .whitespaces)
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            guard !value.isEmpty else { return nil }
+            switch key {
+            case "version-scheme": guard scheme == nil else { return nil }; scheme = value
+            case "version": guard version == nil else { return nil }; version = value
+            case "release-channel": guard channel == nil else { return nil }; channel = value
+            case "release-sequence":
+                guard sequence == nil,
+                      value.allSatisfy({ $0.isASCII && $0.isNumber }),
+                      (value.count == 1 || value.first != "0"),
+                      let parsed = Int(value),
+                      parsed >= 1 else { return nil }
+                sequence = value
+            default: return nil
+            }
+        }
+        guard let scheme,
+              let parsedScheme = VersionScheme.parse(scheme),
+              let version,
+              let channel, channel == ReleaseMigration.channel,
+              let sequence else { return nil }
+        return ReleaseMetadata(scheme: parsedScheme, version: version, channel: channel, sequence: Int(sequence) ?? 1)
+    }
 }
