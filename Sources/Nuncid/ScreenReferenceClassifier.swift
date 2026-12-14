@@ -164,7 +164,7 @@ enum ScreenReferenceClassifier {
             guard parsed.count == 1, let command = parsed.first, command.span == fullRange(text),
                   let number = Int(command.number.text), number > 0 else { return incomplete }
             guard !command.invalidScope, Set(command.scope).count == 1, let repo = command.scope.first else {
-                return .rejected(.repository)
+                return .rejected(command.category == .workflowRun ? .workflow : .pullRequest)
             }
             return .github(command.category == .workflowRun
                 ? .workflowRun(id: number, repo: repo) : .pullRequest(number: number, repo: repo))
@@ -177,7 +177,12 @@ enum ScreenReferenceClassifier {
             return isLink ? .rejected(.ambiguousLink) : incomplete
         }
         guard let spec = reference.spec else {
-            return .rejected(reference.category == .issue ? .project : .repository)
+            switch reference.category {
+            case .issue: return .rejected(.project)
+            case .pullRequest: return .rejected(.pullRequest)
+            case .workflowRun: return .rejected(.workflow)
+            case .unknown: return incomplete
+            }
         }
         switch spec {
         case let .issue(tracker, _):

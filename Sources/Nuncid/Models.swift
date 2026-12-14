@@ -294,9 +294,9 @@ enum EntryGuidance: String {
     case incomplete = "Paste one ticket key, like ABC-42."
     case unsupportedLink = "Unsupported link. Paste the ticket key."
     case ambiguousLink = "Tracker unclear. Paste the ticket key."
-    case repository = "Paste a link to one GitHub repository."
+    case pullRequest = "Paste the full GitHub pull request link."
     case project = "Include the project, like ABC-42."
-    case workflow = "Paste a link to the other workflow run."
+    case workflow = "Paste the full GitHub workflow run link."
     case number = "Enter a ticket number first."
     case noProjects = "Refresh projects in Settings → Trackers."
 }

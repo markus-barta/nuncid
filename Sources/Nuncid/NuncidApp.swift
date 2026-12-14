@@ -725,7 +725,7 @@ enum AutomatedWindowProbe {
                 overlay.setInput(overlay.selectedLine?.key)
                 if CommandLine.arguments.contains("--overlay-invalid-entry-probe") {
                     let message: EntryGuidance = CommandLine.arguments.contains("--overlay-layout-dark-probe")
-                        ? .noProjects : .repository
+                        ? .noProjects : .pullRequest
                     overlay.showGuidance(message)
                 }
             }

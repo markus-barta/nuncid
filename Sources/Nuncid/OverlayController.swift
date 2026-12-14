@@ -1382,12 +1382,11 @@ private struct OverlayRootView: View {
                         .accessibilityLabel("Dismiss guidance")
                         .help("Dismiss (Esc)")
                     }
-                    .padding(.horizontal, 10).padding(.vertical, proxy.size.height < 160 ? 2 : 7)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
                     .measureForCardProbe("guidance")
                     .background(Color(nsColor: .windowBackgroundColor))
                     .overlay(alignment: .top) { Divider() }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .padding(2)
+                    .padding(.horizontal, 2).padding(.bottom, 2)
                 }
             }
             }
