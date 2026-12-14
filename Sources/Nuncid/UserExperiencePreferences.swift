@@ -57,7 +57,6 @@ enum HoverMenuBarState: Equatable {
 }
 
 struct ActivationPreferences: Equatable {
-    static let hoverSettleDuration: TimeInterval = 0.3
     static let defaults = ActivationPreferences(
         mode: .pressToScan,
         scanFeedbackEnabled: true

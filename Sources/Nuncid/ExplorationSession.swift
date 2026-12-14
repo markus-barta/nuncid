@@ -706,6 +706,18 @@ private final class ExplorationMarkerView: NSView {
         session.onStateChange = nil
         if session.isActive || !session.jobs.isEmpty || !session.workers.isEmpty || !session.markerSurfaces.isEmpty { failures.append("end releases session ownership and every display marker surface") }
 
+        // A restored pin can receive direct input without an explicit scan.
+        // Ticks must never revive the former automatic hover path.
+        let priorCalls = await fixture.calls
+        session.holdPresentation()
+        for _ in 0..<120 { session.tick() }
+        let afterCalls = await fixture.calls
+        if session.isActive || session.automaticEnabled || session.discovery != nil ||
+            !session.jobs.isEmpty || !session.workers.isEmpty || afterCalls != priorCalls {
+            failures.append("typing with detection off must not trigger automatic scanning")
+        }
+        session.end()
+
         // Replay a live TUI changing only its title on successive validation
         // ticks. Exercise the production invalidation path, not just defaults.
         session.isActive = true; session.automaticEnabled = true
