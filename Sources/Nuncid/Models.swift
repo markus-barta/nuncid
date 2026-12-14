@@ -153,13 +153,26 @@ struct TicketLine: Codable, Hashable, Identifiable, Sendable {
         self.destination = destination
     }
 
+    /// Legacy cards have a repository in the first metadata field and may
+    /// lack a URL. Never follow a supplied link that contradicts the card.
+    var pullRequestTarget: (identity: String, url: URL)? {
+        guard source == "gh", key.hasPrefix("#"), let number = Int(key.dropFirst()),
+              number > 0, key == "#\(number)",
+              let first = metadata.split(separator: "·", maxSplits: 1, omittingEmptySubsequences: false).first,
+              let repo = CandidatePlanner.validatedGitHubRepo(first.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        let identity = CandidateSpec.pullRequest(number: number, repo: repo).cacheKey
+        let expected = "https://github.com/\(repo)/pull/\(number)"
+        guard id == "gh:\(key)" || id.lowercased() == identity,
+              destination == nil || destination?.lowercased() == expected,
+              let url = URL(string: expected) else { return nil }
+        return (identity, url)
+    }
+
     var destinationURL: URL? {
         switch source.lowercased() {
         case "gh":
-            if let destination, let url = URL(string: destination) { return url }
-            let repo = metadata.split(separator: "·", maxSplits: 1).first?.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let repo, !repo.isEmpty, key.hasPrefix("#") else { return nil }
-            return URL(string: "https://github.com/\(repo)/pull/\(key.dropFirst())")
+            if key.hasPrefix("#") || id.hasPrefix("pr:") { return pullRequestTarget?.url }
+            return destination.flatMap(URL.init(string:))
         default:
             // Cached cards follow current Settings, including endpoint migration,
             // primary changes, and deliberately unconfigured browser links.
