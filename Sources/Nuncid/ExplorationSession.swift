@@ -345,7 +345,7 @@ private final class ExplorationMarkerView: NSView {
         renderMarkers(); pump()
     }
 
-    private func present(_ job: ExplorationJob, near point: CGPoint) {
+    private func present(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool = false) {
         let status: String?
         switch job.outcome {
         case .queued, .resolving:
@@ -362,7 +362,7 @@ private final class ExplorationMarkerView: NSView {
                 lines = (0..<count).map { matches[(index - count / 2 + $0 + matches.count) % matches.count] }
             }
         }
-        overlay.showExploration(lines, selecting: job.lines.first?.id, status: status, near: point)
+        overlay.showExploration(lines, selecting: job.lines.first?.id, status: status, near: point, refreshing: refreshing)
         onStateChange?(true, job.outcome == .matched, status ?? job.lines.first?.title ?? "Exploring")
     }
 
@@ -422,7 +422,9 @@ private final class ExplorationMarkerView: NSView {
                 jobs[id]?.expiresAt = expiry
                 jobs[id]?.outcome = lines.isEmpty ? .missed : .matched
                 workers[id] = nil; manualRequests.remove(id)
-                if !presentationHeld, let selected, let completed = jobs[selected] { present(completed, near: focus) }
+                if !presentationHeld, let selected, let completed = jobs[selected] {
+                    present(completed, near: focus, refreshing: true)
+                }
                 renderMarkers(); pump()
             }
         }
@@ -812,6 +814,7 @@ private final class ExplorationMarkerView: NSView {
         failures += session.checkVisibleOrder()
         session.isActive = true; session.automaticEnabled = true
         let frame = NuncidWindowPlacement.probeScreen?.frame ?? NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1000, height: 800)
+        failures += overlay.checkBackgroundRefresh(near: CGPoint(x: frame.midX, y: frame.midY))
         // Both synthetic displays stay inside the chosen probe screen. Offset and
         // negative desktop geometry is covered without windows in ExplorationDisplayChecks.
         let firstFrame = CGRect(x: frame.minX, y: frame.minY, width: frame.width / 2, height: frame.height)
