@@ -453,6 +453,13 @@ enum LookupSourceLifecyclePolicy {
         var pauses: [UInt64] = []
         coordinator.entryPause = { pauses.append($0) }
         refresh([sand, salt])
+        coordinator.handleInput(.letters("zzzz"))
+        coordinator.commitEditing(automatic: true)
+        guard coordinator.editTask == nil, overlay.isReviewingProject, coordinator.previewedProject?.key == "SAND",
+              defaults.object(forKey: "pinnedProject") == nil, await reads.sent.isEmpty else {
+            return ["a standalone unrelated guess was applied without Return"]
+        }
+        coordinator.handleInput(.escape)
         coordinator.handleInput(.letters("sa"))
         refresh([salt, sand])
         await coordinator.editTask?.value
@@ -544,6 +551,46 @@ enum LookupSourceLifecyclePolicy {
               await reads.sent == [confirmed, .issue(tracker: .pma, key: "SALT-3")] else {
             return ["an unchanged destination lost automatic project entry"]
         }
+        refresh([sand])
+        let prior: [CandidateSpec] = [confirmed, .issue(tracker: .pma, key: "SALT-3")]
+        for query in ["zzzz", String(repeating: "z", count: 36) + "s"] {
+            coordinator.handleInput(.letters(query))
+            guard overlay.isReviewingProject, coordinator.previewedProject?.key == "SAND", coordinator.editTask == nil,
+                  overlay.debugTrackerFrame == frame, await reads.sent == prior else {
+                return ["an unsupported guess scheduled a lookup or moved the card"]
+            }
+            coordinator.handleInput(.paste("4"))
+            guard coordinator.editTask == nil, overlay.debugGuidance == .project, await reads.sent == prior else {
+                return ["pasting a number silently confirmed an unrelated project"]
+            }
+            coordinator.handleInput(.escape)
+        }
+        coordinator.handleInput(.letters("z"))
+        coordinator.handleInput(.backspace)
+        coordinator.handleInput(.letters("sand"))
+        guard let corrected = coordinator.editTask, overlay.debugKeyHint == nil else {
+            return ["correcting an unrelated suggestion did not restore automatic matching"]
+        }
+        coordinator.handleInput(.escape)
+        await corrected.value
+        guard corrected.isCancelled, await reads.sent == prior else { return ["stale correction started a request"] }
+        coordinator.handleInput(.letters("zz"))
+        coordinator.handleInput(.hyphen)
+        guard overlay.debugInput == "ZZ-", coordinator.editTask == nil else { return ["lost explicit project prefix"] }
+        coordinator.handleInput(.escape)
+        coordinator.handleInput(.letters("zzzz"))
+        coordinator.handleInput(.submit)
+        await coordinator.editTask?.value
+        guard await reads.sent == prior + [.issue(tracker: .ppm, key: "SAND-3")],
+              overlay.selectedLine?.key == "SAND-3" else { return ["Return did not apply the displayed project"] }
+        refresh([salt])
+        pauses = []
+        coordinator.handleInput(.letters("slat"))
+        guard let typo = coordinator.editTask, overlay.debugKeyHint == nil else { return ["typo lost automatic lookup"] }
+        await typo.value
+        await coordinator.editTask?.value
+        guard pauses == [320_000_000], overlay.selectedLine?.key == "SALT-3" else { return ["typo changed the entry delay"] }
+        print("Unrelated project guesses waited for Return and a transposition applied after 320 ms")
         print("Project preview refresh: 8 changed or missing routes, zero automatic reads, stable 320 ms pause")
         return []
     }
@@ -1465,8 +1512,13 @@ enum LookupSourceLifecyclePolicy {
         } else if !editState.projectQuery.isEmpty {
             let match = TrackerDirectory.shared.preview(for: editState.projectQuery, current: currentProject)
             previewedProject = match
-            overlay.setInput(editState.projectQuery, projectPreview: match?.key, keyHint: match == nil ? .incomplete : nil)
-            if match != nil { scheduleResolve(after: 0.32) }
+            if let match {
+                overlay.setInput(editState.projectQuery, projectPreview: match.key,
+                                 keyHint: match.canApplyAutomatically ? nil : .reviewProject)
+                if match.canApplyAutomatically { scheduleResolve(after: 0.32) }
+            } else {
+                overlay.setInput(editState.projectQuery, keyHint: .incomplete)
+            }
         } else if let value = editState.numberBuffer, !value.isEmpty {
             overlay.setInput("\(editState.appliedProject ?? currentProject)-\(value)")
             scheduleResolve(after: 0.25)
@@ -1500,6 +1552,7 @@ enum LookupSourceLifecyclePolicy {
             editTask?.cancel()
             editTask = nil
             let previous = previewedProject
+            guard !automatic || previous?.canApplyAutomatically == true else { return }
             let context = currentContext
             previewedProject = TrackerDirectory.shared.preview(for: query, current: context.project)
             guard let match = previewedProject else {
@@ -1541,11 +1594,18 @@ enum LookupSourceLifecyclePolicy {
         let confirming = overlay.isConfirmingProject ? previewedProject?.key : nil
         let pendingProject = confirming ?? editState.appliedProject
         let replacing = overlay.replacingProject ?? confirming
+        let reviewing = overlay.isReviewingProject
         resetEditing()
         switch ScreenReferenceClassifier.paste(raw) {
         case let .rejected(guidance):
             showGuidance(guidance)
         case let .issue(project, number, tracker):
+            if reviewing, project == nil {
+                // A number alone confirms neither the unrelated suggestion
+                // nor the project on the ticket underneath.
+                showGuidance(.project)
+                return
+            }
             resolveDirect(project: project ?? pendingProject ?? currentProject, number: number, explicitTracker: tracker,
                           continuingNumber: project == nil && pendingProject == nil,
                           replacingProject: project == nil ? replacing : nil)

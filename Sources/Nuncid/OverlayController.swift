@@ -780,13 +780,14 @@ private struct TrackerChoiceView: View {
 }
 
 enum LiteralKeyHint: Equatable {
-    case incomplete, submit, confirmProject
+    case incomplete, submit, confirmProject, reviewProject
 
     var label: String {
         switch self {
         case .incomplete: return "Enter a full ticket key"
         case .submit: return "Press Return to look up this ticket"
         case .confirmProject: return "Project list changed. Press Return to confirm this project"
+        case .reviewProject: return "No close match. Press Return to choose this project"
         }
     }
 }
@@ -817,14 +818,16 @@ private struct PinnedContext: View {
                     .font(.caption.monospaced())
                     .lineLimit(1).truncationMode(.head)
                     .measureForCardProbe("chip")
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                    .fixedSize()
+                if keyHint != .reviewProject {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                        .fixedSize()
+                }
             }
             Text(label.key)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .lineLimit(1).fixedSize()
-                .padding(.horizontal, 5).padding(.vertical, 3)
+                .padding(.horizontal, keyHint == .reviewProject ? 3 : 5).padding(.vertical, 3)
                 .background(Color.accentColor.opacity(0.14), in: Capsule())
                 .measureForCardProbe("match")
         }
@@ -838,7 +841,9 @@ private struct PinnedContext: View {
         let projectPreview = entry.draft.preview
         if entry.draft.active {
             HStack(spacing: 5) {
-                if let inputText, !inputText.isEmpty, projectPreview == nil {
+                if let projectPreview {
+                    match(ProjectMatchLabel(input: inputText, key: projectPreview))
+                } else if let inputText, !inputText.isEmpty {
                     Text(inputText)
                         .font(.caption.monospaced().weight(.semibold))
                         .foregroundStyle(.tint)
@@ -854,14 +859,13 @@ private struct PinnedContext: View {
                 if let keyHint {
                     Image(systemName: "return")
                         .font(.caption.weight(.semibold))
-                        .frame(width: 22, height: 17)
+                        .frame(width: keyHint == .reviewProject ? 18 : 22, height: 17)
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
                         .opacity(keyHint == .incomplete ? 0.4 : 1)
                         .layoutPriority(2)
                         .accessibilityLabel(keyHint.label)
                         .help(keyHint.label)
-                } else if let projectPreview {
-                    match(ProjectMatchLabel(input: inputText, key: projectPreview))
+                        .measureForCardProbe("return")
                 }
             }
         }
@@ -2061,6 +2065,7 @@ private struct OverlayRootView: View {
 
     var replacingProject: String? { viewState.trackerChoice?.replacingProject }
     var isConfirmingProject: Bool { viewState.entry.draft.hint == .confirmProject }
+    var isReviewingProject: Bool { viewState.entry.draft.hint == .reviewProject }
 
     @discardableResult
     func chooseTracker(for key: String, options: [Tracker], verified: Bool, replacingProject: String? = nil,

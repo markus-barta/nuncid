@@ -491,15 +491,27 @@ enum ProjectMatcher {
             }
         }
 
+        struct Suggestion {
+            let project: ProjectDescriptor
+            let canApplyAutomatically: Bool
+        }
+
         func bestMatch(for rawQuery: String, current: String? = nil) -> ProjectDescriptor? {
+            suggestion(for: rawQuery, current: current)?.project
+        }
+
+        func suggestion(for rawQuery: String, current: String? = nil) -> Suggestion? {
             if rawQuery.contains(where: \.isNumber) {
                 let exact = rawQuery.uppercased()
-                return projects.first { $0.key == exact }
+                return projects.first { $0.key == exact }.map { Suggestion(project: $0, canApplyAutomatically: true) }
             }
             let query = normalize(rawQuery, locale: locale)
-            guard !query.isEmpty else { return projects.first(where: { $0.key == current }) ?? projects.first }
+            guard !query.isEmpty else {
+                let fallback = projects.first(where: { $0.key == current }) ?? projects.first
+                return fallback.map { Suggestion(project: $0, canApplyAutomatically: false) }
+            }
             let length = query.count
-            var winner: ProjectDescriptor?
+            var winner: (index: Int, score: Int)?
             var best = Int.min
             for (index, project) in projects.enumerated() {
                 let bias = project.key == current ? 5 : 0
@@ -524,11 +536,17 @@ enum ProjectMatcher {
                     }
                     if score + bias > best {
                         best = score + bias
-                        winner = project
+                        winner = (index, score)
                     }
                 }
             }
-            return winner
+            guard let winner else { return nil }
+            // Current-project bias breaks ties. It must not turn a zero
+            // score or completely unrelated letters into a timed lookup.
+            let supported = winner.score > 0 && terms[winner.index].contains { term in
+                term.contains { query.contains($0) }
+            }
+            return Suggestion(project: projects[winner.index], canApplyAutomatically: supported)
         }
     }
 

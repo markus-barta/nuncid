@@ -766,6 +766,9 @@ enum AutomatedWindowProbe {
             if CommandLine.arguments.contains("--overlay-header-alias-probe") {
                 overlay.setInput("workspace", projectPreview: "WWWWWWWWWWWW")
             }
+            if CommandLine.arguments.contains("--overlay-header-review-probe") {
+                overlay.setInput("zzzzzzzz", projectPreview: "WWWWWWWWWWWW", keyHint: .reviewProject)
+            }
             if CommandLine.arguments.contains("--overlay-header-prefix-probe") {
                 overlay.setInput("ab", projectPreview: "ALBUM")
             }
