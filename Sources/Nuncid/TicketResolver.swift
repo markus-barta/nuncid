@@ -503,6 +503,10 @@ actor TicketResolver {
 #endif
 
     private static func findExecutable(named name: String) -> URL? {
+#if DEBUG
+        // The resolver also searches absolute paths outside a preview's HOME.
+        guard !AutomatedWindowProbe.active else { return nil }
+#endif
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let paths = ["\(home)/.nix-profile/bin/\(name)", "/etc/profiles/per-user/\(NSUserName())/bin/\(name)", "/run/current-system/sw/bin/\(name)", "/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)", "/usr/bin/\(name)"]
         return paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }).map(URL.init(fileURLWithPath:))
