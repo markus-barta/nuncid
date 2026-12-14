@@ -29,11 +29,12 @@ enum ScreenRecordingAccess: Equatable {
 enum ScreenCaptureAccessPolicy {
     static func verdict(
         preflightGranted: Bool,
-        windows: [ScreenCaptureWindowRecord],
+        windows: @autoclosure () -> [ScreenCaptureWindowRecord],
         ownPID: Int32
     ) -> ScreenRecordingAccess {
+        // Defer the window server query until macOS reports a grant.
         guard preflightGranted else { return .missing }
-        let foreign = windows.filter { $0.ownerPID > 0 && $0.ownerPID != ownPID && $0.layer == 0 }
+        let foreign = windows().filter { $0.ownerPID > 0 && $0.ownerPID != ownPID && $0.layer == 0 }
         if foreign.contains(where: { $0.name == .titled }) { return .ready }
         if foreign.contains(where: { $0.name == .absent }) { return .stale }
         if foreign.isEmpty { return .unconfirmed }
