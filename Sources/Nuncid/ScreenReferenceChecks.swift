@@ -179,6 +179,27 @@ enum ScreenReferenceChecks {
         let running = TicketLine(key: "Run 42", state: "in-progress", title: "CI", source: "gh")
         check(GitHubRunPreview.cacheLifetime(for: .workflowRun(id: 42, repo: "example/project"), line: running) == 30, "active run freshness")
 
+        let pullURL = "https://github.com/Example/Project/pull/42"
+        func preview(_ url: String?, number: Int = 42, repo: String = "example/project") -> TicketLine? {
+            var fields: [String: Any] = ["number": number, "state": "OPEN", "isDraft": true,
+                                         "title": "Synthetic", "author": ["login": "dev"], "reviewDecision": "REVIEW_REQUIRED"]
+            fields["url"] = url
+            guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return nil }
+            return TicketResolver.pullRequestLine(data: data, number: 42, repo: repo)
+        }
+        let pull = preview(pullURL, repo: "Example/Project.git")
+        check(pull?.key == "#42" && pull?.state == "draft" && pull?.title == "Synthetic" &&
+              pull?.id == "pr:example/project:42" && pull?.metadata == "example/project · @dev · review required" &&
+              pull?.destinationURL?.absoluteString == pullURL.lowercased(), "canonical pull identity and summary")
+        check(preview(pullURL, number: 43) == nil && preview(pullURL, repo: "example/other") == nil &&
+              preview(nil) == nil, "pull response must identify the requested number and repository")
+        for mismatch in ["https://github.com/example/project/pull/43", "https://github.com/example/project/issues/42",
+                         "https://example.invalid/example/project/pull/42", pullURL + "?tab=1", pullURL + "/files"] {
+            check(preview(mismatch) == nil, "pull destination must match the canonical reference")
+        }
+        let otherPull = preview("https://github.com/example/other/pull/42", repo: "example/other")
+        check(HoverResultPolicy.visible(from: [pull, otherPull, pull]).count == 2, "same number stays distinct across repositories")
+
         func pulls(_ input: OCRContextInput) -> [CandidateSpec] {
             ScreenReferenceClassifier.classify(input).compactMap(\.spec).filter {
                 if case .pullRequest = $0 { return true }

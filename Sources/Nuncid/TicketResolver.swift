@@ -103,7 +103,12 @@ actor TicketResolver {
         // Older PR cache records used only gh:#number as presentation identity.
         // Scope that identity without discarding their useful cached content.
         for (key, entry) in cache where key.hasPrefix("pr:") {
-            if let line = entry.line, line.id != key {
+            guard let line = entry.line else { continue }
+            guard line.pullRequestTarget?.identity == key else {
+                cache[key] = nil
+                continue
+            }
+            if line.id != key {
                 cache[key] = CacheEntry(line: TicketLine(key: line.key, state: line.state, title: line.title,
                     source: line.source, metadata: line.metadata, detail: line.detail,
                     destination: line.destination, identity: key), savedAt: entry.savedAt)
@@ -147,7 +152,13 @@ actor TicketResolver {
         else {
             switch spec {
             case let .issue(tracker, key): line = await resolveIssue(tracker: tracker, key: key)
-            case let .pullRequest(number, repo): line = await resolvePullRequest(number: number, repo: repo)
+            case let .pullRequest(number, repo):
+                guard number > 0, let requestedRepo = CandidatePlanner.validatedGitHubRepo(repo) else { return nil }
+                if let data = await Self.readPullRequest(number: number, repo: requestedRepo) {
+                    // A conflicting reply is not evidence that the requested PR is missing.
+                    guard let pull = Self.pullRequestLine(data: data, number: number, repo: repo) else { return nil }
+                    line = pull
+                } else { line = nil }
             case let .workflowRun(id, repo): line = await resolveWorkflowRun(id: id, repo: repo)
             }
         }
@@ -301,16 +312,22 @@ actor TicketResolver {
         return key == result || (key.hasPrefix("GLINT-") && result == "NUNCID-" + key.dropFirst(6))
     }
 
-    private func resolvePullRequest(number: Int, repo: String) async -> TicketLine? {
-        guard let executable = Self.findExecutable(named: "gh"),
-              let data = await Self.run(executable, ["pr", "view", "\(number)", "--repo", repo, "--json", "author,body,isDraft,number,reviewDecision,state,title,url"]),
-              let pr = try? JSONDecoder().decode(PullRequest.self, from: data) else { return nil }
+    private static func readPullRequest(number: Int, repo: String) async -> Data? {
+        guard let executable = findExecutable(named: "gh") else { return nil }
+        return await run(executable, ["pr", "view", "\(number)", "--repo", repo, "--json",
+                                      "author,body,isDraft,number,reviewDecision,state,title,url"])
+    }
+
+    static func pullRequestLine(data: Data, number: Int, repo: String) -> TicketLine? {
+        guard number > 0, let repo = CandidatePlanner.validatedGitHubRepo(repo),
+              let pr = try? JSONDecoder().decode(PullRequest.self, from: data),
+              pr.number == number, pr.url != nil else { return nil }
         let metadata = [
             repo,
             pr.author.map { "@\($0.login)" },
             pr.reviewDecision?.lowercased().replacingOccurrences(of: "_", with: " "),
         ].compactMap { $0 }.joined(separator: " · ")
-        return TicketLine(
+        let line = TicketLine(
             key: "#\(pr.number)",
             state: pr.isDraft ? "draft" : pr.state.lowercased(),
             title: pr.title,
@@ -320,6 +337,7 @@ actor TicketResolver {
             destination: pr.url,
             identity: CandidateSpec.pullRequest(number: number, repo: repo).cacheKey
         )
+        return line.pullRequestTarget?.identity == line.id ? line : nil
     }
 
     private func resolveWorkflowRun(id: Int, repo: String) async -> TicketLine? {
@@ -452,10 +470,25 @@ actor TicketResolver {
         let oldMiss = "issue:ppm:SAMPLE-2", oldRun = "run:example/sample:3"
         entries[oldMiss] = CacheEntry(line: nil, savedAt: Date().addingTimeInterval(-65))
         entries[oldRun] = CacheEntry(line: line, savedAt: Date().addingTimeInterval(-305))
+        let pull = CandidateSpec.pullRequest(number: 7, repo: "example/project")
+        let sameNumber = CandidateSpec.pullRequest(number: 7, repo: "example/other")
+        let legacy = TicketLine(key: "#7", state: "open", title: "Test", source: "gh", metadata: "Example/Project · @dev")
+        let savedAt = Date().addingTimeInterval(-50)
+        entries[pull.cacheKey] = CacheEntry(line: legacy, savedAt: savedAt)
+        entries[sameNumber.cacheKey] = CacheEntry(line: legacy, savedAt: savedAt)
+        let crossed = TicketLine(key: "#8", state: "open", title: "Other", source: "gh", metadata: "example/project",
+                                 destination: "https://github.com/example/other/pull/8", identity: "pr:example/project:8")
+        entries[crossed.id] = CacheEntry(line: crossed, savedAt: savedAt)
         guard let seeded = try? JSONEncoder().encode(entries) else { return ["cache fixture encoding failed"] }
         defaults.set(seeded, forKey: resolver.defaultsKey)
         let loaded = TicketResolver(lookupForTesting: { _ in nil }, cacheSuiteForTesting: suite)
-        guard await loaded.cache.count == 127, await loaded.resolve(spec) == line else {
+        guard let restored = await loaded.resolveWithExpiry(pull),
+              restored.line.id == pull.cacheKey, restored.line.destinationURL?.absoluteString == "https://github.com/example/project/pull/7",
+              restored.expiresAt == savedAt.addingTimeInterval(900), crossed.destinationURL == nil,
+              await loaded.cache[sameNumber.cacheKey] == nil, await loaded.cache[crossed.id] == nil else {
+            return ["reload must preserve a valid legacy PR and discard only crossed repository rows"]
+        }
+        guard await loaded.cache.count == 128, await loaded.resolve(spec) == line else {
             return ["reload should retain fresh hits and drop expired runs and misses"]
         }
         guard let saved = entries[spec.cacheKey]?.savedAt,
