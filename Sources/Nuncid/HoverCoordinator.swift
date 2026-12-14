@@ -117,7 +117,7 @@ enum LookupSourceLifecyclePolicy {
         overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
         overlay.onClose = { [weak self] in self?.closePinned() }
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
-        overlay.onLeaveInput = { [weak self] in self?.editState.rememberAppliedPrefix("") }
+        overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         overlay.onSelectionChange = { [weak self] _ in self?.syncSelectionContext() }
         overlay.onExternalContentMayMove = { [weak self] in
             self?.exploration.externalContentMayMove()
@@ -293,6 +293,14 @@ enum LookupSourceLifecyclePolicy {
         }
         coordinator.applyPaste("SHARED-82", defaults: defaults)
         choice.answer(choice.id, .ppm)
+        let generation = coordinator.directGeneration
+        coordinator.handleInput(.letters("pma"))
+        coordinator.handleInput(.digits("2"))
+        guard coordinator.directGeneration == generation, coordinator.editTask == nil, !coordinator.editState.hasInput,
+              overlay.isChoosingTracker, await requests.sent == expected else {
+            coordinator.resetEditing()
+            return ["typing within a tracker choice must not launch a different project lookup"]
+        }
         guard overlay.debugChoiceKey(126), overlay.debugChoice?.highlighted == 1,
               overlay.debugChoiceKey(36, modifiers: .command), overlay.debugChoiceKey(76, modifiers: .control),
               overlay.debugChoiceKey(51, modifiers: .option), overlay.debugChoiceKey(117, modifiers: .command),
@@ -429,6 +437,48 @@ enum LookupSourceLifecyclePolicy {
               overlay.debugInput == nil, overlay.selectedLine?.key == "S2-123", await requests.sent == expected else {
             return ["a cancelled or malformed edit must leave the previous result intact"]
         }
+        // Do not yield MainActor between applying a project and typing a
+        // number. The old ticket is still selected during that interval.
+        for (prefix, project, number, tracker, automatic) in [
+            ("sam", "SAMPLE", "45", Tracker.ppm, true), ("other", "OTHER", "46", Tracker.pma, false)
+        ] {
+            coordinator.handleInput(.letters(prefix))
+            coordinator.commitEditing(automatic: automatic)
+            guard let obsolete = coordinator.editTask else { return ["missing project lookup"] }
+            coordinator.handleInput(.digits(number))
+            let key = project + "-" + number
+            guard obsolete.isCancelled, overlay.debugInput == key else {
+                return ["number preview must follow the project that was just applied"]
+            }
+            coordinator.handleInput(.submit)
+            await obsolete.value
+            await coordinator.editTask?.value
+            expected.append(.issue(tracker: tracker, key: key))
+            guard overlay.selectedLine?.key == key, await requests.sent == expected else {
+                return ["digits during a project switch went to the wrong ticket or tracker"]
+            }
+        }
+        coordinator.handleInput(.letters("shared"))
+        coordinator.commitEditing(automatic: true)
+        coordinator.handleInput(.digits("47"))
+        guard overlay.isChoosingTracker, coordinator.editTask == nil else { return ["digits bypassed a tracker choice"] }
+        coordinator.handleInput(.escape)
+        coordinator.handleInput(.digits("48"))
+        guard overlay.debugInput == "OTHER-48" else { return ["canceled project leaked into a later number"] }
+        coordinator.handleInput(.escape)
+        coordinator.handleInput(.letters("sample"))
+        guard let delayed = coordinator.editTask else { return ["missing project timer before blur"] }
+        coordinator.leaveInput()
+        await delayed.value
+        guard delayed.isCancelled, coordinator.editTask == nil, coordinator.editState.appliedProject == nil else {
+            return ["a timer outlived project input focus"]
+        }
+        coordinator.handleInput(.digits("42"))
+        coordinator.handleInput(.submit)
+        guard coordinator.editTask == nil, overlay.debugKeyHint == .incomplete, await requests.sent == expected else {
+            return ["unmatched alphanumeric input must stay editable without a lookup"]
+        }
+        coordinator.handleInput(.escape)
         return []
     }
 
@@ -716,10 +766,29 @@ enum LookupSourceLifecyclePolicy {
 
     private func syncSelectionContext() {
         guard let (project, number) = overlay.selectedLine.flatMap({ Self.projectAndNumber(from: $0.key) }) else { return }
-        PinnedTicketContext(project: project, number: number).persist()
+        PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults)
+    }
+
+    private func leaveInput() {
+        // A pending project pause must not create a new continuation
+        // after the card loses focus. Keep the text for explicit Return.
+        if !editState.projectQuery.isEmpty {
+            editTask?.cancel()
+            editTask = nil
+        }
+        editState.endContinuation()
     }
 
     private func handleInput(_ event: PinnedInputEvent) {
+        // While choosing a tracker, typing its name or number must never
+        // start a fuzzy project search with the previous ticket number.
+        if overlay.isChoosingTracker {
+            switch event {
+            case .letters, .digits, .submit, .backspace: return
+            default: break
+            }
+        }
+        if case .backspace = event, !editState.hasInput { return }
         if eventClaimsPinnedResults(event) {
             exploration.holdPresentation()
             directGeneration += 1
@@ -756,10 +825,10 @@ enum LookupSourceLifecyclePolicy {
             overlay.setInput(literal, keyHint: editState.completeKey == nil ? .incomplete : .submit)
         } else if !editState.projectQuery.isEmpty {
             let match = ProjectMatcher.bestMatch(for: editState.projectQuery, current: currentProject)
-            overlay.setInput(editState.projectQuery, projectPreview: match?.key)
-            scheduleResolve(after: 0.32)
+            overlay.setInput(editState.projectQuery, projectPreview: match?.key, keyHint: match == nil ? .incomplete : nil)
+            if match != nil { scheduleResolve(after: 0.32) }
         } else if let value = editState.numberBuffer, !value.isEmpty {
-            overlay.setInput("\(currentProject)-\(value)")
+            overlay.setInput("\(editState.appliedProject ?? currentProject)-\(value)")
             scheduleResolve(after: 0.25)
         } else {
             overlay.setInput(nil)
@@ -788,11 +857,12 @@ enum LookupSourceLifecyclePolicy {
             editState.clear()
             if let number { resolveDirect(project: match.key, number: number, defaults: entryDefaults) }
             else { currentProject = match.key; overlay.setInput(match.key) }
-            if automatic, query.utf8.count <= 12 { editState.rememberAppliedPrefix(query) }
+            editState.rememberProject(match.key, typedPrefix: automatic && query.utf8.count <= 12 ? query : "")
             return
         }
         guard let numberBuffer = editState.numberBuffer, let number = Int(numberBuffer), number > 0 else { return }
-        resolveDirect(project: currentProject, number: number, continuingNumber: true, defaults: entryDefaults)
+        let project = editState.appliedProject ?? currentProject
+        resolveDirect(project: project, number: number, continuingNumber: project == currentProject, defaults: entryDefaults)
     }
 
     private func applyPaste(_ raw: String, defaults: UserDefaults = .standard) {
@@ -845,29 +915,40 @@ enum LookupSourceLifecyclePolicy {
         switch route {
         case .unavailable:
             overlay.setInput(nil)
-            overlay.showPinnedStatus("Add a tracker in Settings to look up \(key)")
+            let status = "Add a tracker in Settings to look up \(key)"
+            overlay.showPinnedStatus(status)
+            appState?.activity = status
         case let .choose(options, verified):
             let connections = directory.connections
+            let prompt = "Choose a tracker for \(key)"
             let presented = overlay.chooseTracker(for: key, options: options, verified: verified) { [weak self] tracker in
-                guard let self, generation == directGeneration else { return }
+                guard let self else { return }
                 guard let tracker else {
-                    appState?.activity = overlay.selectedLine?.title ?? "Ready"
+                    editState.endContinuation()
+                    if appState?.activity == prompt {
+                        appState?.activity = overlay.selectedLine?.title ?? "Ready"
+                    }
                     return
                 }
+                guard generation == directGeneration else { return }
                 guard options.contains(tracker), connections == directory.connections, directory.manualRoute(for: project) == route else {
+                    editState.endContinuation()
                     let status = "Trackers changed. Enter \(key) again."
                     overlay.showPinnedStatus(status)
                     appState?.activity = status
                     return
                 }
+                let continuingProject = editState.appliedProject
                 resolveDirect(project: project, number: number, explicitTracker: tracker, directory: directory, defaults: defaults)
+                if let continuingProject { editState.rememberProject(continuingProject) }
             }
-            appState?.activity = presented ? "Choose a tracker for \(key)" : "Ready"
+            appState?.activity = presented ? prompt : "Ready"
         case let .direct(tracker):
             PinnedTicketContext(project: project, number: number).persist(defaults: defaults)
             overlay.setInput(key)
             appState?.activity = "Resolving \(key)…"
             editTask = Task {
+                guard !Task.isCancelled, generation == directGeneration else { return }
                 let line = await resolver.resolve(.issue(tracker: tracker, key: key))
                 guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
                 if let line {
