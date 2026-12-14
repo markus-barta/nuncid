@@ -165,15 +165,37 @@ final class TrackerDirectory: @unchecked Sendable {
 
     /// Build lazily, outside the route lock. A concurrent catalog refresh
     /// must never install the old index in the new snapshot.
-    var projectIndex: ProjectMatcher.Index {
+    var projectIndex: ProjectMatcher.Index { projectIndex(for: lock.withLock { catalog }) }
+
+    private func projectIndex(for snapshot: Catalog) -> ProjectMatcher.Index {
         let locale = Locale.current
-        let snapshot = lock.withLock { catalog }
         if let index = snapshot.projectIndex, index.locale == locale { return index }
         let index = ProjectMatcher.Index(ProjectDescriptor.selectable(from: snapshot.projects), locale: locale)
         lock.withLock {
             if catalog.projects == snapshot.projects { catalog.projectIndex = index }
         }
         return index
+    }
+
+    /// Capture the ranked key and its possible destinations together. A
+    /// routine refresh with the same winner and owners preserves intent.
+    struct ProjectPreview: Equatable {
+        let query: String
+        let current: String
+        let key: String
+        let owners: [Tracker]
+        let connections: [TrackerConnection]
+
+        func isCurrent(in directory: TrackerDirectory) -> Bool {
+            directory.preview(for: query, current: current) == self
+        }
+    }
+
+    func preview(for query: String, current: String) -> ProjectPreview? {
+        let snapshot = lock.withLock { catalog }
+        guard let match = projectIndex(for: snapshot).bestMatch(for: query, current: current) else { return nil }
+        return ProjectPreview(query: query, current: current, key: match.key,
+                              owners: snapshot.routes[match.key] ?? [], connections: snapshot.connections)
     }
 
     func replace(connections: [TrackerConnection], projects: [ProjectDescriptor], persist: Bool = true) {

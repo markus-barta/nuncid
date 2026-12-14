@@ -682,6 +682,7 @@ struct TrackerChoice {
     let key: String
     let options: [Tracker]
     let verified: Bool
+    var replacingProject: String?
     var highlighted: Int?
     let answer: (UUID, Tracker?) -> Void
 
@@ -702,6 +703,14 @@ struct TrackerChoice {
 private struct TrackerChoiceView: View {
     let choice: TrackerChoice
     let compact: Bool
+    private var title: String {
+        if let old = choice.replacingProject {
+            if choice.key.hasPrefix(old + "-") { return "Confirm tracker for \(choice.key)" }
+            return "\(old) → \(choice.key)"
+        }
+        return compact ? "Tracker for \(choice.key)" : "Choose a tracker for \(choice.key)"
+    }
+
     private var columns: [GridItem] {
         let pair = compact && choice.options.count == 2 && choice.options.allSatisfy { $0.rawValue.count <= 12 }
         return Array(repeating: GridItem(.flexible(), spacing: 4), count: pair ? 2 : 1)
@@ -710,14 +719,16 @@ private struct TrackerChoiceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 8) {
             HStack(spacing: 8) {
-                Text(compact ? "Tracker for \(choice.key)" : "Choose a tracker for \(choice.key)")
+                Text(title)
                     .font(compact ? .callout.weight(.semibold) : .headline)
                     .lineLimit(1).minimumScaleFactor(0.75)
+                    .truncationMode(.head).help(title)
                 Spacer(minLength: 0)
                 Button("Cancel") { choice.answer(choice.id, nil) }.controlSize(.small)
             }
             if !compact {
-                Text(choice.options.count == 1 ? "Confirm the change of tracker before sending the key." :
+                Text(choice.replacingProject != nil ? "The project list changed. Confirm where to look up this ticket." :
+                     choice.options.count == 1 ? "Confirm the change of tracker before sending the key." :
                      choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -759,7 +770,17 @@ private struct TrackerChoiceView: View {
     }
 }
 
-enum LiteralKeyHint: Equatable { case incomplete, submit }
+enum LiteralKeyHint: Equatable {
+    case incomplete, submit, confirmProject
+
+    var label: String {
+        switch self {
+        case .incomplete: return "Enter a full ticket key"
+        case .submit: return "Press Return to look up this ticket"
+        case .confirmProject: return "Project list changed. Press Return to confirm this project"
+        }
+    }
+}
 
 /// Only the context row subscribes to draft changes. Measuring result
 /// titles and rebuilding the rest of the panel are independent of typing.
@@ -796,7 +817,7 @@ private struct PinnedContext: View {
                         .foregroundStyle(.tint)
                         .lineLimit(1)
                         .minimumScaleFactor(keyHint == nil ? 1 : 0.75)
-                        .truncationMode(keyHint == nil ? .tail : .middle)
+                        .truncationMode(keyHint == .confirmProject ? .head : keyHint == nil ? .tail : .middle)
                         .layoutPriority(1)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
@@ -808,9 +829,10 @@ private struct PinnedContext: View {
                         .font(.caption.weight(.semibold))
                         .frame(width: 22, height: 17)
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
-                        .opacity(keyHint == .submit ? 1 : 0.4)
+                        .opacity(keyHint == .incomplete ? 0.4 : 1)
                         .layoutPriority(2)
-                        .accessibilityLabel(keyHint == .submit ? "Press Return to look up this ticket" : "Enter a full ticket key")
+                        .accessibilityLabel(keyHint.label)
+                        .help(keyHint.label)
                 } else if let projectPreview {
                     Text("→ \(projectPreview)")
                         .font(.caption.weight(.semibold))
@@ -2008,13 +2030,17 @@ private struct OverlayRootView: View {
         statusText = status; renderPinned(useSavedPosition: false)
     }
 
+    var replacingProject: String? { viewState.trackerChoice?.replacingProject }
+    var isConfirmingProject: Bool { viewState.entry.draft.hint == .confirmProject }
+
     @discardableResult
-    func chooseTracker(for key: String, options: [Tracker], verified: Bool,
+    func chooseTracker(for key: String, options: [Tracker], verified: Bool, replacingProject: String? = nil,
                        completion: @escaping (Tracker?) -> Void) -> Bool {
         guard isVisible, !requiresPermissionGuide, !options.isEmpty else { return false }
         resetResultInteraction()
         setInput(nil)
-        viewState.trackerChoice = TrackerChoice(key: key, options: options, verified: verified) { [weak self] id, tracker in
+        viewState.trackerChoice = TrackerChoice(key: key, options: options, verified: verified,
+                                               replacingProject: replacingProject) { [weak self] id, tracker in
             guard let self, viewState.trackerChoice?.id == id else { return }
             viewState.trackerChoice = nil
             completion(isVisible && !requiresPermissionGuide ? tracker : nil)

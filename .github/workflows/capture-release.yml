@@ -129,6 +129,10 @@ jobs:
               empty = layout(f"empty-{zoom}", zoom, "--overlay-empty-probe")
               check_status("empty", empty, zoom)
               for mode in ("light", "dark"):
+                  for action in ("confirm-project", "replaced-project"):
+                      flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
+                      sample = layout(f"{action}-{mode}-{zoom}", zoom, f"--overlay-{action}-probe", *flags)
+                      compare(empty, sample, ("close", "navigation", "pin", "zoom"))
                   for state in ("ready", "reading", "checking", "miss", "context", "typing", "guidance", "retry", "retrying"):
                       name = f"status-{state}-{mode}-{zoom}"
                       flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]

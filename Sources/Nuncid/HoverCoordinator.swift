@@ -134,6 +134,8 @@ enum LookupSourceLifecyclePolicy {
     private let activity: InspectionActivity
     private var editState = PinnedEditState()
     private var editTask: Task<Void, Never>?
+    private var previewedProject: TrackerDirectory.ProjectPreview?
+    private var entryPause: @MainActor (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
     private var directGeneration = 0
     private var menuTargetSelection: MenuBarTargetSelection?
     private var menuTargetClickMonitor: Any?
@@ -412,11 +414,138 @@ enum LookupSourceLifecyclePolicy {
                "pinnedProject", "pinnedNumber"].allSatisfy({ defaults.object(forKey: $0) == nil }) else {
             return ["changing trackers must clear cached titles, hints and old per-app history"]
         }
+        let refreshFailures = await checkProjectRefresh(near: center)
+        guard refreshFailures.isEmpty else { return refreshFailures }
         let navigationFailures = await checkEntryCancellation(near: center, defaults: defaults)
         guard navigationFailures.isEmpty else { return navigationFailures }
         let pasteFailures = await checkPaste(near: center, defaults: defaults)
         guard pasteFailures.isEmpty else { return pasteFailures }
         return await checkManualRetry(near: center, defaults: defaults)
+    }
+
+    private static func checkProjectRefresh(near center: CGPoint) async -> [String] {
+        let suite = "NuncidSelfTests.Preview.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["missing project preview fixture"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        actor Reads {
+            var sent: [CandidateSpec] = []
+            func read(_ spec: CandidateSpec) -> TicketLine? {
+                sent.append(spec)
+                guard case let .issue(tracker, key) = spec else { return nil }
+                return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
+            }
+        }
+        let reads = Reads()
+        let shared = TrackerDirectory.shared
+        let saved = (shared.connections, shared.projects)
+        defer { shared.replace(connections: saved.0, projects: saved.1, persist: false) }
+        let sand = ProjectDescriptor(key: "SAND", name: "Sand", aliases: [], tracker: .ppm)
+        let salt = ProjectDescriptor(key: "SALT", name: "Salt", aliases: [], tracker: .pma)
+        let moved = ProjectDescriptor(key: "SAND", name: "Sand", aliases: [], tracker: .pma)
+        func refresh(_ list: [ProjectDescriptor]) {
+            shared.replace(connections: TrackerConnection.defaults, projects: list, persist: false)
+        }
+        let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await reads.read($0) }),
+                                            defaults: defaults)
+        let overlay = coordinator.overlay
+        overlay.showExploration([], status: "Ready", near: center)
+        defer { overlay.hide() }
+        var pauses: [UInt64] = []
+        coordinator.entryPause = { pauses.append($0) }
+        refresh([sand, salt])
+        coordinator.handleInput(.letters("sa"))
+        refresh([salt, sand])
+        await coordinator.editTask?.value
+        guard pauses == [320_000_000], overlay.debugKeyHint == .confirmProject, overlay.debugInput == "SAND → SALT",
+              defaults.object(forKey: "pinnedProject") == nil, await reads.sent.isEmpty else {
+            return ["standalone project changed without confirmation"]
+        }
+        coordinator.handleInput(.submit)
+        guard defaults.string(forKey: "pinnedProject") == "SALT" else { return ["missing confirmed project"] }
+        coordinator.handleInput(.letters("sand"))
+        refresh([salt, moved])
+        coordinator.handleInput(.submit)
+        guard overlay.isConfirmingProject, defaults.string(forKey: "pinnedProject") == "SALT" else {
+            return ["a standalone owner change saved a project"]
+        }
+        coordinator.handleInput(.paste("2"))
+        guard overlay.debugChoice?.key == "SAND-2", coordinator.editTask == nil, await reads.sent.isEmpty else {
+            return ["a pasted number fell through to the old standalone pin"]
+        }
+        coordinator.handleInput(.escape)
+        let ticket = TicketLine(key: "OTHER-3", state: "open", title: "Previous", source: "ppm")
+        overlay.replacePinnedResults([ticket])
+        let frame = overlay.debugTrackerFrame
+        for automatic in [false, true] {
+            for list in [[salt, sand], [moved], [sand, moved], []] {
+                refresh([sand, salt])
+                coordinator.handleInput(.letters("sa"))
+                guard coordinator.previewedProject?.key == "SAND", let task = coordinator.editTask else {
+                    return ["missing scheduled preview"]
+                }
+                refresh(list)
+                if automatic { await task.value }
+                else { coordinator.handleInput(.submit); await task.value }
+                guard coordinator.editTask == nil, overlay.selectedLine == ticket, overlay.debugTrackerFrame == frame,
+                      await reads.sent.isEmpty else { return ["a catalog refresh redirected a ticket"] }
+                if let first = list.first {
+                    guard let choice = overlay.debugChoice, choice.key == "\(first.key)-3", choice.replacingProject == "SAND",
+                          choice.highlighted == nil, choice.options == shared.routes(for: first.key),
+                          overlay.debugChoiceKey(36), coordinator.editTask == nil else {
+                        return ["a changed project or owner must wait for an explicit choice"]
+                    }
+                    if automatic {
+                        coordinator.handleInput(.hyphen)
+                        guard overlay.debugInput == "SA-", !overlay.isChoosingTracker else { return ["lost literal prefix"] }
+                    } else {
+                        coordinator.leaveInput()
+                        coordinator.handleInput(.paste("4"))
+                        guard overlay.debugChoice?.key == "\(first.key)-4", coordinator.editTask == nil else {
+                            return ["a replacement number bypassed the changed destination"]
+                        }
+                    }
+                } else {
+                    guard overlay.debugKeyHint == .incomplete, overlay.debugInput == "sa" else { return ["missing project left a preview"] }
+                    coordinator.handleInput(.hyphen)
+                    guard overlay.debugInput == "SA-" else { return ["vanished project lost its prefix"] }
+                }
+                coordinator.handleInput(.escape)
+            }
+        }
+        refresh([sand])
+        coordinator.handleInput(.letters("sa"))
+        coordinator.handleInput(.submit)
+        refresh([moved])
+        await coordinator.editTask?.value
+        guard overlay.missedIssue?.tracker == nil, overlay.missedIssue?.project == "SAND", await reads.sent.isEmpty else {
+            return ["a refresh after Return beat dispatch validation"]
+        }
+        overlay.dismissMiss()
+        overlay.replacePinnedResults([ticket])
+        refresh([sand])
+        coordinator.handleInput(.letters("sa"))
+        refresh([moved])
+        await coordinator.editTask?.value
+        guard let choice = overlay.debugChoice else { return ["missing owner confirmation"] }
+        choice.answer(choice.id, .pma)
+        await coordinator.editTask?.value
+        let confirmed = CandidateSpec.issue(tracker: .pma, key: "SAND-3")
+        guard await reads.sent == [confirmed], overlay.selectedLine?.source == "pma" else {
+            return ["a changed owner must receive only the confirmed request"]
+        }
+        pauses = []
+        // Only unrelated projects change while the 320 ms timer is pending.
+        refresh([salt, moved])
+        coordinator.handleInput(.letters("salt"))
+        refresh([salt])
+        await coordinator.editTask?.value
+        await coordinator.editTask?.value
+        guard pauses == [320_000_000], overlay.selectedLine?.key == "SALT-3",
+              await reads.sent == [confirmed, .issue(tracker: .pma, key: "SALT-3")] else {
+            return ["an unchanged destination lost automatic project entry"]
+        }
+        print("Project preview refresh: 8 changed or missing routes, zero automatic reads, stable 320 ms pause")
+        return []
     }
 
     private static func checkManualRetry(near center: CGPoint, defaults: UserDefaults) async -> [String] {
@@ -1328,12 +1457,14 @@ enum LookupSourceLifecyclePolicy {
     private func previewEditing() {
         editTask?.cancel()
         editTask = nil
+        previewedProject = nil
         if let literal = editState.literal {
             // An explicit key waits for Return. A pause between digits must
             // never send half a key or fall back to the previous project.
             overlay.setInput(literal, keyHint: editState.completeKey == nil ? .incomplete : .submit)
         } else if !editState.projectQuery.isEmpty {
-            let match = ProjectMatcher.bestMatch(for: editState.projectQuery, current: currentProject)
+            let match = TrackerDirectory.shared.preview(for: editState.projectQuery, current: currentProject)
+            previewedProject = match
             overlay.setInput(editState.projectQuery, projectPreview: match?.key, keyHint: match == nil ? .incomplete : nil)
             if match != nil { scheduleResolve(after: 0.32) }
         } else if let value = editState.numberBuffer, !value.isEmpty {
@@ -1349,8 +1480,10 @@ enum LookupSourceLifecyclePolicy {
 
     private func scheduleResolve(after delay: TimeInterval) {
         let generation = directGeneration
+        let pause = entryPause
         editTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            try? await pause(UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self, generation == directGeneration else { return }
             commitEditing(automatic: true)
         }
@@ -1364,11 +1497,31 @@ enum LookupSourceLifecyclePolicy {
         }
         if !editState.projectQuery.isEmpty {
             let query = editState.projectQuery
-            guard let match = ProjectMatcher.bestMatch(for: query, current: currentProject) else { return }
-            let number = currentNumber
+            editTask?.cancel()
+            editTask = nil
+            let previous = previewedProject
+            let context = currentContext
+            previewedProject = TrackerDirectory.shared.preview(for: query, current: context.project)
+            guard let match = previewedProject else {
+                // Leave the actual typed prefix available for a literal key.
+                overlay.setInput(query, keyHint: .incomplete)
+                return
+            }
+            let changed = match != previous
+            if changed, context.number == nil {
+                let label: String
+                if let previous, previous.key != match.key { label = "\(previous.key) → \(match.key)" }
+                else if match.owners.count == 1, let owner = match.owners.first { label = "\(match.key) · \(owner.rawValue)" }
+                else { label = match.key }
+                overlay.setInput(label, keyHint: .confirmProject)
+                return
+            }
+            previewedProject = nil
             editState.clear()
-            if let number { resolveDirect(project: match.key, number: number) }
-            else {
+            if let number = context.number {
+                resolveDirect(project: match.key, number: number, preview: match,
+                              replacingProject: changed ? previous?.key ?? match.key : nil)
+            } else {
                 // A project chosen without a ticket number is useful on its own.
                 PinnedTicketContext(project: match.key, number: nil).persist(defaults: entryDefaults)
                 overlay.setInput(match.key)
@@ -1383,14 +1536,19 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func applyPaste(_ raw: String) {
-        let pendingProject = editState.appliedProject
+        // A pasted number during confirmation must not fall through
+        // to the old pin, including a standalone project with no number.
+        let confirming = overlay.isConfirmingProject ? previewedProject?.key : nil
+        let pendingProject = confirming ?? editState.appliedProject
+        let replacing = overlay.replacingProject ?? confirming
         resetEditing()
         switch ScreenReferenceClassifier.paste(raw) {
         case let .rejected(guidance):
             showGuidance(guidance)
         case let .issue(project, number, tracker):
             resolveDirect(project: project ?? pendingProject ?? currentProject, number: number, explicitTracker: tracker,
-                          continuingNumber: project == nil && pendingProject == nil)
+                          continuingNumber: project == nil && pendingProject == nil,
+                          replacingProject: project == nil ? replacing : nil)
         case let .github(spec):
             resolveGitHub(spec)
         }
@@ -1432,7 +1590,8 @@ enum LookupSourceLifecyclePolicy {
 
     private func resolveDirect(project: String, number: Int, explicitTracker: Tracker? = nil,
                                continuingNumber: Bool = false, directory: TrackerDirectory = .shared,
-                               retry: Bool = false) {
+                               retry: Bool = false, preview: TrackerDirectory.ProjectPreview? = nil,
+                               replacingProject: String? = nil) {
         resetEditing()
         directGeneration += 1
         let generation = directGeneration
@@ -1446,7 +1605,7 @@ enum LookupSourceLifecyclePolicy {
         // next number if discovery has a different destination.
         let miss = overlay.missedIssue
         let previous = miss?.project == project ? miss?.tracker : nil
-        let confirmOwner = miss?.project == project && previous == nil
+        let confirmOwner = replacingProject != nil || (miss?.project == project && previous == nil)
         let route = explicitTracker.map(TrackerDirectory.ManualRoute.direct)
             ?? directory.manualRoute(for: project, continuing: current, afterMissOn: previous, confirmOwner: confirmOwner)
         switch route {
@@ -1458,7 +1617,8 @@ enum LookupSourceLifecyclePolicy {
         case let .choose(options, verified):
             let connections = directory.connections
             let prompt = "Choose a tracker for \(key)"
-            let presented = overlay.chooseTracker(for: key, options: options, verified: verified) { [weak self] tracker in
+            let presented = overlay.chooseTracker(for: key, options: options, verified: verified,
+                                                   replacingProject: replacingProject) { [weak self] tracker in
                 guard let self else { return }
                 guard let tracker else {
                     editState.endContinuation()
@@ -1468,13 +1628,10 @@ enum LookupSourceLifecyclePolicy {
                 guard generation == directGeneration else { return }
                 guard options.contains(tracker), connections == directory.connections,
                       directory.manualRoute(for: project, afterMissOn: previous, confirmOwner: confirmOwner) == route else {
-                    editState.endContinuation()
-                    let status = "Trackers changed. Enter \(key) again."
-                    overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: nil))
-                    activity.status(status)
+                    invalidateDestination(project: project, number: number)
                     return
                 }
-                resolveDirect(project: project, number: number, explicitTracker: tracker, directory: directory)
+                resolveDirect(project: project, number: number, explicitTracker: tracker, directory: directory, preview: preview)
             }
             if presented {
                 // A pasted correction belongs to the project in the prompt.
@@ -1492,6 +1649,12 @@ enum LookupSourceLifecyclePolicy {
             activity.entry("Resolving \(key)…")
             editTask = Task {
                 guard !Task.isCancelled, generation == directGeneration else { return }
+                // A refresh can also win the gap between Return and this
+                // task, or between presenting and answering a tracker choice.
+                if let preview, !preview.owners.contains(tracker) || !preview.isCurrent(in: directory) {
+                    invalidateDestination(project: project, number: number)
+                    return
+                }
                 let line = await resolver.resolve(.issue(tracker: tracker, key: key), retryMiss: retry)
                 guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
                 editState.finishedProjectLookup()
@@ -1509,9 +1672,7 @@ enum LookupSourceLifecyclePolicy {
                         guard let self, generation == directGeneration else { return }
                         // A retry never asks discovery to pick a different owner.
                         guard connections == directory.connections, connections.contains(where: { $0.tracker == tracker }) else {
-                            let status = "Trackers changed. Enter \(key) again."
-                            overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: nil))
-                            activity.status(status)
+                            invalidateDestination(project: project, number: number)
                             return
                         }
                         exploration.holdPresentation()
@@ -1523,7 +1684,16 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
+    private func invalidateDestination(project: String, number: Int) {
+        editState.endContinuation()
+        overlay.setInput(nil)
+        let status = "Trackers changed. Enter \(project)-\(number) again."
+        overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: nil))
+        activity.status(status)
+    }
+
     private func resetEditing() {
+        previewedProject = nil
         overlay.clearRetry()
         overlay.cancelTrackerChoice()
         editTask?.cancel(); editTask = nil; editState.clear()
