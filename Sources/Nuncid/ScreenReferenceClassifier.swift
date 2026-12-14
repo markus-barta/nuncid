@@ -115,6 +115,77 @@ enum ScreenReferenceClassifier {
         let number: Int
     }
 
+    enum Paste: Equatable {
+        case issue(project: String?, number: Int, tracker: Tracker?)
+        case github(CandidateSpec)
+        case rejected(String)
+    }
+
+    /// The clipboard contains one intentional reference. Never reinterpret
+    /// part of a URL, a command or a structured field as unscoped input.
+    static func paste(_ raw: String) -> Paste {
+        let incomplete = Paste.rejected("Paste one complete key, number, link or scoped GitHub command")
+        guard raw.utf16.count <= maximumCharactersPerFragment else { return incomplete }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.rangeOfCharacter(from: .newlines) == nil else { return incomplete }
+        if let value = TokenParser.parse([text]).first, value.raw == text {
+            switch value.kind {
+            case let .issueKey(project, number) where number > 0:
+                return .issue(project: project, number: number, tracker: nil)
+            case let .bareNumber(number) where number > 0, let .hashNumber(number) where number > 0:
+                return .issue(project: nil, number: number, tracker: nil)
+            default: return incomplete
+            }
+        }
+
+        let isLink = text.contains("://")
+        if isLink {
+            let path = String(text.prefix { $0 != "?" && $0 != "#" })
+            let parts = text.components(separatedBy: "://")
+            guard text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+                  parts.count == 2, parts[1].prefix(while: { $0 != "/" }).last != ":",
+                  let link = URLComponents(string: text), link.url != nil,
+                  !link.percentEncodedPath.contains("//"),
+                  !link.percentEncodedPath.lowercased().contains("%2f") else { return incomplete }
+            // OCR regexes can end at surrounding punctuation. A pasted link
+            // must instead account for the entire path.
+            if let match = url.firstMatch(in: path, options: .anchored, range: fullRange(path)) {
+                let suffix = (path as NSString).substring(from: NSMaxRange(match.range))
+                let pull = (path as NSString).substring(with: match.range(at: 2)).lowercased() == "pull"
+                let extra = pull ? #"^/(?:files|checks|commits)/?$"# : #"^/job/[0-9]+/?$"#
+                guard suffix.isEmpty || suffix == "/" || suffix.range(of: extra, options: .regularExpression) != nil else {
+                    return incomplete
+                }
+            } else if issueURL.firstMatch(in: path, options: .anchored, range: fullRange(path))?.range != fullRange(path) {
+                return .rejected("Unsupported ticket link")
+            }
+        } else if text.hasPrefix("gh ") || text.hasPrefix("gh\t") {
+            let parsed = commands(in: text, startClipped: false, endClipped: false, strict: true)
+            guard parsed.count == 1, let command = parsed.first, command.span == fullRange(text),
+                  let number = Int(command.number.text), number > 0 else { return incomplete }
+            guard !command.invalidScope, Set(command.scope).count == 1, let repo = command.scope.first else {
+                return .rejected("Include one valid repository with --repo")
+            }
+            return .github(command.category == .workflowRun
+                ? .workflowRun(id: number, repo: repo) : .pullRequest(number: number, repo: repo))
+        } else {
+            guard label.firstMatch(in: text, options: .anchored, range: fullRange(text)) != nil,
+                  TokenParser.parse([text]).count == 1 else { return incomplete }
+        }
+        let candidates = classify(.init(lines: [text])).filter(\.isVisibleCandidate)
+        guard candidates.count == 1, let reference = candidates.first, reference.hasExplicitURL == isLink else {
+            return isLink ? .rejected("No unique tracker for this link") : incomplete
+        }
+        guard let spec = reference.spec else { return .rejected(reference.reason) }
+        switch spec {
+        case let .issue(tracker, _):
+            guard isLink, case let .issueKey(project, number) = reference.token.kind else { return incomplete }
+            return .issue(project: project, number: number, tracker: tracker)
+        case .pullRequest, .workflowRun:
+            return .github(spec)
+        }
+    }
+
     static func classify(_ input: OCRContextInput) -> [ClassifiedScreenReference] {
         let fragments = Array(input.fragments.prefix(maximumFragments)).map { fragment in
             guard (fragment.text as NSString).length > maximumCharactersPerFragment else { return fragment }
@@ -331,7 +402,7 @@ enum ScreenReferenceClassifier {
         return (rest.hasPrefix("R") ? "-" : "--") + rest
     }
 
-    private static func commands(in text: String, startClipped: Bool, endClipped: Bool) -> [Command] {
+    private static func commands(in text: String, startClipped: Bool, endClipped: Bool, strict: Bool = false) -> [Command] {
         let ns = text as NSString
         let parts = words.matches(in: text, range: fullRange(text)).map { Word(text: ns.substring(with: $0.range), range: $0.range) }
         var result: [Command] = []
@@ -370,11 +441,15 @@ enum ScreenReferenceClassifier {
             while i < parts.count, ![";", "|", "&", "\n"].contains(parts[i].text) {
                 if takeRepo() { continue }
                 let word = normalizedFlag(parts[i].text)
-                if ["--json", "--jq", "-q", "--template", "-t", "--attempt"].contains(word) { i += 2; continue }
+                if ["--json", "--jq", "-q", "--template", "-t", "--attempt"].contains(word) {
+                    if strict && i + 1 >= parts.count { unsupported = true }
+                    i += 2; continue
+                }
                 if word.hasPrefix("--json=") || word.hasPrefix("--jq=") || word.hasPrefix("--attempt=") { i += 1; continue }
                 if ["--web", "-w", "--comments", "-c", "--log", "--log-failed", "--verbose", "--exit-status", "--squash", "--rebase", "--merge", "--auto", "--admin", "--delete-branch"].contains(word) { i += 1; continue }
                 if word.hasPrefix("-") { unsupported = true; i += 1; continue }
                 if !word.isEmpty, word.allSatisfy({ $0.isASCII && $0.isNumber }) { ids.append(parts[i]) }
+                else if strict { unsupported = true }
                 i += 1
             }
             let end = i < parts.count ? parts[i].range.location : ns.length

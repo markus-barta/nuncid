@@ -146,7 +146,10 @@ GitHub Actions runs have their own identities and read-only summary adapter:
 `gh run view <id> --repo <validated-repository> --json <fixed-summary-fields>`.
 The preview includes title/workflow, status/conclusion, branch/commit, timing and
 link. Nuncid never executes pictured commands or downloads logs or artifacts.
-Pasted scoped PR/run commands and URLs use the same classification rules.
+Paste one reference at a time. A Paimos link uses only the tracker configured
+for that address, including its aliases. Unrecognized or mixed links stop with
+a message. GitHub PR and run links and scoped `gh` commands use the same
+classification rules as screen references.
 Run, PR and repository cache identities are distinct.
 
 Hover over a reference again or navigate back to it to refresh an expired card.
@@ -217,7 +220,8 @@ Both shortcuts are fully configurable. F1 through F20 work without modifiers; re
 | Chosen modifier + wheel, anywhere | Select another result while any app remains active. |
 | Type digits | Jump to a ticket number while keeping the project. |
 | Type letters | Fuzzy-match a project; the best guess previews immediately. |
-| Paste `PHAROS-203`, `#203`, or `203` | Resolve a full key, pull request, or number directly. |
+| Paste `PHAROS-203`, `#203`, or `203` | Look up a key, or a number in the current project. |
+| Paste a tracker link, a PR/run URL or a scoped GitHub command | Look up one reference on its specified tracker or repository. |
 | Return | Apply the previewed input. |
 | Escape | Clear active input first; otherwise turn detection OFF, preserving a pinned window. |
 
