@@ -25,7 +25,7 @@ struct ClassifiedScreenReference: Hashable, Sendable {
     let category: ScreenReferenceCategory
     let decision: ScreenReferenceDecision
     let reason: String
-    var hasExplicitInstance = false
+    var hasExplicitURL = false
     /// Scope came only from a nearby project key. A unique pull or run URL for
     /// this same number in the window may replace it.
     var projectInferred = false
@@ -41,7 +41,7 @@ struct ClassifiedScreenReference: Hashable, Sendable {
     var isVisibleCandidate: Bool { decision != .ignore }
     var lookupSpecs: [CandidateSpec] {
         guard let spec else { return [] }
-        guard category == .issue, !hasExplicitInstance,
+        guard category == .issue, !hasExplicitURL,
               case let .issue(_, key) = spec, let project = key.split(separator: "-").first else { return [spec] }
         return TrackerDirectory.shared.routes(for: String(project)).map { .issue(tracker: $0, key: key) }
     }
@@ -161,7 +161,7 @@ enum ScreenReferenceClassifier {
                     confidence: fragment.confidence, region: fragment.region)
             }
             func append(_ range: NSRange, kind: NearbyToken.Kind, category: ScreenReferenceCategory,
-                        decision: ScreenReferenceDecision, reason: String, hasExplicitInstance: Bool = false, projectInferred: Bool = false, scopeWithheld: Bool = false) {
+                        decision: ScreenReferenceDecision, reason: String, hasExplicitURL: Bool = false, projectInferred: Bool = false, scopeWithheld: Bool = false) {
                 guard !covered.contains(where: { NSIntersectionRange($0, range).length > 0 }),
                       let found = token(range, kind: kind) else { return }
                 covered.append(range)
@@ -171,13 +171,13 @@ enum ScreenReferenceClassifier {
                     guard visibleCount < maximumReferences else { return }
                     visibleCount += 1
                 }
-                result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason, hasExplicitInstance: hasExplicitInstance, projectInferred: projectInferred, scopeWithheld: scopeWithheld, contextGroup: fragment.contextGroup))
+                result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason, hasExplicitURL: hasExplicitURL, projectInferred: projectInferred, scopeWithheld: scopeWithheld, contextGroup: fragment.contextGroup))
             }
             func remember(_ category: ScreenReferenceCategory, _ number: Int, _ repo: String) {
                 guard let group = fragment.contextGroup, number > 0 else { return }
                 explicitRepos[WindowScope(group: group, category: category, number: number), default: []].insert(repo)
             }
-            func resolve(_ range: NSRange, category: ScreenReferenceCategory, number: Int, scopes: [String], invalid: Bool, reason: String, projectInferred: Bool = false) {
+            func resolve(_ range: NSRange, category: ScreenReferenceCategory, number: Int, scopes: [String], invalid: Bool, reason: String, projectInferred: Bool = false, hasExplicitURL: Bool = false) {
                 let unique = Set(scopes)
                 let spec: CandidateSpec?
                 if !invalid, unique.count == 1, let scope = unique.first, number > 0 {
@@ -192,7 +192,7 @@ enum ScreenReferenceClassifier {
                 append(range, kind: .bareNumber(number), category: category,
                        decision: number <= 0 ? .ignore : spec.map(ScreenReferenceDecision.lookup) ?? .unresolved,
                        reason: spec == nil ? (invalid || unique.count > 1 ? "Conflicting or invalid scope" : "\(category == .issue ? "Project" : "Repository") needed") : reason,
-                       projectInferred: spec != nil && projectInferred,
+                       hasExplicitURL: hasExplicitURL, projectInferred: spec != nil && projectInferred,
                        scopeWithheld: spec == nil && (invalid || unique.count > 1) && (category == .pullRequest || category == .workflowRun))
             }
 
@@ -204,7 +204,7 @@ enum ScreenReferenceClassifier {
                    ns.substring(with: match.range(at: 2)).uppercased() != project { continue }
                 let range = NSRange(location: match.range(at: 3).location, length: NSMaxRange(match.range(at: 4)) - match.range(at: 3).location)
                 append(range, kind: .issueKey(project: project, number: number), category: .issue,
-                       decision: .lookup(.issue(tracker: tracker, key: "\(project)-\(number)")), reason: "Explicit Paimos issue URL", hasExplicitInstance: true)
+                       decision: .lookup(.issue(tracker: tracker, key: "\(project)-\(number)")), reason: "Explicit Paimos issue URL", hasExplicitURL: true)
             }
             for match in url.matches(in: text, range: fullRange(text)) {
                 guard complete(match.range), isWholeURLStart(match.range, in: text) else { continue }
@@ -213,7 +213,7 @@ enum ScreenReferenceClassifier {
                 let repo = CandidatePlanner.validatedGitHubRepo(ns.substring(with: match.range(at: 1)))
                 let category: ScreenReferenceCategory = ns.substring(with: match.range(at: 2)).lowercased() == "pull" ? .pullRequest : .workflowRun
                 if let repo { remember(category, number, repo) }
-                resolve(numberRange, category: category, number: number, scopes: repo.map { [$0] } ?? [], invalid: repo == nil, reason: "Explicit GitHub reference URL")
+                resolve(numberRange, category: category, number: number, scopes: repo.map { [$0] } ?? [], invalid: repo == nil, reason: "Explicit GitHub reference URL", hasExplicitURL: true)
             }
             for command in commandValues {
                 guard let number = Int(command.number.text) else { continue }
