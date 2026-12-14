@@ -82,7 +82,7 @@ Detection settings expose the shortcut, **hover delay (default 100 ms, 0–500 m
 
 The card keeps the adjacent ticket IDs visible when available, even in a short window. Choose a text size, density and surface in **Settings → Appearance**. These preferences define the **100% baseline**.
 
-Move the pointer into the window to reveal the top grip and zoom controls. Drag the grip to move the window. The **−** and **+** controls change zoom in 10-point steps from **30% to 300%**. The top-right corner stays in place when space permits, so you can click again without chasing the button. The card scales to fit the available space without scrollbars. Click the percentage to reset to 100%.
+Move the pointer into the window to reveal the top grip and zoom controls. Drag the grip to move the window. The **−** and **+** controls change zoom in 10-point steps from **30% to 300%**. The top-right corner stays in place when space permits, so you can click again without chasing the button. The card scales to fit the available space without scrollbars. Click the percentage to reset to 100%. With the card focused, press **⌘+** or **⌘=** to zoom in, **⌘−** to zoom out and **⌘0** to reset.
 
 If scaling would shrink neighboring IDs below 10 points, Nuncid switches to a native-size summary. It keeps the previous and next IDs, current ticket key, title and source link visible. Hover over the ticket or use VoiceOver to read its full title, details and metadata.
 
