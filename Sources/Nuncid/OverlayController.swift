@@ -1524,7 +1524,13 @@ private struct OverlayRootView: View {
     private var interactionPreferenceObserver: NSObjectProtocol?
     private var screenParameterObserver: NSObjectProtocol?
     private var lastScrollAt = Date.distantPast
-    private var scrollOpacityUntil: Date?
+    var onScrollActivityChange: (() -> Void)?
+    var hasScrollDeadline: Bool { scrollOpacityUntil != nil }
+    private var scrollOpacityUntil: Date? {
+        didSet {
+            if (oldValue == nil) != (scrollOpacityUntil == nil) { onScrollActivityChange?() }
+        }
+    }
     private var scrollOpacityRestore: DispatchWorkItem?
     private var requestedScrollOpacity: CGFloat = 1
     private var opacityAnimation: Task<Void, Never>?
@@ -1712,6 +1718,23 @@ private struct OverlayRootView: View {
             return ["Inspection window corners are not transparent"]
         }
         return []
+    }
+    func checkScrollDeadline(polling: () -> Bool) -> [String] {
+        defer { hide() }
+        scrollOpacityUntil = .distantFuture
+        guard polling() else { return ["scroll did not arm pointer feedback"] }
+        updateScrollOpacity(inside: true, scrolling: true, reduced: false)
+        guard !polling() else { return ["pointer re-entry did not retire scroll feedback"] }
+        scrollOpacityUntil = .distantFuture
+        updateScrollOpacity(inside: false, scrolling: true, reduced: true)
+        guard !polling() else { return ["Reduce Transparency kept pointer feedback armed"] }
+        scrollOpacityUntil = .distantPast
+        updatePointerPresentation()
+        guard !polling() else { return ["scroll timeout did not retire pointer feedback"] }
+        scrollOpacityUntil = .distantFuture
+        guard polling() else { return ["second scroll did not rearm pointer feedback"] }
+        hide()
+        return polling() ? ["hidden overlay kept scroll feedback armed"] : []
     }
     var debugOpacity: CGFloat { panel.alphaValue }
     var debugScrollPresentation: [String: Any] {
@@ -2105,7 +2128,12 @@ private struct OverlayRootView: View {
 
     func updatePointerPresentation() {
         guard let until = scrollOpacityUntil else { return }
-        let opacity = PopupScrollPresentationPolicy.opacity(pointerInside: containsPointer, recentlyScrolling: Date() < until, reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+        updateScrollOpacity(inside: containsPointer, scrolling: Date() < until,
+                            reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+    }
+
+    private func updateScrollOpacity(inside: Bool, scrolling: Bool, reduced: Bool) {
+        let opacity = PopupScrollPresentationPolicy.opacity(pointerInside: inside, recentlyScrolling: scrolling, reduceTransparency: reduced)
         setScrollOpacity(opacity)
         if opacity == 1 { scrollOpacityUntil = nil; scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil }
     }

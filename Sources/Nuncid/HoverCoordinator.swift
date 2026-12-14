@@ -56,7 +56,8 @@ enum LookupSourceLifecyclePolicy {
 }
 
 /// Permission changes must still reach Settings while detection is off.
-/// Pointer polling belongs only to detection or an open pinned card.
+/// A quiet pin only needs pointer updates while preserving source markers
+/// or restoring opacity after a scroll outside the window.
 @MainActor private final class InspectionTimers {
     private(set) var permission: Timer?
     private(set) var pointer: Timer?
@@ -68,8 +69,9 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
-    func updatePointer(detection: DetectionMode, pinned: Bool, tick: @escaping @MainActor () -> Void) {
-        guard detection.keepsWindow(pinned: pinned) else {
+    func updatePointer(detection: DetectionMode, pinned: Bool, anchors: Bool, fading: Bool,
+                       tick: @escaping @MainActor () -> Void) {
+        guard detection.enabled || (pinned && (anchors || fading)) else {
             pointer?.invalidate()
             pointer = nil
             return
@@ -157,6 +159,7 @@ enum LookupSourceLifecyclePolicy {
             self?.publishDetectionState(found: found, activity: activity)
         }
         overlay.onTogglePin = { [weak self] in self?.togglePinFromOverlay() }
+        overlay.onScrollActivityChange = { [weak self] in self?.updatePointerTimer() }
         overlay.onPinStateChange = { [weak self] pinned in
             guard let self else { return }
             self.updatePointerTimer(pinned: pinned)
@@ -852,16 +855,27 @@ enum LookupSourceLifecyclePolicy {
         var detection = DetectionMode()
         var checks = 0, ticks = 0
         timers.startPermissionChecks { checks += 1 }
-        func update(pinned: Bool) {
-            timers.updatePointer(detection: detection, pinned: pinned) { ticks += 1 }
+        func update(pinned: Bool, anchors: Bool = false, fading: Bool = false) {
+            timers.updatePointer(detection: detection, pinned: pinned, anchors: anchors, fading: fading) { ticks += 1 }
         }
         update(pinned: false)
         guard let permission = timers.permission, permission.timeInterval == 1, timers.pointer == nil else {
             return ["idle detection should schedule only the one-second permission timer"]
         }
-        permission.fire()
         update(pinned: true)
-        guard let pointer = timers.pointer, pointer.timeInterval == 0.05 else { return ["restored pin needs pointer updates"] }
+        // Advance the scheduled callbacks for one minute without wall-clock sleeps.
+        for step in 1...1200 {
+            timers.pointer?.fire()
+            if step.isMultiple(of: 20) { permission.fire() }
+        }
+        guard ticks == 0, checks == 60, timers.pointer == nil else { return ["idle pin kept polling"] }
+        update(pinned: true, fading: true)
+        guard let fade = timers.pointer, fade.timeInterval == 0.05 else { return ["external scroll must restart polling"] }
+        fade.fire()
+        update(pinned: true)
+        guard !fade.isValid, timers.pointer == nil else { return ["settled scroll kept polling"] }
+        update(pinned: true, anchors: true)
+        guard let pointer = timers.pointer, pointer.timeInterval == 0.05 else { return ["retained markers need validation"] }
         detection.toggle()
         update(pinned: false)
         guard pointer === timers.pointer else { return ["unpinning while detecting should keep the existing timer"] }
@@ -873,10 +887,16 @@ enum LookupSourceLifecyclePolicy {
         update(pinned: false)
         timers.pointer?.fire()
         detection.stop()
-        update(pinned: true)
+        update(pinned: true, anchors: true)
         timers.pointer?.fire()
-        update(pinned: false)
-        return checks == 1 && ticks == 3 && timers.pointer == nil ? [] : ["pointer timer failed a detection or pin transition"]
+        update(pinned: true)
+        guard ticks == 4, timers.pointer == nil, permission.isValid else { return ["losing anchors must retire polling"] }
+        let card = OverlayController()
+        card.onScrollActivityChange = { [weak card] in update(pinned: true, fading: card?.hasScrollDeadline == true) }
+        let failures = card.checkScrollDeadline { timers.pointer != nil }
+        guard failures.isEmpty else { return failures }
+        print("Idle pin over 60 simulated seconds: 0 pointer ticks, 60 permission checks")
+        return []
     }
 
     func explorationDebugSnapshot() -> [String: Any] {
@@ -1071,14 +1091,22 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func updatePointerTimer(pinned: Bool? = nil) {
-        timers.updatePointer(detection: detection, pinned: pinned ?? overlay.isSticky) { [weak self] in self?.tick() }
+        timers.updatePointer(detection: detection, pinned: pinned ?? overlay.isSticky,
+                             anchors: exploration.hasSourceAnchors, fading: overlay.hasScrollDeadline) { [weak self] in
+            self?.tick()
+        }
     }
 
     private func tick() {
         overlay.updatePointerPresentation()
+        if !detection.enabled {
+            // An external event may have retired the last source marker.
+            if exploration.hasSourceAnchors { exploration.tick() }
+            if !exploration.hasSourceAnchors && !overlay.hasScrollDeadline { updatePointerTimer() }
+            return
+        }
         if advanceMenuTargetSelection(at: NSEvent.mouseLocation) { return }
         resumeDetectionIfAvailable()
-        // A restored pin accepts typing and navigation without starting OCR.
         exploration.tick()
     }
 
