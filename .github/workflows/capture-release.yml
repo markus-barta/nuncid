@@ -106,8 +106,42 @@ jobs:
                   if min(*a[2:], *b[2:]) <= 0 or max(abs(x - y) for x, y in zip(a, b)) > 0.5:
                       raise SystemExit(f"{name} moved: {a} -> {b}")
 
+          def check_status(name, frames, zoom, busy=False):
+              width, bottom = (300, 130) if zoom == "30" else (420, 260)
+              if "guidance" in frames:
+                  bottom = frames["guidance"][1]
+              x, y, w, h = frames["status"]
+              if h < 14 or w <= 0 or y < 57.5 or y + h > bottom + 0.5 or x < 0 or x + w > width + 0.5:
+                  raise SystemExit(f"Unreadable status in {name}: {frames}")
+              if ("working" in frames) != busy:
+                  raise SystemExit(f"Wrong progress state in {name}: {frames}")
+              if not busy and abs(x + w / 2 - width / 2) > 1:
+                  raise SystemExit(f"Off-center status in {name}: {frames}")
+              if "statusHint" in frames:
+                  _, top, _, height = frames["statusHint"]
+                  if top < y + h or top + height > bottom + 0.5 or height < 12:
+                      raise SystemExit(f"Clipped status hint in {name}: {frames}")
+
           for zoom in ("30", "100"):
               empty = layout(f"empty-{zoom}", zoom, "--overlay-empty-probe")
+              check_status("empty", empty, zoom)
+              for mode in ("light", "dark"):
+                  for state in ("ready", "reading", "checking", "miss", "context", "typing", "guidance"):
+                      name = f"status-{state}-{mode}-{zoom}"
+                      flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]
+                      if mode == "dark":
+                          flags.append("--overlay-layout-dark-probe")
+                      if state == "typing":
+                          flags.extend(["--overlay-typed-key-probe", "--overlay-detection-off-probe"])
+                      if state == "guidance":
+                          flags.extend(["--overlay-guidance-probe", "--overlay-invalid-entry-probe"])
+                      sample = layout(name, zoom, *flags)
+                      check_status(name, sample, zoom, state in ("reading", "checking"))
+                      compare(empty, sample, ("close", "navigation", "pin", "zoom"))
+                      if (state == "guidance") != ("guidance" in sample):
+                          raise SystemExit(f"Wrong guidance state in {name}")
+                      if state == "ready" and "statusHint" not in sample:
+                          raise SystemExit(f"Missing entry hint in {name}")
               one = layout(f"single-{zoom}", zoom, "--overlay-first-probe")
               three = layout(f"neighbors-{zoom}", zoom)
               for other in (one, three):
@@ -143,6 +177,9 @@ jobs:
               threshold[control][0] += 420 - 378
           compare(three, threshold, ("pin", "navigation", "zoom"))
           layout("neighbors-300", "300")
+          enlarged = layout("empty-300", "300", "--overlay-empty-probe")
+          if enlarged["status"][3] <= empty["status"][3]:
+              raise SystemExit("Magnifying the empty window should enlarge the status")
           preview("neighbors-normal", "--overlay-probe", "--overlay-layout-probe", "--overlay-capture-probe")
           for zoom in ("70", "80"):
               name = f"standard-{zoom}"
