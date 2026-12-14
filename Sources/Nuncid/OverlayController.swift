@@ -563,6 +563,7 @@ struct PrimaryResultCard: View {
     let preferences: PresentationPreferences
     let keyNamespace: Namespace.ID
     let fixedHeight: CGFloat
+    let bodyScale: CGFloat
     let titleSlotHeight: CGFloat
     let primaryTitleSettled: Bool
     let showsPin: Bool
@@ -574,7 +575,7 @@ struct PrimaryResultCard: View {
                 TicketKeyLabel(line: line, role: .primary, preferences: preferences, namespace: keyNamespace)
                 StatusPill(state: line.state).lineLimit(1)
                 Spacer(minLength: 8)
-                SourceDestinationLink(line: line).lineLimit(1)
+                SourceDestinationLink(line: line, bodyScale: bodyScale).lineLimit(1)
                     .measureForCardProbe("source")
                     .layoutPriority(1)
                 if showsPin { PinToggleButton(isPinned: isPinned, action: onTogglePin) }
@@ -1200,6 +1201,7 @@ private struct OverlayContent: View {
                 preferences: preferences,
                 keyNamespace: ticketKeyNamespace,
                 fixedHeight: primarySlotHeight,
+                bodyScale: bodyScale,
                 titleSlotHeight: primaryTitleSlotHeight,
                 primaryTitleSettled: TicketTitleSettlePolicy.isSettled(
                     navigationGeneration: navigationGeneration,

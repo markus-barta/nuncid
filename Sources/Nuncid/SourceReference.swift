@@ -70,6 +70,7 @@ extension EnvironmentValues {
 private struct CopyMenu: ViewModifier {
     @ObservedObject var copy: ReferenceCopy
     let target: SourceReference
+    let bodyScale: CGFloat
     @State private var feedback: String?
     @State private var generation = 0
 
@@ -114,8 +115,11 @@ private struct CopyMenu: ViewModifier {
                 .accessibilityActions { commands }
                 .overlay(alignment: .trailing) {
                     if let notice {
-                        Text(notice).font(.caption2.weight(.semibold))
-                            .fixedSize().padding(.horizontal, 5).padding(.vertical, 3)
+                        // This overlay has no layout cost. Keep the receipt readable
+                        // when the rest of the ticket is scaled down to fit.
+                        let scale = min(1, max(0.1, bodyScale))
+                        Text(notice).font(.system(size: 11 / scale, weight: .semibold))
+                            .fixedSize().padding(.horizontal, 5 / scale).padding(.vertical, 2 / scale)
                             .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
                             .measureForCardProbe("copyNotice")
                             .allowsHitTesting(false)
@@ -135,12 +139,13 @@ private struct CopyMenu: ViewModifier {
 
 struct SourceDestinationLink: View {
     let line: TicketLine
+    var bodyScale: CGFloat = 1
     @Environment(\.referenceCopy) private var copy
     @State private var hovering = false
 
     var body: some View {
         if let copy, let target = SourceReference(line) {
-            label(target.destination).modifier(CopyMenu(copy: copy, target: target))
+            label(target.destination).modifier(CopyMenu(copy: copy, target: target, bodyScale: bodyScale))
         } else {
             label(line.destinationURL)
         }

@@ -212,8 +212,12 @@ jobs:
                   args = ["--overlay-layout-dark-probe"] if result == "failure" else []
                   receipt = layout(f"copy-{result}-{zoom}", zoom, f"--overlay-copy-{result}-probe", *args)
                   compare(three, receipt, ("primary", "source", "close", "navigation", "pin", "zoom"))
-                  if "copyNotice" not in receipt:
-                      raise SystemExit(f"Missing copy feedback at {zoom}%")
+                  x, y, w, h = receipt["copyNotice"]
+                  px, py, pw, ph = receipt["primary"]
+                  if h < 15 or w < 40 or x < px - 0.5 or x + w > px + pw + 0.5 or y < py - 0.5 or y + h > py + ph + 0.5:
+                      raise SystemExit(f"Clipped or shrunken copy feedback at {zoom}%")
+                  if "summaryTitle" in receipt and y + h > receipt["summaryTitle"][1] + 0.5:
+                      raise SystemExit("Copy feedback covers the summary title")
               if not three["PREVIOUS"][1] < three["primary"][1] < three["NEXT"][1]:
                   raise SystemExit(f"Neighbor order at {zoom}%: {three}")
               print(f"Stable controls at {zoom}% with zero, one and three results: {three}")
