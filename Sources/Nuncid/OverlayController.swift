@@ -976,6 +976,15 @@ struct AppearanceCardPreview: View {
     @Published var shortcutLabel: String?
     @Published var focused = false
     @Published var statusText: String?
+    @Published var readStatus: String?
+
+    var visibleStatus: String? {
+        guard detectionEnabled, !sticky, !permissionRequired, lines.isEmpty,
+              inputText == nil, projectPreview == nil, statusText?.hasPrefix("Detection on") == true
+        else { return statusText }
+        return readStatus ?? statusText
+    }
+
     @Published var inputText: String?
     @Published var projectPreview: String?
     @Published var preferences = PresentationPreferences.load()
@@ -1006,7 +1015,7 @@ private struct OverlayRootView: View {
                 navigationDirection: state.navigationDirection,
                 sticky: state.sticky,
                 shortcutLabel: state.shortcutLabel,
-                statusText: state.statusText,
+                statusText: state.visibleStatus,
                 inputText: state.inputText,
                 projectPreview: state.projectPreview,
                 preferences: state.preferences,
@@ -1093,6 +1102,7 @@ private struct OverlayRootView: View {
         guard let target = NuncidWindowPlacement.probeScreen else { return true }
         return panel.isVisible && panel.screen.map(screenID) == screenID(target) && target.frame.contains(panel.frame)
     }
+    var debugVisibleStatus: String? { viewState.visibleStatus }
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
     func checkBackgroundRefresh(near point: CGPoint) -> [String] {
         let first = TicketLine(key: "FIX-1", state: "open", title: "First", source: "ppm")
@@ -1119,6 +1129,21 @@ private struct OverlayRootView: View {
         setInput("12", projectPreview: "FIX")
         showExploration([first], status: nil, near: point, refreshing: true)
         guard viewState.inputText == "12", viewState.projectPreview == "FIX" else { return ["completion interrupted editing"] }
+        let prompt = "Detection on · Point at an ID"
+        showExploration([], status: prompt, near: point)
+        setDetectionEnabled(true)
+        let frame = panel.frame
+        let key = panel.isKeyWindow
+        changes = 0
+        for _ in 0..<120 { setReadStatus("Reading text…") }
+        guard changes == 1, panel.frame == frame, panel.isKeyWindow == key, debugOnProbeDisplay,
+              viewState.visibleStatus == "Reading text…" else { return ["read feedback must update once in place"] }
+        viewState.sticky = true
+        guard viewState.visibleStatus == prompt else { return ["slow reads must leave pinned content alone"] }
+        viewState.sticky = false
+        showExploration([first], status: nil, near: point, refreshing: true)
+        guard viewState.visibleStatus == nil, viewState.lines == [first] else { return ["progress covered a result"] }
+        setDetectionEnabled(false)
         hide()
         showExploration([first], status: nil, near: point, refreshing: true)
         guard !isVisible else { return ["completion reopened a hidden panel"] }
@@ -1280,6 +1305,12 @@ private struct OverlayRootView: View {
         renderTemporary(); panel.orderFrontRegardless()
     }
 
+    // Update only the existing empty prompt, without activating or moving the panel.
+    func setReadStatus(_ status: String?) {
+        guard viewState.readStatus != status, status == nil || isVisible else { return }
+        viewState.readStatus = status
+    }
+
     func setDetectionEnabled(_ enabled: Bool) {
         if viewState.detectionEnabled != enabled { viewState.detectionEnabled = enabled }
     }
@@ -1408,6 +1439,7 @@ private struct OverlayRootView: View {
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
         setScrollOpacity(1, animated: false)
         panel.orderOut(nil); isSticky = false; inputText = nil; projectPreview = nil
+        setReadStatus(nil)
         syncViewState()
     }
 
