@@ -1218,7 +1218,8 @@ struct SettingsView: View {
 
     private var appearancePage: some View {
         VStack(spacing: 0) {
-            SettingsPage(title: "Card Appearance", subtitle: "Set the default card style. Zoom (30–300%) is saved separately.") {
+            SettingsPage(title: "Card Appearance", subtitle: "Set the default card style. Zoom (30–300%) is saved separately.",
+                         bottomPadding: 12) {
                 AppearanceCardPreview(preferences: state.presentationPreferences)
                     .frame(maxWidth: .infinity)
                 appearanceControls
@@ -1406,6 +1407,7 @@ private struct SettingsPage<Content: View>: View {
     let title: String
     let subtitle: String
     var status: String? = nil
+    var bottomPadding: CGFloat = 24
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -1430,7 +1432,8 @@ private struct SettingsPage<Content: View>: View {
             }
         }
         .padding(.horizontal, 28)
-        .padding(.vertical, 24)
+        .padding(.top, 24)
+        .padding(.bottom, bottomPadding)
     }
 }
 
