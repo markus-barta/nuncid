@@ -1220,11 +1220,14 @@ private struct OverlayContent: View {
                     .measureForCardProbe("pin")
             }.frame(height: 24)
             HStack(spacing: 6) {
-                if let entry {
-                    PinnedContext(entry: entry)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .clipped()
-                } else { Spacer(minLength: 0) }
+                // Keep the space even when an empty draft renders no view.
+                // Editing must never move Zoom out from under the pointer.
+                Spacer(minLength: 0)
+                    .frame(height: 24)
+                    .overlay(alignment: .leading) {
+                        if let entry { PinnedContext(entry: entry) }
+                    }
+                    .clipped()
                 HStack(spacing: 6) {
                     Text("Zoom").font(.caption2).foregroundStyle(.secondary)
                     GhostNavigationButton(systemName: "minus", label: "Zoom out", enabled: zoomPercent > 30) { onZoom(-1) }
