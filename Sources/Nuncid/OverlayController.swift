@@ -1588,6 +1588,10 @@ private struct OverlayRootView: View {
     func retreatCaptureProbe() {
         cycleResult(-1)
     }
+
+    func finishNavigationProbe() {
+        applyScheduledResultNavigation()
+    }
 #endif
 
     init(allowsCapture: Bool = false) {
@@ -1850,8 +1854,14 @@ private struct OverlayRootView: View {
         return true
     }
 
+    func clearUnconfirmedInput() {
+        guard inputText != nil || projectPreview != nil else { return }
+        if inputText != selectedLine?.key || projectPreview != nil || viewState.keyHint != nil { setInput(nil) }
+    }
+
     func setInput(_ value: String?, projectPreview: String? = nil, keyHint: LiteralKeyHint? = nil) {
-        dismissGuidance()
+        // An older queued arrow must not clear a newer draft or pending key.
+        if value != nil { resetResultInteraction() } else { dismissGuidance() }
         cancelTrackerChoice()
         if viewState.keyHint != keyHint { viewState.keyHint = keyHint }
         inputText = value; self.projectPreview = projectPreview
