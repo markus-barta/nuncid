@@ -19,7 +19,8 @@ struct SourceReference: Equatable {
         } else {
             guard line.id == "\(line.source):\(line.key)", line.key.utf8.count <= 32,
                   let parsed = TokenParser.parse([line.key]).first, parsed.raw == line.key,
-                  case let .issueKey(_, number) = parsed.kind, number > 0,
+                  case let .issueKey(project, number) = parsed.kind, number > 0,
+                  line.key.utf8.allSatisfy({ $0 < 128 }), line.key == "\(project)-\(number)",
                   TrackerDirectory.shared.connections.contains(where: { $0.id == line.source })
             else { return nil }
         }

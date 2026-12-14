@@ -1829,7 +1829,9 @@ private struct OverlayRootView: View {
         let before = board.changeCount
         showExploration([line], status: nil, near: point)
         guard let ticket = SourceReference(line), EnvironmentValues().referenceCopy == nil, debugOnProbeDisplay,
-              SourceReference(TicketLine(key: "SAMPLE-73\nExtra", state: "", title: "", source: "ppm")) == nil,
+              ["SAMPLE-73\nExtra", "sample-73", "\u{017F}AMPLE-73", "SAMPLE-073", "SAMPLE-0"].allSatisfy({
+                  SourceReference(TicketLine(key: $0, state: "", title: "", source: "ppm")) == nil
+              }),
               SourceReference(TicketLine(key: line.key, state: "", title: "", source: "pma")) == nil,
               SourceReference(TicketLine(key: "#42", state: "", title: "", source: "gh",
                   metadata: "example/project", destination: "https://github.com/example/project/pull/41")) == nil,
