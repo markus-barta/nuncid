@@ -142,6 +142,7 @@ enum TrackerDirectoryChecks {
         check(pathConnection.destination(key: "A B/C-12?x#%") == "https://tickets.example:8443/team/p/A%20B%2FC/A%20B%2FC-12%3Fx%23%25", "project and canonical key are escaped as separate segments")
         check(pathConnection.destination(key: "invalid") == nil, "ticket destination needs a project in the key")
         failures.append(contentsOf: endpointPersistenceChecks())
+        failures.append(contentsOf: identicalRefreshChecks())
 
         TrackerDirectory.shared.replace(connections: TrackerConnection.defaults, projects: [], persist: false)
         let issue = Data(#"{"issue_key":"NUNCID-111","title":"Canonical redirect","status":"open"}"#.utf8)
@@ -167,6 +168,71 @@ enum TrackerDirectoryChecks {
         let encodedPrefix = TrackerConnection(tracker: extra, endpoints: ["https://tickets.example/team%20space/"])
         check(encodedPrefix.destination(key: "HNET-130") == "https://tickets.example/team%20space/p/HNET/HNET-130", "encoded endpoint path prefixes are not double escaped")
         return failures
+    }
+
+    private static func identicalRefreshChecks() -> [String] {
+        let suite = "nuncid.refresh-checks.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = "trackerProjectsV1"
+        let active = TrackerConnection.defaults
+        let first = ProjectDescriptor(key: "MOON", name: "Fixture", aliases: ["luna"], tracker: .ppm)
+        let second = ProjectDescriptor(key: "STAR", name: "Fixture", aliases: [], tracker: .pma)
+        let list = [first, second]
+        let injected = TrackerDirectory(connections: active, projects: list, defaults: defaults)
+        func stored() -> [ProjectDescriptor]? {
+            defaults.data(forKey: storage).flatMap { try? JSONDecoder().decode([ProjectDescriptor].self, from: $0) }
+        }
+        guard injected.commit(projects: list, ifConnections: active), stored() == list else {
+            return ["identical initial refresh skipped the first save"]
+        }
+        // A valid but noncanonical representation exposes even a redundant
+        // encode of the same records, independent of JSON field order.
+        guard var original = defaults.data(forKey: storage) else { return ["missing catalog fixture"] }
+        original.append(10)
+        defaults.set(original, forKey: storage)
+        let directory = TrackerDirectory(connections: active, defaults: defaults)
+        _ = directory.projectIndex
+        for _ in 0..<20 {
+            guard directory.commit(projects: list, ifConnections: active),
+                  defaults.data(forKey: storage) == original else { return ["rewrote unchanged projects"] }
+        }
+#if DEBUG
+        guard directory.hasPreparedProjectIndex else { return ["discarded an unchanged search index"] }
+#endif
+        defaults.set(Data([0]), forKey: storage)
+        guard !directory.commit(projects: list, ifConnections: []), stored() == nil,
+              directory.commit(projects: list, ifConnections: active), stored() == list else {
+            return ["only a current refresh may repair corrupt storage"]
+        }
+        defaults.removeObject(forKey: storage)
+        guard directory.commit(projects: list, ifConnections: active), stored() == list else {
+            return ["an identical refresh must repair missing storage"]
+        }
+        let renamed = ProjectDescriptor(key: "MOON", name: "Renamed", aliases: first.aliases, tracker: .ppm)
+        let alias = ProjectDescriptor(key: "MOON", name: renamed.name, aliases: ["orbit"], tracker: .ppm)
+        let moved = ProjectDescriptor(key: "MOON", name: alias.name, aliases: alias.aliases, tracker: .pma)
+        for changed in [[second, first], [second, renamed], [second, alias], [second, moved]] {
+            guard directory.commit(projects: changed, ifConnections: active), stored() == changed,
+                  directory.projects == changed else { return ["dropped changed project data"] }
+#if DEBUG
+            guard !directory.hasPreparedProjectIndex else { return ["kept stale project terms"] }
+#endif
+            _ = directory.projectIndex
+        }
+        guard directory.projectIndex.bestMatch(for: "orbit") == moved, directory.routes(for: "MOON") == [.pma] else {
+            return ["changed ownership or alias was not indexed"]
+        }
+        let only = [active[0]]
+        TrackerSetup(connections: only).apply(to: directory) {}
+        guard directory.projects.isEmpty, stored() == [], TrackerDirectory(defaults: defaults).projects.isEmpty else {
+            return ["removed profiles persisted after a settings edit"]
+        }
+        defaults.set(original, forKey: storage)
+        let filtered = TrackerDirectory(defaults: defaults)
+        guard filtered.projects == [first], filtered.commit(projects: [first], ifConnections: only),
+              stored() == [first] else { return ["cached bytes include a removed profile"] }
+        return []
     }
 
     private static func endpointPersistenceChecks() -> [String] {

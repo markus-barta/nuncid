@@ -36,8 +36,7 @@ struct TrackerSetup {
     }
 
     func apply(to directory: TrackerDirectory, clearCache: () -> Void) {
-        let projects = directory.projects.filter { project in connections.contains { $0.tracker == project.tracker } }
-        directory.replace(connections: connections, projects: projects)
+        directory.replace(connections: connections, projects: directory.projects)
         clearCache()
     }
 
