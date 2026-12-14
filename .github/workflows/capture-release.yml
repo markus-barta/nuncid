@@ -67,7 +67,8 @@ jobs:
               target = output / f"{name}.png"
               home = tempfile.mkdtemp(prefix="preview-home-")
               isolated = {"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"}
-              with subprocess.Popen([binary, *args, target], env=isolated,
+              paths = [target, Path(home) / "Nuncid.app"] if "--permission-capture-probe" in args else [target]
+              with subprocess.Popen([binary, *args, *paths], env=isolated,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as app:
                   try:
                       for _ in range(100):
@@ -80,6 +81,11 @@ jobs:
                       if app.poll() is None:
                           app.terminate()
 
+          for mode in ("light", "dark"):
+              flags = ["--privacy-dark-probe"] if mode == "dark" else []
+              preview(f"about-{mode}", *flags, "--about-capture-probe")
+              preview(f"setup-{mode}", *flags, "--permission-capture-probe")
+              preview(f"setup-stale-{mode}", *flags, "--permission-stale-probe", "--permission-capture-probe")
           for pane in ("detection", "markers", "pinned", "appearance", "trackers", "updates", "privacy", "developer"):
               for mode in ("light", "dark"):
                   args = [] if pane == "detection" else [f"--settings-{pane}-probe"]

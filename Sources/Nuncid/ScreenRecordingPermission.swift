@@ -157,21 +157,25 @@ import SwiftUI
     }
 }
 
+enum LookupPrivacy {
+    static let summary = "Detection scans awake displays in sections. Images and surrounding text stay on this Mac. " +
+        "Read-only lookups can send ticket keys to your trackers. GitHub may receive a repository name and a pull request number or run ID."
+}
+
 struct PermissionGuideView: View {
     @ObservedObject var flow: ScreenRecordingPermissionFlow
     var onClose: () -> Void
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: flow.access == .stale ? 14 : 22) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(flow.access == .stale ? "Let Nuncid read your screen again" : "Let Nuncid read your screen")
                             .font(.system(size: 25, weight: .bold))
-                        Text(flow.access == .stale
-                             ? "macOS kept an approval that doesn’t apply to this version. Screen content stays on your Mac."
-                             : "One-time setup. Screen content stays on your Mac.")
+                        Text(LookupPrivacy.summary)
                             .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
                     Button(action: onClose) { Image(systemName: "xmark") }
@@ -179,7 +183,7 @@ struct PermissionGuideView: View {
                 }
                 if flow.access == .stale {
                     step(1, title: "Remove the old approval") {
-                        Text("In Screen Recording, select Nuncid and click the minus button. The switch can look on while this version still can’t see other windows.")
+                        Text("The old approval no longer works. Select Nuncid in Screen Recording and click the minus button.")
                             .foregroundStyle(.secondary)
                         HStack {
                             Button(flow.removingApproval ? "Removing…" : "Remove old approval") { flow.removeStaleApproval() }
@@ -193,7 +197,7 @@ struct PermissionGuideView: View {
                         PermissionAppTile(appURL: flow.appURL)
                     }
                     step(3, title: "Restart Nuncid") {
-                        Text("After the new approval is on, restart. Then verify that other windows are visible.")
+                        Text("After restarting, verify that Nuncid can see other windows.")
                             .foregroundStyle(.secondary)
                         HStack {
                             Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
