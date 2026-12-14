@@ -1115,6 +1115,9 @@ private final class ExplorationMarkerView: NSView {
             failures.append("multiple displays retain separate markers but share duplicate ticket lookups and navigation")
         }
         let panels = Array(session.markerSurfaces.values)
+        if panels.contains(where: { NSApp.window(withWindowNumber: $0.panel.windowNumber)?.ignoresMouseEvents != true }) {
+            failures.append("a marker must remain identifiable as transparent during screen discovery")
+        }
         let before = panels.map(\.updates)
         for _ in 0..<120 { session.renderMarkers() }
         if panels.map(\.updates) != before { failures.append("unchanged marker ticks must leave all surfaces untouched") }
