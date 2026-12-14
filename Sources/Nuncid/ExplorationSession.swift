@@ -129,6 +129,10 @@ private final class ExplorationMarkerView: NSView {
     private var occurrences: [ExplorationOccurrence] = [] {
         didSet { cachedVisibleIDs = nil }
     }
+    var hasSourceAnchors: Bool { !occurrences.isEmpty }
+#if DEBUG
+    private var tickDisplayReads = 0
+#endif
     private var cachedVisibleIDs: [String]?
     private var previousNavigationIDs: [String] = []
     private var workers: [String: Task<Void, Never>] = [:]
@@ -192,6 +196,7 @@ private final class ExplorationMarkerView: NSView {
         for id in jobs.keys where jobs[id]?.outcome == .resolving { jobs[id]?.outcome = .queued }
         hover = ExplorationHover(); hoveredAnchor = nil
         if clearAnchors { invalidateGeometry() }
+        if !hasSourceAnchors { source = nil }
         renderMarkers()
     }
 
@@ -240,11 +245,15 @@ private final class ExplorationMarkerView: NSView {
         if !occurrences.isEmpty { previousNavigationIDs = visibleJobIDs() }
         occurrences.removeAll(); tiles = ExplorationScanQueue(); hover = ExplorationHover(); hoveredAnchor = nil
         hideMarkers()
+        if !automaticEnabled { source = nil }
         refreshAfter = automaticEnabled ? Date().addingTimeInterval(ExplorationPolicy.settleDuration) : nil
     }
 
     func tick() {
-        guard isActive else { return }
+        guard isActive, automaticEnabled || hasSourceAnchors else { return }
+#if DEBUG
+        tickDisplayReads += 1
+#endif
         let currentDisplays = Self.currentDisplays()
         guard CGPreflightScreenCaptureAccess(), !currentDisplays.isEmpty else {
             if automaticEnabled || !occurrences.isEmpty { suspend(clearAnchors: true); onPauseRequested?() }
@@ -253,6 +262,7 @@ private final class ExplorationMarkerView: NSView {
         if currentDisplays != displays {
             displays = currentDisplays
             invalidateGeometry()
+            if !automaticEnabled { return }
         }
         let now = Date()
         let preferences = ExplorationPreferences.load()
@@ -1213,6 +1223,17 @@ private final class ExplorationMarkerView: NSView {
         }
         session.updateSource(changedSource, preferences: enabled)
         if session.geometryGeneration != geometry + 1 { failures.append("a handled source change does not repeat") }
+        session.occurrences = [ExplorationOccurrence(jobID: "stable", anchor: ScanFeedbackAnchor(literal: "NUNCID-77", bounds: sourceBounds), confidence: 1)]
+        session.suspend()
+        if !session.hasSourceAnchors || session.source == nil { failures.append("retained anchors still need source validation") }
+        session.invalidateGeometry()
+        let displayReads = session.tickDisplayReads
+        let titleReads = LookupSourceSnapshot.captureCount
+        for _ in 0..<1200 { session.tick() }
+        if session.hasSourceAnchors || session.source != nil || session.tickDisplayReads != displayReads ||
+            LookupSourceSnapshot.captureCount != titleReads || session.navigationIDs() != ["stable"] {
+            failures.append("suspended pin without anchors must keep cached navigation without source queries")
+        }
         session.end()
         return failures
     }
