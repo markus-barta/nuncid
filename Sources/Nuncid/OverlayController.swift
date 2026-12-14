@@ -599,19 +599,28 @@ struct TrackerChoice {
 /// size or discarding the ticket underneath. Nothing starts selected.
 private struct TrackerChoiceView: View {
     let choice: TrackerChoice
+    let compact: Bool
+    private var columns: [GridItem] {
+        let pair = compact && choice.options.count == 2 && choice.options.allSatisfy { $0.rawValue.count <= 12 }
+        return Array(repeating: GridItem(.flexible(), spacing: 4), count: pair ? 2 : 1)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 4 : 8) {
             HStack(spacing: 8) {
-                Text("Choose a tracker for \(choice.key)").font(.headline)
+                Text(compact ? "Tracker for \(choice.key)" : "Choose a tracker for \(choice.key)")
+                    .font(compact ? .callout.weight(.semibold) : .headline)
+                    .lineLimit(1).minimumScaleFactor(0.75)
                 Spacer(minLength: 0)
                 Button("Cancel") { choice.answer(choice.id, nil) }.controlSize(.small)
             }
-            Text(choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?")
-                .font(.callout).foregroundStyle(.secondary)
+            if !compact {
+                Text(choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             ScrollViewReader { reader in
                 ScrollView {
-                    VStack(spacing: 4) {
+                    LazyVGrid(columns: columns, spacing: 4) {
                         ForEach(choice.options.indices, id: \.self) { index in
                             let tracker = choice.options[index]
                             let active = choice.highlighted == index
@@ -619,13 +628,14 @@ private struct TrackerChoiceView: View {
                                 choice.answer(choice.id, tracker)
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "tray").foregroundStyle(.secondary)
-                                    Text(tracker.rawValue).font(.body.monospaced().weight(.medium))
-                                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                                    if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
+                                    Text(tracker.rawValue)
+                                        .font((compact ? Font.caption : Font.body).monospaced().weight(.medium))
+                                        .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.leading)
                                     Spacer(minLength: 0)
                                     Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
                                 }
-                                .padding(.horizontal, 10).frame(minHeight: 34)
+                                .padding(.horizontal, compact ? 7 : 10).frame(minHeight: compact ? 30 : 34)
                                 .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
                                             in: RoundedRectangle(cornerRadius: 7))
                                 .contentShape(Rectangle())
@@ -750,17 +760,20 @@ struct OverlayContent: View {
 
     private func fittedChoice(_ choice: TrackerChoice) -> some View {
         // A very tall ticket can shrink the body even at normal zoom.
-        // Keep the controls legible, with room for at least two destinations.
+        // Keep controls legible down to the actual minimum window, 300 × 130.
         let available = CGSize(width: constrainedSize.width, height: max(1, constrainedSize.height - InspectionZoom.headerHeight))
         let minimum = OverlaySizePolicy.minimum
         let scale = max(1, min(bodyScale, available.width / minimum.width,
                                available.height / (minimum.height - InspectionZoom.headerHeight)))
+        let compact = available.height < 172 || available.width < minimum.width
         return VStack(alignment: .leading, spacing: 8) {
-            TrackerChoiceView(choice: choice)
-            Text("↑ ↓ Choose   ·   Return to look up   ·   Esc to cancel")
-                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
+            TrackerChoiceView(choice: choice, compact: compact)
+            if !compact {
+                Text("↑ ↓ Choose   ·   Return to look up   ·   Esc to cancel")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
+            }
         }
-        .padding(10)
+        .padding(compact ? 4 : 10)
         .frame(width: available.width / scale, height: available.height / scale, alignment: .topLeading)
         .scaleEffect(scale, anchor: .topLeading)
         .frame(width: available.width, height: available.height, alignment: .topLeading)
@@ -1201,7 +1214,9 @@ private struct OverlayRootView: View {
         return panel.isVisible && panel.screen.map(screenID) == screenID(target) && target.frame.contains(panel.frame)
     }
     var debugChoice: TrackerChoice? { viewState.trackerChoice }
-    func debugChoiceKey(_ code: UInt16) -> Bool { handleChoiceKey(code) }
+    func debugChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> Bool {
+        handleChoiceKey(code, modifiers: modifiers)
+    }
     var debugTrackerFrame: CGRect { panel.frame }
     var debugVisibleStatus: String? { viewState.visibleStatus }
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
@@ -1520,9 +1535,10 @@ private struct OverlayRootView: View {
         statusText = status; renderPinned(useSavedPosition: false)
     }
 
+    @discardableResult
     func chooseTracker(for key: String, options: [Tracker], verified: Bool,
-                       completion: @escaping (Tracker?) -> Void) {
-        guard isVisible, !requiresPermissionGuide, !options.isEmpty else { return }
+                       completion: @escaping (Tracker?) -> Void) -> Bool {
+        guard isVisible, !requiresPermissionGuide, !options.isEmpty else { return false }
         cancelQueuedResultNavigation()
         setInput(nil)
         viewState.trackerChoice = TrackerChoice(key: key, options: options, verified: verified) { [weak self] id, tracker in
@@ -1531,6 +1547,7 @@ private struct OverlayRootView: View {
             guard isVisible, !requiresPermissionGuide else { return }
             completion(tracker)
         }
+        return true
     }
 
     @discardableResult
@@ -1540,10 +1557,15 @@ private struct OverlayRootView: View {
         return true
     }
 
-    private func handleChoiceKey(_ code: UInt16) -> Bool {
+    private func handleChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
         guard let choice = viewState.trackerChoice else { return false }
+        if !modifiers.intersection([.command, .control, .option]).isEmpty {
+            // Let unrelated shortcuts through without invalidating the pending choice.
+            return [36, 76, 51, 117].contains(code)
+        }
         switch code {
-        case 125, 126: viewState.trackerChoice?.move(code == 125 ? 1 : -1)
+        case 123, 126: viewState.trackerChoice?.move(-1)
+        case 124, 125: viewState.trackerChoice?.move(1)
         case 36, 76: choice.submit()
         case 51, 117, 53: cancelTrackerChoice()
         default: return false
@@ -1678,8 +1700,7 @@ private struct OverlayRootView: View {
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "v" {
             onInput?(.paste(NSPasteboard.general.string(forType: .string) ?? "")); return nil
         }
-        if viewState.trackerChoice != nil, event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-           handleChoiceKey(event.keyCode) { return nil }
+        if handleChoiceKey(event.keyCode, modifiers: event.modifierFlags) { return nil }
         switch event.keyCode {
         case 36, 76: onInput?(.submit); return nil
         case 51, 117: onInput?(.backspace); return nil

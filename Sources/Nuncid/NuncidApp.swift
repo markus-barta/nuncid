@@ -718,6 +718,9 @@ enum AutomatedWindowProbe {
                 let options: [Tracker] = minimumStress
                     ? [Tracker(rawValue: String(repeating: "long-name-", count: 6))!, .pma, .ppm] : [.ppm, .pma]
                 overlay.chooseTracker(for: "SAMPLE-42", options: options, verified: !minimumStress) { _ in }
+                if CommandLine.arguments.contains("--overlay-choice-highlight-probe") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { _ = overlay.debugChoiceKey(126) }
+                }
             }
             probeOverlay = overlay
             if keyFlight {

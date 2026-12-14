@@ -290,7 +290,9 @@ enum LookupSourceLifecyclePolicy {
         coordinator.applyPaste("SHARED-82", defaults: defaults)
         choice.answer(choice.id, .ppm)
         guard overlay.debugChoiceKey(126), overlay.debugChoice?.highlighted == 1,
-              overlay.debugChoiceKey(36), overlay.debugChoice == nil else {
+              overlay.debugChoiceKey(36, modifiers: .command), overlay.debugChoiceKey(76, modifiers: .control),
+              overlay.debugChoiceKey(51, modifiers: .option), overlay.debugChoiceKey(117, modifiers: .command),
+              overlay.debugChoice?.highlighted == 1, coordinator.editTask == nil, overlay.debugChoiceKey(36), overlay.debugChoice == nil else {
             return ["stale buttons must not interfere with keyboard choice"]
         }
         await coordinator.editTask?.value
@@ -744,19 +746,21 @@ enum LookupSourceLifecyclePolicy {
             overlay.showPinnedStatus("Add a tracker in Settings to look up \(key)")
         case let .choose(options, verified):
             let connections = directory.connections
-            appState?.activity = "Choose a tracker for \(key)"
-            overlay.chooseTracker(for: key, options: options, verified: verified) { [weak self] tracker in
+            let presented = overlay.chooseTracker(for: key, options: options, verified: verified) { [weak self] tracker in
                 guard let self, generation == directGeneration else { return }
                 guard let tracker else {
                     appState?.activity = overlay.selectedLine?.title ?? "Ready"
                     return
                 }
                 guard options.contains(tracker), connections == directory.connections, directory.manualRoute(for: project) == route else {
-                    overlay.showPinnedStatus("Trackers changed. Enter \(key) again.")
+                    let status = "Trackers changed. Enter \(key) again."
+                    overlay.showPinnedStatus(status)
+                    appState?.activity = status
                     return
                 }
                 resolveDirect(project: project, number: number, explicitTracker: tracker, directory: directory, defaults: defaults)
             }
+            appState?.activity = presented ? "Choose a tracker for \(key)" : "Ready"
         case let .direct(tracker):
             PinnedTicketContext(project: project, number: number).persist(defaults: defaults)
             overlay.setInput(key)
