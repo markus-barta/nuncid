@@ -85,7 +85,7 @@ Move the pointer into the window to reveal the top grip and zoom controls. Drag 
 If scaling would shrink neighboring IDs below 10 points, Nuncid switches to a native-size summary. It keeps the previous and next IDs, current ticket key, title and source link visible. Hover over the ticket or use VoiceOver to read its full title, details and metadata.
 
 <p align="center">
-  <img src="docs/screenshots/inspection-zoom30-261214165723.0.0.png" alt="Ticket summary at 30% zoom with adjacent IDs and a native-size header" width="28%">
+  <img src="docs/screenshots/inspection-zoom30-261214165723.0.0.png" alt="Inspection window at 30% zoom with ticket results below a native-size header" width="28%">
   <img src="docs/screenshots/inspection-zoom300-261214165723.0.0.png" alt="300% zoom with the card scaled to fit the display" width="68%">
 </p>
 
