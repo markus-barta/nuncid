@@ -776,6 +776,8 @@ struct OverlayContent: View {
     let onTogglePin: () -> Void
     let onCycleResult: (Int) -> Void
     let onCycleProject: (Int) -> Void
+    var guidance: EntryGuidance? = nil
+    var onDismissGuidance: () -> Void = {}
     var keyHint: LiteralKeyHint? = nil
     var trackerChoice: TrackerChoice? = nil
     var zoomPercent: Int = 100
@@ -824,6 +826,25 @@ struct OverlayContent: View {
         .overlay(alignment: .top) { windowGrip }
         .frame(width: constrainedSize.width, height: constrainedSize.height, alignment: .top)
         .background { surface }
+        .overlay(alignment: .bottom) {
+            if let guidance {
+                HStack(spacing: 8) {
+                    Text(guidance.rawValue).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: onDismissGuidance) {
+                        Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss guidance")
+                    .help("Dismiss (Esc)")
+                }
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .padding(.bottom, 2)
+                .measureForCardProbe("guidance")
+                .background(Color(nsColor: .windowBackgroundColor))
+                .overlay(alignment: .top) { Divider() }
+            }
+        }
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.18)))
@@ -937,6 +958,7 @@ struct OverlayContent: View {
                 .frame(height: 20)
                 Text(line.title).font(.system(size: 12, weight: .semibold))
                     .lineLimit(height < 105 ? 1 : 2)
+                    .measureForCardProbe("summaryTitle")
                     .accessibilityLabel(full)
                 if height >= 130, preferences.density.showsDetail, !line.detail.isEmpty {
                     Text(line.detail).font(.caption).foregroundStyle(.secondary)
@@ -1361,6 +1383,8 @@ private struct OverlayRootView: View {
                 onTogglePin: onTogglePin,
                 onCycleResult: onCycleResult,
                 onCycleProject: onCycleProject,
+                guidance: state.guidance,
+                onDismissGuidance: { state.guidance = nil },
                 keyHint: state.inputText == nil ? nil : state.keyHint,
                 trackerChoice: state.trackerChoice,
                 zoomPercent: state.zoomPercent,
@@ -1370,25 +1394,6 @@ private struct OverlayRootView: View {
                 chromeVisible: state.pointerInside,
                 onZoom: onZoom
             )
-            .overlay(alignment: .bottom) {
-                if let guidance = state.guidance {
-                    HStack(spacing: 8) {
-                        Text(guidance.rawValue).font(.callout).fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button { state.guidance = nil } label: {
-                            Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dismiss guidance")
-                        .help("Dismiss (Esc)")
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .measureForCardProbe("guidance")
-                    .background(Color(nsColor: .windowBackgroundColor))
-                    .overlay(alignment: .top) { Divider() }
-                    .padding(.horizontal, 2).padding(.bottom, 2)
-                }
-            }
             }
         }
     }
