@@ -277,14 +277,88 @@ actor TrackerReadBudget {
     private var active = 0
     private var limit = 3
 
-    func configure(_ value: Int) { limit = min(5, max(1, value)) }
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+
+    func configure(_ value: Int) {
+        limit = min(5, max(1, value))
+        grantAvailableSlots()
+    }
+
     func acquire() async -> Bool {
-        while active >= limit {
-            do { try await Task.sleep(nanoseconds: 20_000_000) } catch { return false }
-        }
         guard !Task.isCancelled else { return false }
-        active += 1
+        if active < limit && waiters.isEmpty {
+            active += 1
+            return true
+        }
+
+        let id = UUID()
+        let granted: Bool = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(returning: false); return }
+                waiters.append((id, continuation))
+                grantAvailableSlots()
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+        // A grant can beat the cancellation callback. Return its reservation
+        // here only if the caller has not yet taken ownership of the slot.
+        guard granted else { return false }
+        if Task.isCancelled { release(); return false }
         return true
     }
-    func release() { active -= 1 }
+
+    func release() {
+        active -= 1
+        grantAvailableSlots()
+    }
+
+    private func grantAvailableSlots() {
+        while active < limit && !waiters.isEmpty {
+            active += 1
+            waiters.removeFirst().continuation.resume(returning: true)
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(returning: false)
+    }
 }
+
+#if DEBUG
+extension TrackerReadBudget {
+    /// Exercise a private budget on its actor so grants and cancellation can
+    /// be sequenced deterministically without any live reads or timer sleeps.
+    func checkHandoffs() async -> [String] {
+        configure(1)
+        guard await acquire() else { return ["initial slot unavailable"] }
+        var queued: [Task<Bool, Never>] = []
+        defer { queued.forEach { $0.cancel() } }
+        for count in 1...3 {
+            queued.append(Task { await self.acquire() })
+            let deadline = ContinuousClock.now + .seconds(1)
+            while waiters.count < count && ContinuousClock.now < deadline { await Task.yield() }
+            guard waiters.count == count else { return ["lookup failed to queue"] }
+        }
+        let order = waiters.map(\.id)
+        configure(2)
+        guard active == 2, waiters.map(\.id) == Array(order.dropFirst()) else {
+            return ["a larger budget must reserve the oldest waiter's slot immediately"]
+        }
+        // Cancellation races the grant. If acquire already succeeded, the
+        // caller owns the slot and must release it, just as the resolver does.
+        queued[0].cancel()
+        if await queued[0].value { release() }
+        guard active == 2, waiters.map(\.id) == [order[2]],
+              await queued[1].value else { return ["cancelled grant must pass exactly one slot to the next waiter"] }
+        configure(1)
+        release()
+        guard active == 1, waiters.count == 1 else { return ["reducing the budget must let active work finish"] }
+        release()
+        guard active == 1, waiters.isEmpty, await queued[2].value else { return ["last queued lookup stalled"] }
+        release()
+        return active == 0 ? [] : ["lookup slot leaked"]
+    }
+}
+#endif
