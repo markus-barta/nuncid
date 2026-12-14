@@ -38,21 +38,57 @@ enum UpdateCheckCadence: String, Equatable, CaseIterable, Identifiable {
 enum DownloadUpdateState: Equatable {
     case idle, checking, downloading, verifying, ready, installing, current, checkFailed, failed, unavailable
 
-    var title: String {
-        switch self {
-        case .idle: return "Check for Updates…"
-        case .checking: return "Checking for Updates…"
-        case .downloading: return "Downloading Update…"
-        case .verifying: return "Verifying Update…"
-        case .ready: return "Restart to Update"
-        case .installing: return "Restarting…"
-        case .current: return "Nuncid is up to date"
-        case .checkFailed: return "Retry Update Check"
-        case .failed: return "Retry Update"
-        case .unavailable: return "Updates unavailable"
-        }
-    }
     var busy: Bool { [.checking, .downloading, .verifying, .installing].contains(self) }
+}
+
+/// One source for status and actions. A persisted attempt says nothing about
+/// its outcome. Only the live updater may report a current or verified build.
+struct UpdatePresentation {
+    let status: String
+    let lastAttempt: String?
+    var version: String?
+    var action: String?
+    var detail: String?
+
+    init(_ state: DownloadUpdateState, latestVersion: String? = nil, lastCheck: Date? = nil,
+         unavailableDetail: String = "") {
+        lastAttempt = lastCheck.map { "Last check attempt · " + $0.formatted(date: .abbreviated, time: .shortened) }
+        switch state {
+        case .idle:
+            status = lastAttempt ?? "Update not checked yet"
+            action = "Check for Updates…"
+        case .checking: status = "Checking for updates…"
+        case .downloading: status = "Downloading"
+        case .verifying: status = "Verifying"
+        case .ready:
+            status = "Ready to install"
+            detail = "The update is verified. Restart now or install when you quit Nuncid."
+            action = "Restart to Update"
+        case .installing: status = "Restarting to install"
+        case .current:
+            status = "Nuncid is up to date"
+            action = "Check for Updates…"
+        case .checkFailed:
+            status = "Update check failed"
+            detail = "Check your connection and try again."
+            action = "Retry Update Check"
+        case .failed:
+            status = "Update failed"
+            action = "Retry Update"
+        case .unavailable:
+            let reason = unavailableDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+            status = reason.isEmpty ? "Updates unavailable" : reason
+        }
+        if [.downloading, .verifying, .ready, .installing, .failed].contains(state),
+           let latestVersion, !latestVersion.isEmpty { version = latestVersion }
+    }
+
+    var menuTitle: String { version.map { status + " " + $0 } ?? status }
+
+    static func schedule(available: Bool, automatic: Bool, cadence: UpdateCheckCadence) -> String? {
+        guard available else { return nil }
+        return automatic ? "Update checks · " + cadence.title : "Automatic update checks off"
+    }
 }
 
 enum SignedUpdatePolicy {
@@ -101,7 +137,20 @@ enum SignedUpdatePolicy {
     @Published private(set) var state: DownloadUpdateState = .idle
     private(set) var latestScheme: VersionScheme?
     @Published private(set) var latestVersion: String?
-    @Published private(set) var detail = "Updates download quietly. Restart when it suits you."
+    private var unavailableDetail = ""
+
+    var presentation: UpdatePresentation {
+        UpdatePresentation(state, latestVersion: latestVersion, lastCheck: lastCheck,
+                           unavailableDetail: unavailableDetail)
+    }
+
+    private var lastCheck: Date? {
+#if DEBUG
+        if settingsPreview { return Date() }
+#endif
+        return updater?.lastUpdateCheckDate
+    }
+
     @Published var automaticallyDownloads: Bool {
         didSet {
             defaults.set(automaticallyDownloads, forKey: Self.preferenceKey)
@@ -182,7 +231,6 @@ enum SignedUpdatePolicy {
             state = .ready
             latestScheme = NuncidBrand.versionScheme
             latestVersion = NuncidBrand.version
-            detail = "Verified and ready. Restart now, or it will install when you quit Nuncid."
             return
         }
 #endif
@@ -190,11 +238,11 @@ enum SignedUpdatePolicy {
             $0.hasPrefix("--") && ($0.hasSuffix("-probe") || $0.hasSuffix("-self-test") || $0 == "--self-test")
         }) else {
             state = .unavailable
-            detail = "Updates are disabled in test runs."
+            unavailableDetail = "Updates are disabled in test runs."
             return
         }
         if let reason = SignedUpdatePolicy.unavailableReason(bundle: .main) {
-            state = .unavailable; detail = reason; return
+            state = .unavailable; unavailableDetail = reason; return
         }
         let instance = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: self)
         updater = instance
@@ -205,7 +253,7 @@ enum SignedUpdatePolicy {
             try instance.start()
             applySchedule(checkNow: cadence == .developing)
         }
-        catch { updater = nil; state = .unavailable; detail = "The updater could not start. Reinstall Nuncid to retry." }
+        catch { updater = nil; state = .unavailable; unavailableDetail = "The updater could not start. Reinstall Nuncid to retry." }
     }
 
     private func persistCadence(checkNow: Bool) {
@@ -272,7 +320,6 @@ enum SignedUpdatePolicy {
                  immediateInstallationBlock: @escaping () -> Void) -> Bool {
         state = .ready
         latestVersion = item.displayVersionString
-        detail = "Verified and ready. Restart now, or it will install when you quit Nuncid."
         // As in CodexBar, let Sparkle keep its scheduler/session. A manual check
         // resumes the staged installer; retaining this callback stalls checks.
         return false
@@ -286,9 +333,12 @@ enum SignedUpdatePolicy {
         if (error as NSError).domain != SUSparkleErrorDomain || (error as NSError).code != SUError.noUpdateError.rawValue { fail(error) }
     }
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
-        if state != .ready { state = .current; detail = "No compatible newer update was found." }
+        if state != .ready { state = .current }
     }
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        // An unsuccessful scheduled check can leave the state unchanged.
+        // Refresh the timestamp in an open Settings window in that case too.
+        objectWillChange.send()
         // A background cycle finishing must not erase a user's pending request
         // to resume its staged update in a new foreground cycle.
         if updateCheck == .updates {
@@ -310,7 +360,6 @@ enum SignedUpdatePolicy {
             if restartRequested { state = .installing; reply(.install) }
             else {
                 state = .ready
-                detail = "Verified and ready. Restart now, or it will install when you quit Nuncid."
                 reply(.dismiss)
             }
         } else if automaticallyDownloads || userRequestedCheck || updateState.stage == .downloaded {
@@ -321,7 +370,7 @@ enum SignedUpdatePolicy {
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {}
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
-        if state != .ready { state = .current; detail = "No compatible newer update was found." }
+        if state != .ready { state = .current }
         acknowledgement()
     }
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) { fail(error); acknowledgement() }
@@ -335,7 +384,6 @@ enum SignedUpdatePolicy {
         else {
             installReply = reply
             state = .ready
-            detail = "Verified and ready. Restart now, or it will install when you quit Nuncid."
         }
     }
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
@@ -356,7 +404,6 @@ enum SignedUpdatePolicy {
             if state == .ready { return }
             if userRequestedCheck || state == .checking {
                 state = .checkFailed
-                detail = "Could not check for updates. Try again when you are online."
             }
             // Quiet scheduled checks leave the prior status alone when offline.
             return
@@ -378,6 +425,5 @@ enum SignedUpdatePolicy {
         installReply = nil
         restartRequested = false
         state = .failed
-        detail = "The update could not be completed. Try again."
     }
 }

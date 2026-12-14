@@ -83,7 +83,7 @@ import Sparkle
         var installs = 0
         driver.showReady(toInstallAndRelaunch: { if $0 == .install { installs += 1 } })
         expect(driver.state == .ready && driver.canAct && installs == 0, "verified update waits for the user")
-        expect(driver.state.title == "Restart to Update", "short menu title")
+        expect(driver.presentation.action == "Restart to Update", "short menu title")
         driver.performAction()
         expect(installs == 1 && driver.state == .installing, "menu action installs once")
         driver.performAction()
@@ -102,6 +102,9 @@ import Sparkle
         offlineDriver.showUserInitiatedUpdateCheck(cancellation: {})
         offlineDriver.fail(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
         expect(offlineDriver.state == .checkFailed, "manual offline check reports check failure")
+        offlineDriver.showUserInitiatedUpdateCheck(cancellation: {})
+        expect(offlineDriver.presentation.detail == nil && offlineDriver.presentation.action == nil,
+               "a retry hides the previous error and action")
         offlineDriver.showReady(toInstallAndRelaunch: { _ in installs += 1 })
         offlineDriver.fail(NSError(domain: SUSparkleErrorDomain, code: Int(SUError.appcastError.rawValue)))
         expect(offlineDriver.state == .ready && offlineDriver.canAct, "feed failure preserves verified staged update")

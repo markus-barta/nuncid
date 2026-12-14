@@ -1569,21 +1569,27 @@ struct UpdateSettingsPage: View {
     @ObservedObject var updater: AppUpdater
 
     var body: some View {
-        SettingsPage(title: "Updates", subtitle: "Download quietly. Restart when you are ready.") {
+        let row = updater.presentation
+        SettingsPage(title: "Updates", subtitle: "Nuncid waits for you to restart or quit before installing an update.") {
             SettingsCard {
                 Toggle("Download updates automatically", isOn: $updater.automaticallyDownloads)
                     .disabled(!updater.available)
-                Picker("Check for updates", selection: $updater.cadence) {
+                Picker(updater.automaticallyDownloads ? "Check for updates" : "Interval when enabled", selection: $updater.cadence) {
                     ForEach(UpdateSchedule.visible(developerMode: updater.developerMode)) { cadence in
                         Text(cadence.title).tag(cadence)
                     }
                 }
                 .pickerStyle(.segmented)
                 .disabled(!updater.available)
-                Text(updater.developerMode
-                     ? "Shorter intervals are for testing only. Checks run while automatic downloads are on. The up arrow appears when an update is ready."
-                     : "Checks run while automatic downloads are on. The up arrow appears when an update is ready. Nuncid never restarts automatically.")
-                    .font(.callout).foregroundStyle(.secondary)
+                if updater.available {
+                    Text(updater.automaticallyDownloads
+                         ? "An up arrow appears in the menu bar when an update is ready."
+                         : "Automatic checks are off. You can still check for updates manually.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if updater.developerMode {
+                        Text("Shorter intervals are for testing only.").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
             }
             SettingsCard {
                 HStack {
@@ -1592,19 +1598,23 @@ struct UpdateSettingsPage: View {
                     Spacer()
                     VersionText(version: installed.version, scheme: installed.scheme, size: 12)
                 }
-                if let version = updater.latestVersion {
+                if let version = row.version {
                     HStack {
-                        Text("Latest version")
+                        Text("Update version")
                         Spacer()
                         VersionText(version: version, scheme: updater.latestScheme, size: 12)
                     }
                 }
                 Divider()
-                Label(updater.state.title, systemImage: updater.state == .ready ? "checkmark.seal" : "arrow.down.circle")
+                Label(row.status, systemImage: updater.state == .ready ? "checkmark.seal" : "arrow.down.circle")
                     .font(.headline)
-                Text(updater.detail).font(.callout).foregroundStyle(.secondary)
-                Button(updater.state == .ready ? "Restart to Update" : "Check for Updates…") { updater.performAction() }
-                    .disabled(!updater.canAct)
+                if let detail = row.detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
+                if let attempt = row.lastAttempt, updater.state != .idle, !updater.state.busy {
+                    Text(attempt).font(.callout).foregroundStyle(.secondary)
+                }
+                if let action = row.action {
+                    Button(action) { updater.performAction() }.disabled(!updater.canAct)
+                }
             }
             SettingsCard {
                 Text("Update checks contact GitHub for the release feed and download. Screen contents, ticket data, and system profiles are never sent.")
