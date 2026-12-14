@@ -145,10 +145,14 @@ Intentional pinned number entry remains separate and keeps its explicit project.
 GitHub Actions runs have their own identities and read-only summary adapter:
 `gh run view <id> --repo <validated-repository> --json <fixed-summary-fields>`.
 The preview includes title/workflow, status/conclusion, branch/commit, timing and
-link. No pictured command is executed and no logs/artifacts are downloaded. Active
-run summaries expire after30 seconds, completed runs after5 minutes; explicit
-revisits may refresh them, without background polling. Run/PR/repository cache
-identities are distinct. Pasted scoped PR/run commands and URLs use the same classification rules; pictured commands are never executed.
+link. Nuncid never executes pictured commands or downloads logs or artifacts.
+Pasted scoped PR/run commands and URLs use the same classification rules.
+Run, PR and repository cache identities are distinct.
+
+Hover over a reference again or navigate back to it to refresh an expired card.
+Active runs expire after 30 seconds, completed runs after 5 minutes, and tickets
+and PRs after 15 minutes. Reading a cached card keeps its original expiry.
+Leaving the pointer still does not poll for updates.
 
 <p align="center">
   <img src="docs/screenshots/workflow-run-261214165723.0.0.png" alt="GitHub workflow run summary with status, branch, commit, duration and link" width="70%">

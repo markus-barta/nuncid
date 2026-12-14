@@ -25,9 +25,12 @@ private struct CacheEntry: Codable {
     let line: TicketLine?
     let savedAt: Date
 
+    func expiresAt(key: String) -> Date {
+        savedAt.addingTimeInterval(GitHubRunPreview.cacheLifetime(forCacheKey: key, line: line))
+    }
+
     func isFresh(key: String, at now: Date) -> Bool {
-        let age = now.timeIntervalSince(savedAt)
-        return age >= 0 && age < GitHubRunPreview.cacheLifetime(forCacheKey: key, line: line)
+        now >= savedAt && now < expiresAt(key: key)
     }
 }
 
@@ -108,20 +111,27 @@ actor TicketResolver {
     }
 
     func resolve(_ spec: CandidateSpec) async -> TicketLine? {
-        await resolve(spec, generation: cacheGeneration)
+        await resolveEntry(spec, generation: cacheGeneration)?.line
     }
 
-    private func resolve(_ spec: CandidateSpec, generation: Int) async -> TicketLine? {
+    /// Return the original expiry with the exact result, even on a shared or persisted hit.
+    func resolveWithExpiry(_ spec: CandidateSpec) async -> (line: TicketLine, expiresAt: Date)? {
+        guard let entry = await resolveEntry(spec, generation: cacheGeneration),
+              let line = entry.line else { return nil }
+        return (line, entry.expiresAt(key: spec.cacheKey))
+    }
+
+    private func resolveEntry(_ spec: CandidateSpec, generation: Int) async -> CacheEntry? {
         guard generation == cacheGeneration, !Task.isCancelled else { return nil }
         if lookupForTesting == nil, case let .issue(tracker, _) = spec,
            !TrackerDirectory.shared.connections.contains(where: { $0.tracker == tracker }) { return nil }
         let key = spec.cacheKey
-        if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry.line }
+        if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry }
         // A waiter may share a result but must never outlive a cache clear.
         while resolvingKeys.contains(key) {
             do { try await Task.sleep(nanoseconds: 20_000_000) } catch { return nil }
             guard generation == cacheGeneration, !Task.isCancelled else { return nil }
-            if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry.line }
+            if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry }
         }
         resolvingKeys.insert(key)
         defer { resolvingKeys.remove(key) }
@@ -141,7 +151,7 @@ actor TicketResolver {
         // Cancellation is not a negative lookup and must never poison the miss cache.
         guard generation == cacheGeneration, !Task.isCancelled else { return nil }
         remember(line, for: key)
-        return line
+        return cache[key]
     }
 
     /// Resolves evidence-backed candidates first. The weight-1 namespace sweep is launched only
@@ -170,7 +180,7 @@ actor TicketResolver {
                 let proposal = bounded[index]
                 group.addTask { [weak self] in
                     guard let self, !Task.isCancelled else { return (index, nil) }
-                    return (index, await self.resolve(proposal.spec, generation: generation))
+                    return (index, await self.resolveEntry(proposal.spec, generation: generation)?.line)
                 }
             }
             var values: [(Int, TicketLine?)] = []
@@ -194,7 +204,7 @@ actor TicketResolver {
                     launched += 1
                     group.addTask { [weak self] in
                         guard let self, !Task.isCancelled else { return (index, nil) }
-                        return (index, await self.resolve(proposal.spec, generation: generation))
+                        return (index, await self.resolveEntry(proposal.spec, generation: generation)?.line)
                     }
                 }
             }
@@ -355,6 +365,23 @@ actor TicketResolver {
         let loaded = TicketResolver(lookupForTesting: { _ in nil }, cacheSuiteForTesting: suite)
         guard await loaded.cache.count == 127, await loaded.resolve(spec) == line else {
             return ["reload should retain fresh hits and drop expired runs and misses"]
+        }
+        guard let saved = entries[spec.cacheKey]?.savedAt,
+              let hit = await loaded.resolveWithExpiry(spec), hit.expiresAt == saved.addingTimeInterval(900) else {
+            return ["a cached match must preserve the original expiry"]
+        }
+        let start = Date(timeIntervalSinceReferenceDate: 100)
+        let active = TicketLine(key: "run", state: "in-progress", title: "Test", source: "gh")
+        let checks: [(String, TicketLine, TimeInterval)] = [
+            (spec.cacheKey, line, 900), ("pr:example/sample:4", line, 900),
+            (oldRun, active, 30), (oldRun, line, 300)
+        ]
+        for (key, value, seconds) in checks {
+            let entry = CacheEntry(line: value, savedAt: start)
+            let expiry = start.addingTimeInterval(seconds)
+            guard entry.expiresAt(key: key) == expiry,
+                  entry.isFresh(key: key, at: expiry.addingTimeInterval(-0.1)),
+                  !entry.isFresh(key: key, at: expiry) else { return ["incorrect card expiry for " + key] }
         }
         _ = await loaded.resolve(.issue(tracker: .ppm, key: "SAMPLE-2"))
         guard let pending = await loaded.pendingSave else { return ["expected a pending miss save"] }

@@ -5,12 +5,12 @@ import SwiftUI
 private struct ExplorationJob {
     let id: String
     let literal: String
-    let primary: [CandidateSpec]
-    let fallback: [CandidateSpec]
+    let specs: [CandidateSpec]
     let contextReason: String
     var outcome: ExplorationOutcome = .queued
     var lines: [TicketLine] = []
-    var resolvedAt: Date?
+    var matches: [CandidateSpec] = []
+    var expiresAt: Date?
 }
 
 private struct ExplorationOccurrence {
@@ -22,8 +22,11 @@ private struct ExplorationOccurrence {
 #if DEBUG
 private actor ExplorationLookupFixture {
     private(set) var calls = 0
-    func lookup(_ spec: CandidateSpec) async -> TicketLine {
+    private var missing: CandidateSpec? = .issue(tracker: .pma, key: "NUNCID-1")
+    func omit(_ spec: CandidateSpec?) { missing = spec }
+    func lookup(_ spec: CandidateSpec) async -> TicketLine? {
         calls += 1
+        guard spec != missing else { return nil }
         try? await Task.sleep(nanoseconds: 100_000_000)
         return TicketLine(key: spec.cacheKey, state: "open", title: "Synthetic lifetime fixture", source: "ppm")
     }
@@ -130,6 +133,8 @@ private final class ExplorationMarkerView: NSView {
     private var promoted: String?
     private var hover = ExplorationHover()
     private var hoveredAnchor: ScanFeedbackAnchorID?
+    private var lastHoverPoint: CGPoint?
+    private var enteredByMovement = false
     private var monitor: Any?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var screenObserver: NSObjectProtocol?
@@ -146,6 +151,7 @@ private final class ExplorationMarkerView: NSView {
         guard CGPreflightScreenCaptureAccess(), let first = ExplorationPolicy.orderedDisplays(current, around: point).first else { return }
         let point = current.contains(where: { $0.frame.contains(point) }) ? point : CGPoint(x: first.content.midX, y: first.content.midY)
         focus = point
+        lastHoverPoint = point
         if isActive, automaticEnabled, current == displays, refreshAfter == nil {
             tiles.follow(point)
             promoted = occurrence(at: point)?.jobID
@@ -196,6 +202,7 @@ private final class ExplorationMarkerView: NSView {
         jobs.removeAll(); occurrences.removeAll(); previousNavigationIDs.removeAll(); tiles = ExplorationScanQueue()
         refreshAfter = nil; selected = nil; selectedBounds = nil; promoted = nil
         hover = ExplorationHover(); hoveredAnchor = nil
+        lastHoverPoint = nil
         hideMarkers()
         markerSurfaces.removeAll(); displays.removeAll()
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -253,10 +260,13 @@ private final class ExplorationMarkerView: NSView {
 
     private func updateHover(at point: CGPoint, now: Date, delay: TimeInterval) {
         // Discovering an ID under a stationary cursor is not a new gesture.
+        let moved = lastHoverPoint.map { $0 != point } ?? false
+        lastHoverPoint = point
         if presentationHeld, heldPointer == point { return }
         heldPointer = nil
         let candidate = occurrence(at: point)
         if candidate?.anchor.id != hoveredAnchor {
+            enteredByMovement = moved
             hoveredAnchor = candidate?.anchor.id
             hover = ExplorationHover()
         }
@@ -266,7 +276,7 @@ private final class ExplorationMarkerView: NSView {
         }
         if let id = hover.update(candidate: candidate?.jobID, now: now, delay: delay) {
             selectedBounds = candidate?.anchor.bounds
-            select(id, retry: false, near: point)
+            select(id, retry: false, near: point, revisitAt: enteredByMovement ? now : nil)
         }
     }
 
@@ -300,30 +310,28 @@ private final class ExplorationMarkerView: NSView {
             selectedBounds = occurrences.filter { $0.jobID == next }.min {
                 ExplorationPolicy.distance($0.anchor.bounds, to: self.focus) < ExplorationPolicy.distance($1.anchor.bounds, to: self.focus)
             }?.anchor.bounds
-            select(next, retry: includeMisses, near: focus)
+            select(next, retry: includeMisses, near: focus, revisitAt: Date())
         }
         return true
     }
 
-    private func select(_ id: String, retry: Bool, near point: CGPoint) {
+    private func select(_ id: String, retry: Bool, near point: CGPoint, revisitAt now: Date? = nil) {
         guard var job = jobs[id] else { return }
         focus = point
         onSelectionClaimed?()
         presentationHeld = false; presentationGeneration += 1
         selected = id; promoted = id
         if !automaticEnabled { manualRequests.insert(id) }
-        if let spec = job.primary.first, case .workflowRun = spec,
-           job.outcome == .matched, let resolvedAt = job.resolvedAt,
-           Date().timeIntervalSince(resolvedAt) >= GitHubRunPreview.cacheLifetime(for: spec, line: job.lines.first) {
-            // Refresh stale run summaries on an explicit revisit, not an OCR
-            // timer or background log/artifact poll.
-            job.outcome = .queued; job.lines = []; jobs[id] = job
+        if let now, job.outcome == .matched, let expiry = job.expiresAt, now >= expiry {
+            // Only a new hover or explicit navigation can refresh a verified route.
+            job.outcome = .queued; job.lines = []; job.expiresAt = nil
+            jobs[id] = job
         }
         if retry, job.outcome == .missed {
             job.outcome = .queued
             jobs[id] = job
             // Bypass only these negative entries, never the entire cache.
-            let specs = job.primary + job.fallback
+            let specs = job.specs
             let generation = sessionGeneration
             workers[id] = Task { [weak self] in
                 guard let self else { return }
@@ -341,7 +349,7 @@ private final class ExplorationMarkerView: NSView {
         let status: String?
         switch job.outcome {
         case .queued, .resolving:
-            status = job.primary.isEmpty ? "\(job.literal) · \(job.contextReason). Add context or paste a complete reference." : "Checking \(job.literal)…"
+            status = job.specs.isEmpty ? "\(job.literal) · \(job.contextReason). Add context or paste a complete reference." : "Checking \(job.literal)…"
         case .missed: status = "No match for \(job.literal) · Option + scroll to retry"
         case .matched: status = nil
         }
@@ -382,8 +390,8 @@ private final class ExplorationMarkerView: NSView {
         guard isActive else { return }
         let limit = ExplorationPreferences.load().parallelLookups
         let allowed = automaticEnabled ? visibleJobIDs() : manualRequests.sorted()
-        var pending = allowed.filter { jobs[$0]?.outcome == .queued && jobs[$0]?.primary.isEmpty == false }
-        if let promoted, automaticEnabled || manualRequests.contains(promoted), jobs[promoted]?.outcome == .queued, jobs[promoted]?.primary.isEmpty == false { pending.insert(promoted, at: 0) }
+        var pending = allowed.filter { jobs[$0]?.outcome == .queued && jobs[$0]?.specs.isEmpty == false }
+        if let promoted, automaticEnabled || manualRequests.contains(promoted), jobs[promoted]?.outcome == .queued, jobs[promoted]?.specs.isEmpty == false { pending.insert(promoted, at: 0) }
         for id in ExplorationPolicy.dispatch(pending: pending, running: Set(workers.keys), promoted: promoted, limit: limit) {
             guard let job = jobs[id] else { continue }
             jobs[id]?.outcome = .resolving
@@ -391,20 +399,27 @@ private final class ExplorationMarkerView: NSView {
             workers[id] = Task { [weak self] in
                 guard let self else { return }
                 var lines: [TicketLine] = []
-                for phase in [job.primary, job.fallback] {
-                    for spec in phase {
-                        guard !Task.isCancelled else { return }
-                        if let line = await resolver.resolve(spec) {
-                            lines.append(TicketLine(key: line.key, state: line.state, title: line.title,
-                                source: line.source, metadata: [line.metadata, "Matched: \(job.contextReason)"].filter { !$0.isEmpty }.joined(separator: " · "),
-                                detail: line.detail, destination: line.destination, identity: line.id))
-                        }
+                var matches: [CandidateSpec] = []
+                var expiry: Date?
+                // Revisits check only routes that previously matched. The resolver
+                // still serves any fresh siblings without launching another read.
+                for spec in job.matches.isEmpty ? job.specs : job.matches {
+                    guard !Task.isCancelled else { return }
+                    if let result = await resolver.resolveWithExpiry(spec) {
+                        let line = result.line
+                        matches.append(spec)
+                        expiry = min(expiry ?? .distantFuture, result.expiresAt)
+                        lines.append(TicketLine(key: line.key, state: line.state, title: line.title,
+                            source: line.source, metadata: [line.metadata, "Matched: \(job.contextReason)"].filter { !$0.isEmpty }.joined(separator: " · "),
+                            detail: line.detail, destination: line.destination, identity: line.id))
                     }
-                    if !lines.isEmpty { break }
                 }
                 guard !Task.isCancelled, isActive, generation == sessionGeneration else { return }
                 jobs[id]?.lines = lines
-                jobs[id]?.resolvedAt = Date()
+                // A temporary failure on one verified route must not remove it
+                // from future revisits. A full miss allows explicit retry of all.
+                if job.matches.isEmpty || lines.isEmpty { jobs[id]?.matches = matches }
+                jobs[id]?.expiresAt = expiry
                 jobs[id]?.outcome = lines.isEmpty ? .missed : .matched
                 workers[id] = nil; manualRequests.remove(id)
                 if !presentationHeld, let selected, let completed = jobs[selected] { present(completed, near: focus) }
@@ -543,8 +558,8 @@ private final class ExplorationMarkerView: NSView {
                   ScreenContextGeometry.isCompleteIdentifier(anchor.bounds, in: captureBounds) else { continue }
             // Semantic identity, not literal equality: PR42 and run42 in
             // different repositories must never share a resolution job.
-            let primary = reference.lookupSpecs
-            if primary.isEmpty, reference.category != .unknown, contextReads.count < 8 {
+            let specs = reference.lookupSpecs
+            if specs.isEmpty, reference.category != .unknown, contextReads.count < 8 {
                 let ownerID = ScreenContextGeometry.owner(of: anchor.bounds, windows: windows)
                 let owner = ownerID.flatMap { id in windows.first { $0.id == id } }
                 let contextKey: String
@@ -567,7 +582,7 @@ private final class ExplorationMarkerView: NSView {
             let id = reference.spec?.cacheKey ?? "unresolved:\(reference.category.rawValue):\(anchor.id)"
             if jobs[id] == nil {
                 guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
-                jobs[id] = ExplorationJob(id: id, literal: token.raw, primary: primary, fallback: [], contextReason: reference.reason)
+                jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs, contextReason: reference.reason)
                 let literal = token.raw
                 let reason = reference.reason
                 let used = reference.spec != nil
@@ -579,7 +594,7 @@ private final class ExplorationMarkerView: NSView {
                 // one marker, preferring a verified result then confidence.
                 let previous = occurrences[index]
                 let verified = jobs[previous.jobID]?.outcome == .matched
-                let strongerScope = jobs[previous.jobID]?.primary.isEmpty == true && !primary.isEmpty
+                let strongerScope = jobs[previous.jobID]?.specs.isEmpty == true && !specs.isEmpty
                 if strongerScope || (!verified && candidate.confidence > previous.confidence) {
                     occurrences[index] = candidate
                     if selected == previous.jobID { selected = id }
@@ -804,7 +819,8 @@ private final class ExplorationMarkerView: NSView {
         session.focus = CGPoint(x: frame.minX + 100, y: frame.maxY - 200)
         for index in 1...2 {
             let id = "fixture-\(index)"
-            session.jobs[id] = ExplorationJob(id: id, literal: id, primary: [.issue(tracker: .ppm, key: "NUNCID-\(index)")], fallback: [], contextReason: "Synthetic fixture")
+            let specs = [Tracker.ppm, .pma].map { CandidateSpec.issue(tracker: $0, key: "NUNCID-\(index)") }
+            session.jobs[id] = ExplorationJob(id: id, literal: id, specs: specs, contextReason: "Synthetic fixture")
             session.occurrences.append(ExplorationOccurrence(jobID: id, anchor: ScanFeedbackAnchor(literal: id, bounds: CGRect(x: session.focus.x, y: session.focus.y + CGFloat(index * 30), width: 80, height: 20)), confidence: 1))
         }
         let secondFrame = firstFrame.offsetBy(dx: firstFrame.width, dy: 0)
@@ -824,7 +840,7 @@ private final class ExplorationMarkerView: NSView {
         if overlay.isVisible || !session.automaticEnabled || session.jobs.values.contains(where: { $0.outcome != .matched }) {
             failures.append("editing must retain automatic discovery without late presentation")
         }
-        if await fixture.calls != 2 || session.markerSurfaces[1]?.view.markers.count != 2
+        if await fixture.calls != 4 || session.markerSurfaces[1]?.view.markers.count != 2
             || session.markerSurfaces[2]?.view.markers.count != 1 || session.navigationIDs().count != 2 {
             failures.append("multiple displays retain separate markers but share duplicate ticket lookups and navigation")
         }
@@ -868,6 +884,43 @@ private final class ExplorationMarkerView: NSView {
         if session.focus != secondPoint || session.markerSurfaces[2]?.view.markers.first?.2 != true
             || session.markerSurfaces[1]?.view.markers.contains(where: { $0.2 }) != false {
             failures.append("selection highlights only the hovered occurrence and retains its display focus")
+        }
+        // Simulate expiry without a wall-clock wait. Remove the resolver's
+        // cached hit and miss so an unintended read of either is observable.
+        if let expiry = session.jobs["fixture-1"]?.expiresAt {
+            await resolver.clearCache()
+            session.select("fixture-1", retry: false, near: secondPoint, revisitAt: expiry.addingTimeInterval(-0.1))
+            overlay.hide()
+            let anchors = session.occurrences
+            session.invalidateGeometry()
+            session.occurrences = anchors
+            session.updateHover(at: secondPoint, now: expiry, delay: 0)
+            for _ in 0..<120 { session.updateHover(at: secondPoint, now: expiry, delay: 0) }
+            if !session.workers.isEmpty || session.jobs["fixture-1"]?.outcome != .matched {
+                failures.append("a fresh visit or stationary rediscovery must not refresh a match")
+            }
+            overlay.hide()
+            session.updateHover(at: firstPoint, now: expiry, delay: 0)
+            if session.jobs["fixture-1"]?.outcome != .resolving || session.jobs["fixture-1"]?.lines.isEmpty != true {
+                failures.append("returning at expiry must replace old lines with checking status")
+            }
+            for _ in 0..<100 where !session.workers.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
+            if await fixture.calls != 5 || session.jobs["fixture-1"]?.outcome != .matched {
+                failures.append("a revisit must recheck only the previously matched route once")
+            }
+        } else { failures.append("a confirmed ticket must carry its resolver expiry") }
+        let both = session.jobs["fixture-2"]?.lines
+        for expected in [1, 2] {
+            await resolver.clearCache()
+            await fixture.omit(expected == 1 ? .issue(tracker: .pma, key: "NUNCID-2") : nil)
+            session.select("fixture-2", retry: false, near: firstPoint, revisitAt: .distantFuture)
+            for _ in 0..<100 where !session.workers.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
+            if session.jobs["fixture-2"]?.lines.count != expected {
+                failures.append("a partial outage must hide missing lines and retry verified routes on a later visit")
+            }
+        }
+        if both?.count != 2 || session.jobs["fixture-2"]?.lines != both {
+            failures.append("both original matches must return when the second route recovers")
         }
         session.holdPresentation(); overlay.hide()
         await resolver.clearCache()
@@ -914,7 +967,7 @@ private final class ExplorationMarkerView: NSView {
         let sourceBounds = CGRect(x: 10, y: 20, width: 900, height: 700)
         let originalSource = LookupSourceSnapshot(processIdentifier: -1, windowIdentifier: 7, windowBounds: sourceBounds, windowTitle: "TUI idle")
         session.source = originalSource
-        session.jobs["stable"] = ExplorationJob(id: "stable", literal: "NUNCID-77", primary: [], fallback: [], contextReason: "Fixture", outcome: .matched)
+        session.jobs["stable"] = ExplorationJob(id: "stable", literal: "NUNCID-77", specs: [], contextReason: "Fixture", outcome: .matched)
         session.occurrences = [ExplorationOccurrence(jobID: "stable", anchor: ScanFeedbackAnchor(literal: "NUNCID-77", bounds: sourceBounds), confidence: 1)]
         let geometry = session.geometryGeneration
         for index in 0..<60 {
