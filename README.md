@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/screenshots/hero-261011185725.0.0.png" alt="Nuncid — point at a ticket and know what matters" width="100%">
+  <img src="docs/screenshots/hero-261214160355.0.0.png" alt="Nuncid — point at a ticket and know what matters" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/markus-barta/nuncid/releases/latest"><img src="https://img.shields.io/badge/release-261011185725.0.0-0A84FF?style=flat-square" alt="Latest release 261011185725.0.0"></a>
+  <a href="https://github.com/markus-barta/nuncid/releases/latest"><img src="https://img.shields.io/badge/release-261214160355.0.0-0A84FF?style=flat-square" alt="Latest release 261214160355.0.0"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-111827?style=flat-square&logo=apple" alt="macOS 13 or newer">
   <img src="https://img.shields.io/badge/Swift-5.10-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10">
   <img src="https://img.shields.io/badge/OCR-local-22C55E?style=flat-square" alt="Local OCR">
@@ -29,7 +29,7 @@
 Click Nuncid or use the activation shortcut to toggle **detection ON/OFF**. ON immediately opens an inspection window and keeps it visible. Apple Vision discovers ticket references progressively outward from the pointer, then scans the other awake displays one by one. Each display keeps its own correctly positioned markers; references to the same ticket share a lookup. Nearby candidates resolve first through your existing Paimos and GitHub sessions; hovering prioritizes a pending ID and opens its cached card. OFF stops automatic discovery and reads.
 
 <p align="center">
-  <img src="docs/screenshots/workflow-261011185725.0.0.png" alt="Nuncid keeps the current ticket fixed between previous and next results" width="100%">
+  <img src="docs/screenshots/workflow-261214160355.0.0.png" alt="Nuncid keeps the current ticket fixed between previous and next results" width="100%">
 </p>
 
 | Invoke anywhere | Keep context nearby | Navigate without friction |
@@ -53,7 +53,7 @@ Pinned and unpinned windows have exactly the same header and controls. Close is 
 The active source remains emphasized for as long as its card is visible. All candidates are marked during exploration—there is no pinned-only visibility switch. A pending selection shows “Checking…” rather than inventing ticket content.
 
 <p align="center">
-  <img src="docs/screenshots/lookup-highlight-261011185725.0.0.png" alt="Three badge-free detection styles: gray dashes, dark-gray diagonal, and green fill" width="100%">
+  <img src="docs/screenshots/lookup-highlight-261214160355.0.0.png" alt="Three badge-free detection styles: gray dashes, dark-gray diagonal, and green fill" width="100%">
 </p>
 
 Markers ignore mouse input, do not animate, and remain excluded from screen capture. Source scrolling or Space changes invalidate stale coordinates immediately. After a short settling delay, Nuncid rediscovers visible IDs and reanchors their markers while keeping the card and cached results. **Refresh when source window changes** in Detection settings is off by default, including after upgrades: changing terminal/TUI window titles no longer repeatedly restart discovery. Enable it to rescan on source-window changes, or toggle detection off and on for a fresh scan. Off-screen IDs lose only their outline after refresh.
@@ -67,7 +67,7 @@ Detection settings expose the shortcut, **hover delay (default 100 ms, 0–500 m
 **Detection Frames** settings configure each state's outline color/opacity and fill color/opacity. Strike-through is available **only for no-match results**, with its own on/off toggle, color, and opacity. Pending/checking and verified matches never have a diagonal, even if older saved settings enabled one. Changes update visible markers immediately—without OCR or tracker requests. A local preview shows normal/selected frames; reset one state or all marker styles without resetting other preferences.
 
 <p align="center">
-  <img src="docs/screenshots/settings-markers-261011185725.0.0.png" alt="Detection frame colors, opacity, and independent diagonal strike-through settings" width="100%">
+  <img src="docs/screenshots/settings-markers-261214160355.0.0.png" alt="Detection frame colors, opacity, and independent diagonal strike-through settings" width="100%">
 </p>
 
 | Idle | Exploring | Ticket found |
@@ -75,7 +75,7 @@ Detection settings expose the shortcut, **hover delay (default 100 ms, 0–500 m
 | <img src="docs/screenshots/menu-hover-off-0.3.2.png" alt="Dimmed Nuncid menu bar icon: hover is off" width="40"> | <img src="docs/screenshots/menu-hover-on-0.3.2.png" alt="Filled viewfinder menu bar icon: hover is on" width="40"> | <img src="docs/screenshots/menu-ticket-found-0.3.2.png" alt="Checkmark menu bar icon: ticket found" width="40"> |
 
 <p align="center">
-  <img src="docs/screenshots/settings-showcase-261011185725.0.0.png" alt="Nuncid activation and spatial card appearance settings" width="100%">
+  <img src="docs/screenshots/settings-showcase-261214160355.0.0.png" alt="Nuncid activation and spatial card appearance settings" width="100%">
 </p>
 
 The card keeps the adjacent ticket IDs visible when available, even in a short window. Choose a text size, density and surface in **Settings → Appearance**. These preferences define the **100% baseline**.
@@ -83,8 +83,8 @@ The card keeps the adjacent ticket IDs visible when available, even in a short w
 Move the pointer into the window to reveal the top grip and zoom controls. Drag the grip to move the window. The **−** and **+** controls change zoom in 10-point steps from **30% to 300%**. The top-right corner stays in place when space permits, so you can click again without chasing the button. The card scales to fit the available space without scrollbars. Click the percentage to reset to 100%.
 
 <p align="center">
-  <img src="docs/screenshots/inspection-zoom30-261011185725.0.0.png" alt="30% magnified content with a comfortably usable native-size header" width="28%">
-  <img src="docs/screenshots/inspection-zoom300-261011185725.0.0.png" alt="300% zoom with the card scaled to fit the display" width="68%">
+  <img src="docs/screenshots/inspection-zoom30-261214160355.0.0.png" alt="30% magnified content with a comfortably usable native-size header" width="28%">
+  <img src="docs/screenshots/inspection-zoom300-261214160355.0.0.png" alt="300% zoom with the card scaled to fit the display" width="68%">
 </p>
 
 ## Screen Recording setup
@@ -103,8 +103,8 @@ restart; settings and the installed app identity are preserved. A failed restart
 preparation leaves the current app open with an explanation.
 
 <p align="center">
-  <img src="docs/screenshots/permission-guide-261011185725.0.0.png" alt="Three steps to enable Screen Recording: open settings, drag Nuncid, restart" width="65%">
-  <img src="docs/screenshots/permission-helper-261011185725.0.0.png" alt="Compact Nuncid app drag source beside System Settings" width="33%">
+  <img src="docs/screenshots/permission-guide-261214160355.0.0.png" alt="Three steps to enable Screen Recording: open settings, drag Nuncid, restart" width="65%">
+  <img src="docs/screenshots/permission-helper-261214160355.0.0.png" alt="Compact Nuncid app drag source beside System Settings" width="33%">
 </p>
 
 ## Quiet updates
@@ -123,7 +123,7 @@ self-updating is unavailable. Install the packaged app into Applications to use 
 The app’s **Version History** explains each release in concise, positive human language. Open it from the menu, About window, or by clicking the version in Settings; your running version is always highlighted.
 
 <p align="center">
-  <img src="docs/screenshots/version-history-261011185725.0.0.png" alt="Nuncid Version History with the current release highlighted and benefit-led notes" width="100%">
+  <img src="docs/screenshots/version-history-261214160355.0.0.png" alt="Nuncid Version History with the current release highlighted and benefit-led notes" width="100%">
 </p>
 
 ## Smarter resolution, fewer wrong guesses
@@ -151,7 +151,7 @@ revisits may refresh them, without background polling. Run/PR/repository cache
 identities are distinct. Pasted scoped PR/run commands and URLs use the same classification rules; pictured commands are never executed.
 
 <p align="center">
-  <img src="docs/screenshots/workflow-run-261011185725.0.0.png" alt="GitHub workflow run summary with status, branch, commit, duration and link" width="70%">
+  <img src="docs/screenshots/workflow-run-261214160355.0.0.png" alt="GitHub workflow run summary with status, branch, commit, duration and link" width="70%">
 </p>
 
 Automatic discovery no longer uses global project history to turn unrelated numbers into tickets. Intentional pinned number/project entry remains available separately, and Nuncid never fabricates a “maybe” result.
@@ -233,38 +233,38 @@ contrast for the current menu-bar background and menu highlighting. Hover and
 match states remain distinguishable by shape, without forcing accent or text
 colors from the app's appearance.
 
-## Calendar v2 and update compatibility (NUNCID-79)
+## Versions and updates (NUNCID-110)
 
-New releases use **INSPR Calendar Version v2**, `YYMMDDhhmmss.0.0`, reserved
-once in UTC. The first v2 coordinate is **260911101807.0.0**, stable sequence
-**26**, following the final v1 coordinate **26.09.11.10.11.21**, sequence **25**.
-`VERSION` remains authoritative; `Sources/Nuncid/Resources/Release.json` carries
-the explicit scheme, channel, sequence and both migration anchors. Versions
-are calendar coordinates, even though v2 is syntactically valid SemVer.
+**Upgrading from 261011185725.0.0 or earlier?** Download the ZIP and its
+matching SHA-256 file from the [latest release](https://github.com/markus-barta/nuncid/releases/latest)
+once. Older checkers reject the new scheme. In the download folder, run
+`shasum -a 256 -c Nuncid-VERSION.sha256` using the downloaded checksum
+filename. Proceed only if the matching ZIP reports `OK`. Quit Nuncid, expand
+the ZIP and follow the installation instructions above. Future updates use
+the signed Sparkle feed. The app is locally signed without an Apple Team ID
+or notarization.
 
-Settings, About, Version History and the menu use one shared version renderer.
-It reads the saved INSPR presentation bundle pinned at
-`2b8f9dbf160ea666d17d3f8c079712e5f31900b5`: the date uses an 80%
-Oklab mix with the macOS accent color, while time and suffix retain system text
-color. Each segment uses the pinned opacity and monospace digits. The system
-accent is Nuncid's deliberate override of the shared gold tint; the green
-detection-state color is never used. Text, accessibility labels, clipboard,
-tags and release files retain the full canonical string. Historical v1 and
-SemVer releases keep their original strings and plain presentation. Every build
-verifies the complete offline bundle against committed digests. The native
-adapter uses its opacity and tint data; web-only separators and JavaScript
-interaction stay inactive. No version configuration is fetched at runtime.
+Nuncid reserves **INSPR-CalVer3** versions once in UTC as `YYMMDDhhmmss.0.0`.
+`VERSION` is authoritative. `Sources/Nuncid/Resources/Release.json` records
+the scheme, stable sequence and earlier migration boundaries. INSPR-CalVer2
+began at **260911101807.0.0**, sequence **26**, following the final
+INSPR-CalVer1 release **26.09.11.10.11.21**, sequence **25**.
+INSPR-CalVer2 and INSPR-CalVer3 share the same ordering. The updater
+requires the coordinate and sequence to agree and rejects unknown schemes.
 
-**Existing v1 and older installations need one manual update to v2** through
-the [latest release download](https://github.com/markus-barta/nuncid/releases/latest).
-Their immutable update checkers reject the new scheme instead of guessing.
-The new checker understands all three explicitly tagged eras, compares
-calendar values only within their own scheme, and uses the stable release
-sequence and migration boundaries across eras. Missing or unknown metadata
-makes update status unavailable. Older parsing remains supported; removing it
-requires a separate compatibility decision.
+Settings, About, Version History and the menu show the date and time in UTC.
+Hover or focus to reveal seconds. Click a standalone version to copy its
+full value including `.0.0`. In navigation rows, use **Copy Version** in
+the context menu. Tooltips and accessibility labels include the exact
+version and UTC time. Older formats retain their original presentation.
 
-macOS's three-component version maps v2 to `YYYY.(100×MM+DD).T`, where `T` is
+Every build verifies the offline INSPR presentation bundle from
+`inspr-at/inspr` at `01b3080948c21899cbbacbfa3447da6799af1b56`.
+The native adapter uses tabular digits, the pinned separators and opacity,
+and an Oklab mix with the macOS accent color. No configuration is fetched
+at runtime.
+
+macOS maps both fixed-width schemes to `YYYY.(100×MM+DD).T`, where `T` is
 seconds after midnight plus one. Both the canonical coordinate and its scheme
 are embedded beside this compatibility representation. Round-trip tests cover
 every supported date and every second of a day; consumers never infer the

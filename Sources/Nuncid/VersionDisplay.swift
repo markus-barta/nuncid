@@ -1,55 +1,89 @@
 import AppKit
 import SwiftUI
 
-/// One presentation source for SwiftUI and native menu titles. Only explicitly
-/// tagged v2 coordinates receive weighting; the underlying string is intact.
+/// Native adapter for the pinned Pretty design. Only explicitly tagged fixed
+/// coordinates use it. The canonical string never comes from rendered text.
 @MainActor enum VersionDisplay {
     struct Design: Decodable {
         struct Tint: Decodable { let segments: [String]; let mix: Double }
-        let schema: String
-        let scheme: String
+        struct Pretty: Decodable {
+            struct Separator: Decodable {
+                let text, color: String
+                let paddingLeft: Double
+            }
+            let separators: [String: Separator]
+        }
+        let schema, scheme: String
         let design_revision: Int
         let segments: [String]
         let weights: [String: Double]
         let tint: Tint
+        let pretty: Pretty
     }
 
     static let design: Design = {
         guard let url = NuncidBrand.resourceURL(named: "VersioningBundle/display", extension: "json"),
               let data = try? Data(contentsOf: url),
               let design = try? JSONDecoder().decode(Design.self, from: data),
-              design.schema == "inspr.calendar-version-display.v2",
-              design.scheme == VersionScheme.calendarV2.rawValue, design.design_revision == 3 else {
+              design.schema == "inspr.calver-display.v3",
+              design.scheme == VersionScheme.calVer3.rawValue, design.design_revision == 4 else {
             preconditionFailure("Missing or invalid pinned calendar display data")
         }
         return design
     }()
 
+    static func label(_ version: String, scheme: VersionScheme?) -> String {
+        guard scheme?.usesFixedCoordinate == true, let date = CalendarVersionV2(version)?.date else { return version }
+        return version + String(format: " · %04d-%02d-%02d %02d:%02d:%02d UTC",
+                                date.year, date.month, date.day, date.hour, date.minute, date.second)
+    }
+
+    @discardableResult
+    static func copy(_ version: String, to board: NSPasteboard = .general) -> Bool {
+        board.clearContents()
+        return board.setString(version, forType: .string)
+    }
+
+    private static func separatorColor(_ hex: String, fallback: NSColor) -> NSColor {
+        guard hex.hasPrefix("#"), let rgb = UInt32(hex.dropFirst(), radix: 16) else { return fallback }
+        return NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+                       blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+
     static func attributed(_ version: String, scheme: VersionScheme?, prefix: String = "",
-                           font: NSFont, color: NSColor = .labelColor, appearance: NSAppearance? = nil) -> NSAttributedString {
+                           font: NSFont, color: NSColor = .labelColor, appearance: NSAppearance? = nil,
+                           reveal: Double = 0) -> NSAttributedString {
         var inherited = color
         var accent = NSColor.controlAccentColor
         (appearance ?? NSApplication.shared.effectiveAppearance).performAsCurrentDrawingAppearance {
             inherited = color.usingColorSpace(.sRGB) ?? color
             accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .controlAccentColor
         }
-        let result = NSMutableAttributedString(string: prefix + version, attributes: [.font: font, .foregroundColor: inherited])
-        guard scheme == .calendarV2, CalendarVersionV2(version) != nil else { return result }
-        let offset = (prefix as NSString).length
-        let ranges = ["yy": NSRange(location: offset, length: 2), "mm": NSRange(location: offset + 2, length: 2),
-                      "dd": NSRange(location: offset + 4, length: 2), "hh": NSRange(location: offset + 6, length: 2),
-                      "mi": NSRange(location: offset + 8, length: 2), "ss": NSRange(location: offset + 10, length: 2),
-                      "tail": NSRange(location: offset + 12, length: 4)]
-        if prefix.hasSuffix("v") {
-            result.addAttribute(.foregroundColor, value: inherited.withAlphaComponent(inherited.alphaComponent * design.weights["v"]!), range: NSRange(location: offset - 1, length: 1))
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: inherited]
+        guard scheme?.usesFixedCoordinate == true, CalendarVersionV2(version) != nil else {
+            return NSAttributedString(string: prefix + version, attributes: attributes)
         }
-        for segment in design.segments where segment != "v" {
-            guard let range = ranges[segment], let weight = design.weights[segment] else { continue }
-            // Resolve the actual view appearance before bridging to SwiftUI;
-            // its preferredColorScheme can differ from NSApp's appearance.
-            let resolved = design.tint.segments.contains(segment) ? mix(inherited, accent, amount: design.tint.mix) : inherited
-            let segmentColor = resolved.withAlphaComponent(resolved.alphaComponent * weight)
-            result.addAttribute(.foregroundColor, value: segmentColor, range: range)
+        let result = NSMutableAttributedString(string: prefix == "v" ? "" : prefix, attributes: attributes)
+        let tinted = mix(inherited, accent, amount: design.tint.mix)
+        let visible = design.segments.enumerated().filter { reveal > 0 || design.weights[$0.element] != 0 }
+        for (index, key) in visible {
+            let digits = String(version.dropFirst(index * 2).prefix(2))
+            let base = design.tint.segments.contains(key) ? tinted : inherited
+            let weight = design.weights[key] ?? 1
+            let opacity = weight + reveal * 0.7 * (1 - weight)
+            result.append(NSAttributedString(string: digits, attributes: [
+                .font: font, .foregroundColor: base.withAlphaComponent(base.alphaComponent * opacity)
+            ]))
+            guard index != visible.last?.offset, let separator = design.pretty.separators[key] else { continue }
+            let ink = separatorColor(separator.color, fallback: accent)
+            let fading = design.segments.dropFirst(index + 1).allSatisfy { design.weights[$0] == 0 }
+            if separator.paddingLeft > 0 {
+                result.addAttribute(.kern, value: font.pointSize * separator.paddingLeft,
+                                    range: NSRange(location: result.length - 1, length: 1))
+            }
+            result.append(NSAttributedString(string: separator.text, attributes: [
+                .font: font, .foregroundColor: fading ? ink.withAlphaComponent(reveal) : ink
+            ]))
         }
         return result
     }
@@ -85,18 +119,81 @@ import SwiftUI
 
 struct VersionText: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    @FocusState private var focused: Bool
+    @State private var copied = false
     let version: String
     let scheme: VersionScheme?
     var prefix = ""
     var size: CGFloat = 13
     var weight: NSFont.Weight = .regular
     var color: NSColor = .labelColor
+    // A row that already opens history owns activation. Avoid nested buttons
+    // and never replace the clipboard as a side effect of navigating.
+    var navigationLabel = false
+    var navigationFocused = false
 
     var body: some View {
-        Text(AttributedString(VersionDisplay.attributed(version, scheme: scheme, prefix: prefix,
-            font: .monospacedSystemFont(ofSize: size, weight: weight), color: color,
-            appearance: NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua))))
-            .lineLimit(1)
-            .accessibilityLabel(prefix + version)
+        let label = VersionDisplay.label(version, scheme: scheme)
+        let expanded = hovering || focused || navigationFocused
+        let content = VersionGlyphs(version: version, scheme: scheme, prefix: prefix,
+                                    font: .monospacedDigitSystemFont(ofSize: size, weight: weight),
+                                    color: color, dark: colorScheme == .dark, reveal: expanded ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 1), value: expanded)
+            .onHover { hovering = $0 }
+            .accessibilityLabel(label)
+        if navigationLabel {
+            content.help(label)
+        } else {
+            Button {
+                copied = VersionDisplay.copy(version)
+            } label: {
+                content.overlay(alignment: .trailing) {
+                    if copied {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green).background(.background, in: Circle())
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .focused($focused)
+            .help("Copy version · " + label)
+            .accessibilityLabel("Copy version " + label)
+            .accessibilityValue(copied ? "Copied" : "")
+            .task(id: copied) {
+                guard copied else { return }
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if !Task.isCancelled { copied = false }
+            }
+        }
+    }
+}
+
+/// Keep the date fixed while the trailing separator and seconds unfold.
+private struct VersionGlyphs: View, Animatable {
+    let version: String
+    let scheme: VersionScheme?
+    let prefix: String
+    let font: NSFont
+    let color: NSColor
+    let dark: Bool
+    var reveal: Double
+    var animatableData: Double {
+        get { reveal }
+        set { reveal = newValue }
+    }
+
+    var body: some View {
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let text = VersionDisplay.attributed(version, scheme: scheme, prefix: prefix, font: font,
+                                             color: color, appearance: appearance, reveal: reveal)
+        let rest = reveal > 0 && reveal < 1 ? VersionDisplay.attributed(version, scheme: scheme,
+            prefix: prefix, font: font, color: color, appearance: appearance).size().width : nil
+        Text(AttributedString(text))
+            .lineLimit(1).fixedSize()
+            .frame(width: rest.map { $0 + (text.size().width - $0) * reveal }, alignment: .leading)
+            .clipped()
     }
 }

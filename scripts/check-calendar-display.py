@@ -6,9 +6,9 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
-REVISION = "2b8f9dbf160ea666d17d3f8c079712e5f31900b5"
-CONFIG_SHA256 = "7843f3515ce329277d2d576000bd60ac410d725b241d502a9a3fecb2533d956d"
-MANIFEST_SHA256 = "6fa2f703ba0c24b484fa70820e4ee3879b678417fa1090f6f8b0ee8a8efb6285"
+REVISION = "01b3080948c21899cbbacbfa3447da6799af1b56"
+CONFIG_SHA256 = "bf6aa144cd73dc97dc941f0f0914138b04ae0a28fbead5123465b15b1f2a2fd9"
+MANIFEST_SHA256 = "d4dcb8c05d0fcad7d60183156166c5a30f21e6abc1ac0c274ee3e0791e5ea912"
 BUNDLE = Path("Sources/Nuncid/Resources/VersioningBundle")
 
 
@@ -22,7 +22,7 @@ def verify(root=ROOT):
     manifest = json.loads(data)
     assert manifest["repository"] == "inspr-at/inspr" and manifest["revision"] == REVISION
     assert manifest["expectedConfigSha256"] == CONFIG_SHA256
-    assert manifest["schema"] == "inspr.calendar-version-display.v2"
+    assert manifest["schema"] == "inspr.calver-display.v3"
     expected = {entry["outputPath"] for entry in manifest["files"]} | {"manifest.json"}
     assert {path.name for path in bundle.iterdir()} == expected, "Bundle file set mismatch"
     tracked = set(subprocess.check_output(
@@ -36,6 +36,8 @@ def verify(root=ROOT):
         assert path.is_file() and not path.is_symlink(), "Payload must be a regular file"
         payload = path.read_bytes()
         assert len(payload) == entry["size"] and hashlib.sha256(payload).hexdigest() == entry["sha256"], "Payload digest mismatch"
+    labels = json.loads((bundle / "schemes.json").read_bytes())
+    assert labels["current"] == "inspr-calver-3" and "inspr-calendar-v2" in labels["deprecated"]
     assert hashlib.sha256((bundle / "display.json").read_bytes()).hexdigest() == CONFIG_SHA256
 
 

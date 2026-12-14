@@ -8,12 +8,16 @@ enum VersionScheme: String, Equatable, Sendable {
     case calendar = "inspr-calendar-v1"
     case calendarV2 = "inspr-calendar-v2"
 
+    case calVer3 = "inspr-calver-3"
+
+    var usesFixedCoordinate: Bool { self == .calendarV2 || self == .calVer3 }
+
     static func parse(_ raw: String) -> VersionScheme? {
-        [VersionScheme.legacy, .calendar, .calendarV2].first { $0.rawValue == raw }
+        VersionScheme(rawValue: raw)
     }
 }
 
-/// Fixed-width UTC calendar v2; SemVer syntax does not imply SemVer semantics.
+/// Shared fixed-width UTC coordinate for INSPR-CalVer2 and INSPR-CalVer3; SemVer syntax does not imply SemVer semantics.
 struct CalendarVersionV2: Equatable, Comparable, Sendable {
     let raw: String
     let date: CalendarVersion
@@ -132,7 +136,7 @@ struct ReleaseBuildRecord: Decodable {
                   let first = first_calendar_version.flatMap(CalendarVersion.init),
                   value >= first,
                   (release_sequence == first_calendar_sequence) == (version == first_calendar_version) else { return nil }
-        } else if scheme == .calendarV2 {
+        } else if scheme.usesFixedCoordinate {
             guard let value = CalendarVersionV2(version),
                   value.macOSShortVersion == bundle_short_version,
                   legacy_version_scheme == VersionScheme.calendar.rawValue,
@@ -204,7 +208,7 @@ struct ReleaseIdentity: Equatable, Sendable {
     init?(rawVersion: String, scheme: VersionScheme, sequence: Int? = nil) {
         guard !rawVersion.isEmpty else { return nil }
         switch scheme {
-        case .calendarV2:
+        case .calendarV2, .calVer3:
             guard let value = CalendarVersionV2(rawVersion),
                   value.date > CalendarVersion(ReleaseMigration.lastCalendarV1Version)!,
                   let sequence, sequence >= ReleaseMigration.firstCalendarV2Sequence else { return nil }
@@ -243,15 +247,15 @@ struct ReleaseIdentity: Equatable, Sendable {
     /// (fail closed): the caller must not offer an update on nil.
     func isNewerThan(_ other: ReleaseIdentity) -> Bool? {
         switch (scheme, other.scheme) {
-        case (.calendarV2, .calendarV2):
+        case (.calendarV2, .calendarV2), (.calVer3, .calVer3), (.calendarV2, .calVer3), (.calVer3, .calendarV2):
             guard let lhs = calendarV2, let rhs = other.calendarV2,
                   (lhs == rhs && sequence == other.sequence)
                     || (lhs > rhs && sequence > other.sequence)
                     || (lhs < rhs && sequence < other.sequence) else { return nil }
             return lhs > rhs
-        case (.calendarV2, _):
+        case (.calendarV2, _), (.calVer3, _):
             return sequence >= ReleaseMigration.firstCalendarV2Sequence && other.sequence < ReleaseMigration.firstCalendarV2Sequence
-        case (_, .calendarV2):
+        case (_, .calendarV2), (_, .calVer3):
             return false
         case (.calendar, .calendar):
             guard let selfCalendar = calendar, let otherCalendar = other.calendar else { return nil }

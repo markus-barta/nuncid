@@ -22,6 +22,19 @@ struct ReleaseNote: Identifiable, Equatable {
 enum ReleaseHistory {
     static let notes: [ReleaseNote] = [
         ReleaseNote(
+            version: "261214160355.0.0",
+            isoDate: "2026-12-14",
+            date: "14 December 2026",
+            theme: "Pointer priority",
+            headline: "Find tickets where you point.",
+            intro: "Move to a different part of the page or another display. Nuncid looks near your pointer first, even while a scan is already running.",
+            items: [
+                ReleaseNoteItem(label: "After scrolling", detail: "The next scan starts near the pointer. Your inspection card stays in place."),
+                ReleaseNoteItem(label: "Versions at a glance", detail: "Hover over the date and time to reveal seconds. Click the version above to copy its full value.")
+            ],
+            versionScheme: .calVer3
+        ),
+        ReleaseNote(
             version: "261011185725.0.0",
             isoDate: "2026-10-11",
             date: "11 October 2026",
@@ -580,6 +593,7 @@ enum ReleaseHistory {
 struct VersionHistoryView: View {
     let currentVersion: String
     @State private var selectedVersion: String
+    @FocusState private var focusedVersion: String?
 
     init(currentVersion: String) {
         self.currentVersion = currentVersion
@@ -650,7 +664,7 @@ struct VersionHistoryView: View {
                     .frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 2) {
                     VersionText(version: note.version, scheme: note.versionScheme, prefix: "v", size: 12,
-                                weight: .semibold)
+                                weight: .semibold, navigationLabel: true, navigationFocused: focusedVersion == note.version)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                     HStack(spacing: 6) {
@@ -675,7 +689,11 @@ struct VersionHistoryView: View {
         .buttonStyle(.plain)
         .background(selected ? Color.accentColor.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Color.accentColor.opacity(0.45) : Color.clear))
-        .accessibilityLabel("Version \(note.version)\(current ? ", current" : "")")
+        .focused($focusedVersion, equals: note.version)
+        .contextMenu { Button("Copy Version") { VersionDisplay.copy(note.version) } }
+        .help(VersionDisplay.label(note.version, scheme: note.versionScheme))
+        .accessibilityLabel("Version \(VersionDisplay.label(note.version, scheme: note.versionScheme))\(current ? ", current" : "")")
+        .accessibilityAction(named: "Copy Version") { VersionDisplay.copy(note.version) }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

@@ -53,7 +53,7 @@ def fixture(expect_failure):
                     NuncidProbeResultPath=str(output), NuncidProbeExpectsFailure=expect_failure,
                     SUEnableAutomaticChecks=True, SUAutomaticallyUpdate=True, SUAllowsAutomaticUpdates=True)
         if build == "2":
-            data.update(NuncidCanonicalVersion="991231235959.0.0", NuncidReleaseSequence=9999)
+            data.update(NuncidVersionScheme="inspr-calver-3", NuncidCanonicalVersion="991231235959.0.0", NuncidReleaseSequence=9999)
         path.write_bytes(plistlib.dumps(data))
         subprocess.run(["codesign", "--force", "--sign", "-", "--requirements", f'=designated => identifier "{identifier}"', str(app)], check=True)
     archive = root / "download/Nuncid-fixture.zip"
@@ -68,7 +68,7 @@ def fixture(expect_failure):
     ET.SubElement(item, f"{{{NS}}}version").text = "2"
     ET.SubElement(item, f"{{{NS}}}shortVersionString").text = "991231235959.0.0"
     ET.SubElement(item, "description").text = "\n".join([
-        "<!-- nuncid-release-metadata", "version-scheme: inspr-calendar-v2", "version: 991231235959.0.0",
+        "<!-- nuncid-release-metadata", "version-scheme: inspr-calver-3", "version: 991231235959.0.0",
         "release-channel: stable", "release-sequence: 9999", "-->"])
     ET.SubElement(item, "enclosure", {"url": base + "/Nuncid-fixture.zip", "type": "application/octet-stream",
                                     "length": str(archive.stat().st_size), f"{{{NS}}}edSignature": signature})

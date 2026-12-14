@@ -91,7 +91,17 @@ class ReleasePolicyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     p.reserve("Collision", root, moment)
                 self.assertEqual(before, {path: path.read_bytes() for path in before})
+            # A historic CalVer2 reader must keep the original migration and
+            # sequence when reserving the next release under CalVer3.
+            self.assertEqual(p.load(root)["version_scheme"], "inspr-calver-3")
+            historical = dict(p.load(root), version_scheme="inspr-calendar-v2")
+            (root / p.RECORD).write_text(json.dumps(historical))
+            self.assertEqual(p.load(root), historical)
+            with self.assertRaises(ValueError):
+                p.reserve("Same second", root, now)
             p.reserve("Next set.", root, now + dt.timedelta(seconds=1))
+            self.assertEqual(p.load(root)["version_scheme"], "inspr-calver-3")
+            self.assertEqual(p.load(root)["previous_migrations"], historical["previous_migrations"])
             record = p.load(root)
             self.assertEqual(record["release_sequence"], 27)
             self.assertEqual(record["first_calendar_version"], version)
