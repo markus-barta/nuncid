@@ -97,6 +97,7 @@ enum LookupSourceLifecyclePolicy {
     private var detectionOrigin = NSEvent.mouseLocation
     private let timers = InspectionTimers()
     private let entryDefaults: UserDefaults
+    private let setLookupActivity: (String) -> Void
     private var editState = PinnedEditState()
     private var editTask: Task<Void, Never>?
     private var directGeneration = 0
@@ -106,6 +107,7 @@ enum LookupSourceLifecyclePolicy {
     private var menuTargetGeneration = 0
     init(appState: AppState) {
         entryDefaults = .standard
+        setLookupActivity = { [weak appState] in appState?.activity = $0 }
         self.appState = appState
         resolver = TicketResolver()
 #if DEBUG
@@ -172,8 +174,9 @@ enum LookupSourceLifecyclePolicy {
     }
 
 #if DEBUG
-    private init(testResolver: TicketResolver, defaults: UserDefaults) {
+    private init(testResolver: TicketResolver, defaults: UserDefaults, onActivity: @escaping (String) -> Void = { _ in }) {
         entryDefaults = defaults
+        setLookupActivity = onActivity
         resolver = testResolver
         overlay = OverlayController(allowsCapture: false)
     }
@@ -242,7 +245,9 @@ enum LookupSourceLifecyclePolicy {
         let owners = [Tracker.ppm, .pma].map { ProjectDescriptor(key: "SHARED", name: "Synthetic", aliases: [], tracker: $0) }
         shared.replace(connections: TrackerConnection.defaults, projects: owners, persist: false)
         let requests = Requests()
-        let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await requests.read($0) }), defaults: defaults)
+        var activity = ""
+        let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await requests.read($0) }),
+                                            defaults: defaults, onActivity: { activity = $0 })
         coordinator.overlay.showExploration([], status: "Paste", near: center)
         defer { coordinator.overlay.hide() }
         var expected: [CandidateSpec] = []
@@ -284,6 +289,37 @@ enum LookupSourceLifecyclePolicy {
         let previous = overlay.selectedLine
         let frame = overlay.debugTrackerFrame
         let pinned = PinnedTicketContext.load(defaults: defaults)
+        coordinator.detection.toggle()
+        for (invalid, notice) in [
+            ("gh pr view 91", EntryGuidance.pullRequest),
+            ("gh run view 91", .workflow),
+            ("https://unknown.example/issues/SHARED-93?view=sample", .ambiguousLink),
+            ("not a ticket", .incomplete)
+        ] {
+            coordinator.handleInput(.paste(invalid))
+            guard overlay.debugGuidance == notice, activity == previous?.title, overlay.debugInput == nil, !overlay.isChoosingTracker,
+                  overlay.debugTrackerFrame == frame, overlay.selectedLine == previous,
+                  coordinator.editTask == nil, await requests.sent == expected else {
+                return ["rejected paste must give fixed guidance without replacing the ticket or making a request"]
+            }
+            coordinator.handleInput(.escape)
+            guard overlay.debugGuidance == nil, overlay.isVisible, coordinator.detection.enabled,
+                  overlay.selectedLine == previous, overlay.debugTrackerFrame == frame,
+                  PinnedTicketContext.load(defaults: defaults) == pinned else {
+                return ["Escape must dismiss only the input guidance"]
+            }
+        }
+        coordinator.detection.stop()
+        coordinator.handleInput(.paste("invalid input"))
+        coordinator.handleInput(.backspace)
+        guard overlay.debugGuidance == nil else { return ["Delete must clear the guidance"] }
+        coordinator.handleInput(.paste("invalid input"))
+        coordinator.handleInput(.digits("37"))
+        guard overlay.debugGuidance == nil, let pendingNumber = coordinator.editTask else {
+            return ["new entry must replace the guidance"]
+        }
+        coordinator.handleInput(.escape)
+        await pendingNumber.value
         coordinator.applyPaste("SHARED-81", defaults: defaults)
         guard let choice = overlay.debugChoice, choice.options == [.ppm, .pma], choice.highlighted == nil,
               overlay.debugTrackerFrame == frame, overlay.debugChoiceKey(36), coordinator.editTask == nil,
@@ -520,6 +556,25 @@ enum LookupSourceLifecyclePolicy {
             }
             coordinator.handleInput(.escape)
         }
+        let run = TicketLine(key: "Run 73", state: "open", title: "Synthetic run", source: "gh",
+                             identity: "run:example/demo:73")
+        overlay.replacePinnedResults([run])
+        coordinator.handleInput(.paste("SAMPLE-73"))
+        guard let interrupted = coordinator.editTask, activity == "Resolving SAMPLE-73…" else {
+            return ["expected a pending read before project navigation"]
+        }
+        coordinator.cycleProject(1)
+        await interrupted.value
+        guard interrupted.isCancelled, overlay.debugGuidance == .workflow, activity == run.title,
+              overlay.selectedLine == run, await requests.sent == expected else {
+            return ["navigation guidance must retire the interrupted lookup and keep the run"]
+        }
+        overlay.forgetResults()
+        guard overlay.debugGuidance == nil, overlay.selectedLine == nil else { return ["forget left input guidance visible"] }
+        overlay.showGuidance(.noProjects)
+        guard overlay.debugGuidance == .noProjects else { return ["missing guidance before close"] }
+        overlay.hide()
+        guard overlay.debugGuidance == nil, await requests.sent == expected else { return ["close left input guidance visible"] }
         return []
     }
 
@@ -567,7 +622,7 @@ enum LookupSourceLifecyclePolicy {
     func endExploration() { closePinned() }
 
     func escapeInspection() {
-        if overlay.cancelTrackerChoice() { return }
+        if overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
         if editState.hasInput {
             if let project = editState.projectBeforeQuery { currentProject = project }
             directGeneration += 1; resetEditing(); overlay.setInput(nil)
@@ -771,21 +826,26 @@ enum LookupSourceLifecyclePolicy {
         appState?.activity = "Pinned"
     }
 
+    private func showGuidance(_ guidance: EntryGuidance) {
+        overlay.showGuidance(guidance)
+        setLookupActivity(overlay.selectedLine?.title ?? "Ready")
+    }
+
     private func cycleProject(_ direction: Int) {
-        if overlay.selectedLine?.id.hasPrefix("run:") == true {
-            overlay.setInput("Workflow runs keep their GitHub repository; paste a scoped reference to switch")
-            return
-        }
         exploration.holdPresentation()
         directGeneration += 1; resetEditing()
+        if overlay.selectedLine?.id.hasPrefix("run:") == true {
+            showGuidance(.workflow)
+            return
+        }
         syncSelectionContext()
         guard let number = currentNumber else {
-            overlay.setInput("Type a ticket number first"); return
+            showGuidance(.number); return
         }
         let projects = ProjectDescriptor.selectable
         let tracker = overlay.selectedLine.flatMap { Tracker(rawValue: $0.source) }
         guard let next = ProjectMatcher.cycle(direction, projects: projects, current: currentProject, tracker: tracker) else {
-            overlay.setInput("No projects available. Refresh projects in Trackers settings."); return
+            showGuidance(.noProjects); return
         }
         resolveDirect(project: next.key, number: number)
     }
@@ -836,7 +896,8 @@ enum LookupSourceLifecyclePolicy {
         }
         if !editState.hasInput {
             switch event {
-            case .backspace, .submit: return
+            case .backspace: overlay.dismissGuidance(); return
+            case .submit: return
             default: break
             }
         }
@@ -920,8 +981,8 @@ enum LookupSourceLifecyclePolicy {
         let pendingProject = editState.appliedProject
         resetEditing()
         switch ScreenReferenceClassifier.paste(raw) {
-        case let .rejected(message):
-            overlay.setInput(message)
+        case let .rejected(guidance):
+            showGuidance(guidance)
         case let .issue(project, number, tracker):
             resolveDirect(project: project ?? pendingProject ?? currentProject, number: number, explicitTracker: tracker,
                           continuingNumber: project == nil && pendingProject == nil, defaults: defaults)
@@ -940,10 +1001,10 @@ enum LookupSourceLifecyclePolicy {
                 guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
                 if let line {
                     overlay.replacePinnedResults([line], selecting: line.key)
-                    overlay.setInput(nil); appState?.activity = line.title
+                    overlay.setInput(nil); setLookupActivity(line.title)
                 } else {
                     overlay.showPinnedStatus("No verified match for \(label)")
-                    appState?.activity = "No match"
+                    setLookupActivity("No match")
                 }
             }
         }
@@ -969,7 +1030,7 @@ enum LookupSourceLifecyclePolicy {
             overlay.setInput(nil)
             let status = "Add a tracker in Settings to look up \(key)"
             overlay.showPinnedStatus(status)
-            appState?.activity = status
+            setLookupActivity(status)
         case let .choose(options, verified):
             let connections = directory.connections
             let prompt = "Choose a tracker for \(key)"
@@ -978,7 +1039,7 @@ enum LookupSourceLifecyclePolicy {
                 guard let tracker else {
                     editState.endContinuation()
                     if appState?.activity == prompt {
-                        appState?.activity = overlay.selectedLine?.title ?? "Ready"
+                        setLookupActivity(overlay.selectedLine?.title ?? "Ready")
                     }
                     return
                 }
@@ -987,19 +1048,19 @@ enum LookupSourceLifecyclePolicy {
                     editState.endContinuation()
                     let status = "Trackers changed. Enter \(key) again."
                     overlay.showPinnedStatus(status)
-                    appState?.activity = status
+                    setLookupActivity(status)
                     return
                 }
                 resolveDirect(project: project, number: number, explicitTracker: tracker, directory: directory, defaults: defaults)
             }
-            appState?.activity = presented ? prompt : "Ready"
+            setLookupActivity(presented ? prompt : "Ready")
         case let .direct(tracker):
             // Until this result is visible, even the same project may be
             // switching trackers. Re-check ownership for a new number.
             if !continuingNumber { editState.rememberProject(project) }
             PinnedTicketContext(project: project, number: number).persist(defaults: defaults)
             overlay.setInput(key)
-            appState?.activity = "Resolving \(key)…"
+            setLookupActivity("Resolving \(key)…")
             editTask = Task {
                 guard !Task.isCancelled, generation == directGeneration else { return }
                 let line = await resolver.resolve(.issue(tracker: tracker, key: key))
@@ -1009,10 +1070,10 @@ enum LookupSourceLifecyclePolicy {
                     overlay.replacePinnedResults([line], selecting: line.key)
                     var context = ResolutionContext.load(defaults: defaults)
                     context.saw(project: project, on: tracker, defaults: defaults)
-                    appState?.activity = line.title
+                    setLookupActivity(line.title)
                 } else {
                     overlay.showPinnedStatus("No verified match for \(key) on \(tracker.rawValue)")
-                    appState?.activity = "No match for \(key)"
+                    setLookupActivity("No match for \(key)")
                 }
             }
         }

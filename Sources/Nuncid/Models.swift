@@ -288,6 +288,19 @@ enum CandidateSpec: Hashable, Sendable {
     }
 }
 
+/// Only fixed recovery text may be displayed for rejected input. In
+/// particular a malformed URL or command must never be shown back.
+enum EntryGuidance: String {
+    case incomplete = "Paste one ticket key, like ABC-42."
+    case unsupportedLink = "Unsupported link. Paste the ticket key."
+    case ambiguousLink = "Tracker unclear. Paste the ticket key."
+    case pullRequest = "Paste the full GitHub pull request link."
+    case project = "Include the project, like ABC-42."
+    case workflow = "Paste the full GitHub workflow run link."
+    case number = "Enter a ticket number first."
+    case noProjects = "Refresh projects in Settings → Trackers."
+}
+
 enum PinnedInputEvent {
     case digits(String)
     case letters(String)

@@ -721,6 +721,14 @@ enum AutomatedWindowProbe {
                     overlay.replacePinnedResults(Array(lines.prefix(1)) + neighbors)
                 }
             }
+            if CommandLine.arguments.contains("--overlay-guidance-probe") {
+                overlay.setInput(overlay.selectedLine?.key)
+                if CommandLine.arguments.contains("--overlay-invalid-entry-probe") {
+                    let message: EntryGuidance = CommandLine.arguments.contains("--overlay-layout-dark-probe")
+                        ? .noProjects : .pullRequest
+                    overlay.showGuidance(message)
+                }
+            }
             if CommandLine.arguments.contains("--overlay-header-context-probe") {
                 overlay.setInput("HAUSVERW", projectPreview: "HAUSVERW")
             }
