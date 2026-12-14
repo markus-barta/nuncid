@@ -280,6 +280,8 @@ actor TrackerReadBudget {
 
     private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
 
+    var queuedForTesting: Int { waiters.count }
+
     func configure(_ value: Int) {
         limit = min(5, max(1, value))
         grantAvailableSlots()

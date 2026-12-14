@@ -1,6 +1,7 @@
 import Darwin
 import AppKit
 import Foundation
+import os
 
 private final class SelfTestAsyncResult: @unchecked Sendable {
     private let lock = NSLock()
@@ -19,10 +20,31 @@ private actor ResolverConcurrencyProbe {
     var calls: [String: Int] = [:]
     var active = 0
     var peak = 0
+    private var held: [CheckedContinuation<Void, Never>]? = []
+
+    func holdNextBatch() { held = [] }
+
+    // Keep every slot occupied until all distinct reads are either inside
+    // this fixture or queued at the real shared budget. Never guess a delay.
+    func releaseBatch(reads: Int, limit: Int) async {
+        while active < reads {
+            if active >= limit {
+                let queued = await TrackerReadBudget.shared.queuedForTesting
+                if active + queued >= reads { break }
+            }
+            await Task.yield()
+        }
+        let pending = held
+        held = nil
+        pending?.forEach { $0.resume() }
+    }
+
     func lookup(_ spec: CandidateSpec) async -> TicketLine? {
         calls[spec.cacheKey, default: 0] += 1
         active += 1; peak = max(peak, active)
-        try? await Task.sleep(nanoseconds: 150_000_000)
+        if held != nil {
+            await withCheckedContinuation { held?.append($0) }
+        }
         active -= 1
         guard !spec.cacheKey.contains("999999") else { return nil }
         if case let .issue(tracker, key) = spec {
@@ -179,31 +201,51 @@ private actor ResolverConcurrencyProbe {
         TrackerDirectory.shared.replace(connections: TrackerConnection.defaults,
                                         projects: [Tracker.ppm, .pma].map { ProjectDescriptor(key: "SHARED", name: "Shared project", aliases: [], tracker: $0) }, persist: false)
         let finished = DispatchSemaphore(value: 0)
-        let result = SelfTestAsyncResult()
+        let limit = ExplorationPreferences.load().parallelLookups
+        let stage = OSAllocatedUnfairLock(initialState: "starting owner")
         Task.detached {
+            defer { finished.signal() }
+            func checking(_ step: String) { stage.withLock { $0 = step } }
             let probe = ResolverConcurrencyProbe()
             let resolver = TicketResolver(lookupForTesting: { await probe.lookup($0) })
             let key = CandidateSpec.issue(tracker: .ppm, key: "NUNCID-63")
             let owner = Task { await resolver.resolve(key) }
-            while await probe.calls[key.cacheKey] == nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+            while await probe.active == 0 { await Task.yield() }
+            checking("duplicate registration")
             let waiter = Task { await resolver.resolve(key) }
-            try? await Task.sleep(nanoseconds: 25_000_000)
+            let joined = await resolver.waitForDuplicates(key.cacheKey, count: 1, timeout: .seconds(5))
+            if joined { checking("waiter cancellation") }
             waiter.cancel()
             let cancelled = await waiter.value
+            await probe.releaseBatch(reads: 1, limit: limit)
             let first = await owner.value
+            guard joined, cancelled == nil, first != nil else { return }
+
+            checking("shared lookup budget")
+            await probe.holdNextBatch()
             await withTaskGroup(of: Void.self) { group in
                 for number in [63, 64, 64, 65, 66, 66] {
                     group.addTask { _ = await resolver.resolve(.issue(tracker: .ppm, key: "NUNCID-\(number)")) }
                 }
+                // 63 is cached. The other three distinct reads must fill available slots.
+                await probe.releaseBatch(reads: 3, limit: limit)
             }
+            guard await probe.peak == min(3, limit) else { return }
+            checking("cache reuse and deduplication")
+            let counts = await probe.calls
+            guard (63...66).allSatisfy({ counts["issue:ppm:NUNCID-\($0)"] == 1 }) else { return }
+
+            checking("cached miss")
             let miss = CandidateSpec.issue(tracker: .ppm, key: "NUNCID-999999")
             _ = await resolver.resolve(miss)
             _ = await resolver.resolve(miss)
-            let cachedMissCalls = await probe.calls[miss.cacheKey]
+            guard await probe.calls[miss.cacheKey] == 1 else { return }
+            checking("explicit miss retry")
             await resolver.forgetMisses(for: [miss])
             _ = await resolver.resolve(miss)
-            let counts = await probe.calls
-            let peak = await probe.peak
+            guard await probe.calls[miss.cacheKey] == 2 else { return }
+
+            checking("profile classification")
             let parallelProbe = ResolverConcurrencyProbe()
             let parallelResolver = TicketResolver(lookupForTesting: { await parallelProbe.lookup($0) })
             let specs = ScreenReferenceClassifier.classify(.init(lines: ["SHARED-111"])).flatMap(\.lookupSpecs)
@@ -211,21 +253,25 @@ private actor ResolverConcurrencyProbe {
                 CandidateProposal(spec: spec, score: 100, reasons: [], sourceOrder: index,
                                   inferredProject: "SHARED", learningEligibility: .explicit)
             }
-            let resolved = await parallelResolver.resolve(ResolutionPlan(proposals: proposals))
+            guard specs == [.issue(tracker: .ppm, key: "SHARED-111"), .issue(tracker: .pma, key: "SHARED-111")] else { return }
+            checking("profile overlap")
+            let fanout = Task { await parallelResolver.resolve(ResolutionPlan(proposals: proposals)) }
+            await parallelProbe.releaseBatch(reads: 2, limit: limit)
+            let resolved = await fanout.value
+            guard await parallelProbe.peak == min(2, limit) else { return }
+            checking("profile result order")
+            guard resolved.map(\.proposal.spec) == specs else { return }
+            checking("profile read counts")
             let parallelCalls = await parallelProbe.calls
-            let parallelPeak = await parallelProbe.peak
-            result.set(cancelled == nil && first != nil && counts[key.cacheKey] == 1
-                && counts["issue:ppm:NUNCID-64"] == 1 && counts["issue:ppm:NUNCID-66"] == 1
-                && cachedMissCalls == 1 && counts[miss.cacheKey] == 2
-                && peak <= ExplorationPreferences.load().parallelLookups
-                && specs == [.issue(tracker: .ppm, key: "SHARED-111"), .issue(tracker: .pma, key: "SHARED-111")]
-                && resolved.map { $0.proposal.spec } == specs
-                && parallelCalls["issue:ppm:SHARED-111"] == 1 && parallelCalls["issue:pma:SHARED-111"] == 1
-                && parallelPeak == min(2, ExplorationPreferences.load().parallelLookups))
-            finished.signal()
+            guard specs.allSatisfy({ parallelCalls[$0.cacheKey] == 1 }) else { return }
+            checking("")
         }
-        guard finished.wait(timeout: .now() + 5) == .success, result.get() else {
-            fputs("self-test failed: real resolver dedup, global limit, cancellation, miss retry and concurrent instance fanout\n", stderr); exit(1)
+        let timedOut = finished.wait(timeout: .now() + 5) == .timedOut
+        let step = stage.withLock { $0 }
+        if timedOut || !step.isEmpty {
+            let reason = timedOut ? "5s timeout" : "invariant failed"
+            fputs("self-test failed: resolver \(reason), step \(step), limit \(limit)\n", stderr)
+            exit(1)
         }
     }
 
@@ -564,16 +610,17 @@ private actor ResolverConcurrencyProbe {
         verifyMarkerAppearance()
         verifyResolverConcurrency()
         // A process-wide CLI override also affects isolated preference suites.
-        // Exercise a one-slot budget only during the resolver check, then restore it.
-        do {
+        // Scope each supported limit to this check and restore the original domain.
+        let configured = ExplorationPreferences.load().parallelLookups
+        for limit in 1...5 where limit != configured {
             let defaults = UserDefaults.standard
             let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
             var limited = original
-            limited["exploration.parallelLookups"] = 1
+            limited["exploration.parallelLookups"] = limit
             defaults.setVolatileDomain(limited, forName: UserDefaults.argumentDomain)
             defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
-            guard ExplorationPreferences.load().parallelLookups == 1 else {
-                fputs("self-test failed: isolated one-slot resolver preference\n", stderr); exit(1)
+            guard ExplorationPreferences.load().parallelLookups == limit else {
+                fputs("self-test failed: isolated resolver preference\n", stderr); exit(1)
             }
             verifyResolverConcurrency()
         }
