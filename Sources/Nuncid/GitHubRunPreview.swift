@@ -52,8 +52,12 @@ enum GitHubRunPreview {
     }
 
     static func cacheLifetime(for spec: CandidateSpec, line: TicketLine?) -> TimeInterval {
+        cacheLifetime(forCacheKey: spec.cacheKey, line: line)
+    }
+
+    static func cacheLifetime(forCacheKey key: String, line: TicketLine?) -> TimeInterval {
         guard let line else { return 60 }
-        if case .workflowRun = spec {
+        if key.hasPrefix("run:") {
             return ["queued", "in-progress", "waiting", "pending", "requested"].contains(line.state) ? 30 : 300
         }
         return 15 * 60

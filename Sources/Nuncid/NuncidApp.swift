@@ -507,7 +507,8 @@ import SwiftUI
         }
         if CommandLine.arguments.contains("--inspection-state-self-test") {
             Task { @MainActor in
-                let failures = await ExplorationSession.checkInspectionLifetimes() + HoverCoordinator.checkTimers()
+                var failures = await ExplorationSession.checkInspectionLifetimes() + HoverCoordinator.checkTimers()
+                failures += await TicketResolver.checkCachePersistence()
                 if failures.isEmpty { print("Nuncid inspection runtime lifetime checks passed") }
                 else { print(failures.joined(separator: "\n")) }
                 Darwin.exit(failures.isEmpty ? 0 : 1)
