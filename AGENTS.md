@@ -11,7 +11,7 @@ it vendors the public doctrine only. The private operator pack
 - **Trust context**: personal, published FOSS (AGPL-3.0 under `markus-barta`);
   member of the INSPR product family (Paimos, Janus, Pharos, …).
 - **PPM project**: Nuncid, key `NUNCID` on instance `ppm`.
-- Use `paimos` for Knowledge, backlog, ticket status, and time tracking.
+- Use `paimos` for Knowledge, backlog, and ticket status. Agents must never start timers.
 - Reference `NUNCID-<number>` in branches, commits, pull requests, and reports.
 
 ## Repository boundaries
