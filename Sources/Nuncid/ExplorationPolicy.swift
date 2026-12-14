@@ -207,17 +207,26 @@ enum ExplorationPolicy {
     static func tiles(in frame: CGRect, around point: CGPoint) -> [CGRect] {
         guard frame.width > 20, frame.height > 20 else { return [] }
         let size = CGSize(width: min(620, frame.width), height: min(300, frame.height))
-        let first = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height).intersection(frame)
+        let lastX = frame.minX + (frame.width - size.width)
+        let lastY = frame.minY + (frame.height - size.height)
+        // Slide the first tile inside the content instead of cutting off the
+        // rest of a link near an edge. Adjacent displays need only their grid.
+        let first = frame.contains(point) ? CGRect(
+            x: min(max(frame.minX, point.x - size.width / 2), lastX),
+            y: min(max(frame.minY, point.y - size.height / 2), lastY),
+            width: size.width, height: size.height
+        ) : nil
+
+        // Add the final edge-aligned row and column exactly once, including
+        // when all available content fits in a single tile.
+        let columns = Array(stride(from: frame.minX, to: lastX, by: max(1, size.width - 80))) + [lastX]
+        let rows = Array(stride(from: frame.minY, to: lastY, by: max(1, size.height - 60))) + [lastY]
         var tiles: [CGRect] = []
-        var y = frame.minY
-        while y < frame.maxY {
-            var x = frame.minX
-            while x < frame.maxX {
-                let tile = CGRect(x: min(x, frame.maxX - size.width), y: min(y, frame.maxY - size.height), width: size.width, height: size.height)
-                if !tiles.contains(tile), tile != first { tiles.append(tile) }
-                x += max(1, size.width - 80)
+        for y in rows {
+            for x in columns {
+                let tile = CGRect(origin: CGPoint(x: x, y: y), size: size)
+                if tile != first { tiles.append(tile) }
             }
-            y += max(1, size.height - 60)
         }
         tiles.sort {
             let lhs = distance($0, to: point), rhs = distance($1, to: point)
@@ -225,7 +234,8 @@ enum ExplorationPolicy {
             if $0.minY != $1.minY { return $0.minY > $1.minY }
             return $0.minX < $1.minX
         }
-        return (first.width > 20 && first.height > 20 ? [first] : []) + tiles
+        if let first { tiles.insert(first, at: 0) }
+        return tiles
     }
 
     static func sameOccurrence(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
