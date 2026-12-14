@@ -103,8 +103,27 @@ struct TrackerConnection: Codable, Equatable, Identifiable, Sendable {
 final class TrackerDirectory: @unchecked Sendable {
     static let shared = TrackerDirectory(persists: !CommandLine.arguments.contains { $0.hasSuffix("self-test") })
     private let lock = NSLock()
-    private var storedConnections: [TrackerConnection]
-    private var storedProjects: [ProjectDescriptor]
+    /// Rebuild only when the configuration or project list changes. Readers
+    /// see owners and instance order from the same directory revision.
+    private struct Catalog {
+        let connections: [TrackerConnection]
+        let enabled: [Tracker]
+        let projects: [ProjectDescriptor]
+        let routes: [String: [Tracker]]
+
+        init(connections: [TrackerConnection], projects: [ProjectDescriptor]) {
+            self.connections = connections
+            let order = connections.map(\.tracker)
+            enabled = order
+            let active = Set(order)
+            self.projects = projects.filter { active.contains($0.tracker) }
+            var owners: [String: Set<Tracker>] = [:]
+            for project in self.projects { owners[project.key, default: []].insert(project.tracker) }
+            routes = owners.mapValues { verified in order.filter(verified.contains) }
+        }
+    }
+
+    private var catalog: Catalog
     private let persists: Bool
     private let defaults: UserDefaults
     private static let connectionsKey = "trackerConnectionsV2"
@@ -114,9 +133,10 @@ final class TrackerDirectory: @unchecked Sendable {
          defaults: UserDefaults = .standard) {
         self.persists = persists
         self.defaults = defaults
-        storedConnections = connections ?? Self.loadConnections(defaults: defaults, persist: persists)
-        storedProjects = projects ?? defaults.data(forKey: "trackerProjectsV1")
+        let connections = connections ?? Self.loadConnections(defaults: defaults, persist: persists)
+        let projects = projects ?? defaults.data(forKey: "trackerProjectsV1")
             .flatMap { try? JSONDecoder().decode([ProjectDescriptor].self, from: $0) } ?? []
+        catalog = Catalog(connections: connections, projects: projects)
     }
 
     private static func loadConnections(defaults: UserDefaults, persist: Bool) -> [TrackerConnection] {
@@ -139,16 +159,13 @@ final class TrackerDirectory: @unchecked Sendable {
         return connections
     }
 
-    var connections: [TrackerConnection] { lock.lock(); defer { lock.unlock() }; return storedConnections }
-    var projects: [ProjectDescriptor] {
-        lock.lock(); defer { lock.unlock() }
-        let enabled = Set(storedConnections.map(\.tracker))
-        return storedProjects.filter { enabled.contains($0.tracker) }
-    }
+    var connections: [TrackerConnection] { lock.withLock { catalog.connections } }
+    var projects: [ProjectDescriptor] { lock.withLock { catalog.projects } }
 
     func replace(connections: [TrackerConnection], projects: [ProjectDescriptor], persist: Bool = true) {
+        let replacement = Catalog(connections: connections, projects: projects)
         lock.lock(); defer { lock.unlock() }
-        storedConnections = connections; storedProjects = projects
+        catalog = replacement
         if persist && persists {
             defaults.set(try? JSONEncoder().encode(connections), forKey: Self.connectionsKey)
             defaults.set(try? JSONEncoder().encode(projects), forKey: "trackerProjectsV1")
@@ -156,19 +173,20 @@ final class TrackerDirectory: @unchecked Sendable {
     }
 
     func routes(for project: String, preferred: Tracker? = nil, allowUndiscovered: Bool = false) -> [Tracker] {
-        let enabled = connections.map(\.tracker)
-        let canonical = project.uppercased() == "GLINT" ? "NUNCID" : project.uppercased()
-        let discovered = Set(projects.filter { $0.key == canonical }.map(\.tracker))
+        let key = project.uppercased()
+        let canonical = key == "GLINT" ? "NUNCID" : key
         // OCR requires verified project ownership. Only intentional typed/pasted
         // keys may opt into probing instances when discovery is unavailable.
-        let routes = discovered.isEmpty && allowUndiscovered ? enabled : enabled.filter { discovered.contains($0) }
-        return preferred.map { p in routes.filter { $0 == p } + routes.filter { $0 != p } } ?? routes
+        let routes = lock.withLock { catalog.routes[canonical] ?? (allowUndiscovered ? catalog.enabled : []) }
+        guard let preferred, routes.count > 1, routes.contains(preferred) else { return routes }
+        return routes.filter { $0 == preferred } + routes.filter { $0 != preferred }
     }
 
     func commit(projects: [ProjectDescriptor], ifConnections connections: [TrackerConnection]) -> Bool {
+        let replacement = Catalog(connections: connections, projects: projects)
         lock.lock(); defer { lock.unlock() }
-        guard storedConnections == connections else { return false }
-        storedProjects = projects
+        guard catalog.connections == connections else { return false }
+        catalog = replacement
         if persists { defaults.set(try? JSONEncoder().encode(projects), forKey: "trackerProjectsV1") }
         return true
     }
