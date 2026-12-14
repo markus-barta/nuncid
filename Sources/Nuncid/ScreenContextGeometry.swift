@@ -15,6 +15,35 @@ enum ScreenContextGeometry {
         return first.id
     }
 
+    /// Read our own windows once, after OCR. Keep only the aligned inputs,
+    /// never a blocker snapshot across suspension, rendering or another tile.
+    static func visibleText(_ recognized: [RecognizedTextFragment], in capture: CGRect,
+                            windows: [ScreenContextWindow], blockers: () -> [CGRect])
+        -> ([RecognizedTextFragment], OCRContextInput) {
+        guard !recognized.isEmpty else { return ([], OCRContextInput(fragments: [])) }
+        let frames = blockers()
+        var fragments: [RecognizedTextFragment] = []
+        var context: [OCRContextFragment] = []
+        fragments.reserveCapacity(recognized.count)
+        context.reserveCapacity(recognized.count)
+        for fragment in recognized {
+            let bounds = fragment.screenBounds
+            guard !frames.contains(where: { $0.intersects(bounds) }),
+                  let group = owner(of: bounds, windows: windows) else { continue }
+            let index = fragments.count
+            let region = fragment.normalizedBounds
+            let edgeMargin = max(3, bounds.width / CGFloat(max(1, fragment.text.count)))
+            fragments.append(fragment)
+            context.append(OCRContextFragment(text: fragment.text, lineIndex: index, order: index,
+                confidence: Double(fragment.confidence),
+                region: OCRNormalizedRegion(x: region.minX, y: region.minY, width: region.width, height: region.height),
+                contextGroup: group,
+                startClipped: bounds.minX - capture.minX < edgeMargin,
+                endClipped: capture.maxX - bounds.maxX < edgeMargin))
+        }
+        return (fragments, OCRContextInput(fragments: context))
+    }
+
     static func isCompleteIdentifier(_ bounds: CGRect, in capture: CGRect) -> Bool {
         guard capture.width > 6, capture.height > 6 else { return false }
         return capture.insetBy(dx: 3, dy: 3).contains(bounds)
