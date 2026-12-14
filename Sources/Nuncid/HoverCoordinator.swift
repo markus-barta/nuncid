@@ -291,7 +291,26 @@ enum LookupSourceLifecyclePolicy {
               choice.key == "OTHER-45", await reads.sent.count == 2 else {
             return ["a new sole owner needs confirmation before sending a number"]
         }
+        coordinator.cycleProject(1)
+        guard overlay.debugChoice?.id == choice.id, coordinator.editTask == nil else {
+            return ["project navigation must remain disabled while confirming a tracker"]
+        }
+        coordinator.leaveInput()
+        coordinator.handleInput(.paste("46"))
+        guard overlay.debugChoice?.key == "OTHER-46", overlay.debugChoice?.options == [.pma],
+              coordinator.editTask == nil, await reads.sent.count == 2 else {
+            return ["pasting over a tracker change fell back to the saved pin"]
+        }
         choice.answer(choice.id, .pma)
+        guard overlay.debugChoiceKey(53), overlay.missedIssue?.number == 44,
+              coordinator.editState.appliedProject == nil, saved() == verified else {
+            return ["cancelling the choice must restore the correctable miss"]
+        }
+        coordinator.handleInput(.paste("45"))
+        guard let retry = overlay.debugChoice, retry.key == "OTHER-45" else {
+            return ["missing tracker confirmation after returning to the miss"]
+        }
+        retry.answer(retry.id, .pma)
         await coordinator.editTask?.value
         guard await reads.sent.last == .issue(tracker: .pma, key: "OTHER-45"),
               saved() == verified, overlay.missedIssue?.number == 45 else { return ["missing confirmed re-route"] }
@@ -542,7 +561,12 @@ enum LookupSourceLifecyclePolicy {
               PinnedTicketContext.load(defaults: defaults) == pinned, await requests.sent == expected else {
             return ["an ambiguous key must keep the previous ticket and wait for an explicit choice"]
         }
-        coordinator.applyPaste("SHARED-82")
+        coordinator.applyPaste("SHARED-81")
+        coordinator.leaveInput()
+        coordinator.handleInput(.paste("82"))
+        guard overlay.debugChoice?.key == "SHARED-82", coordinator.editTask == nil else {
+            return ["pasting over a choice used the hidden ticket's project"]
+        }
         choice.answer(choice.id, .ppm)
         let generation = coordinator.directGeneration
         coordinator.handleInput(.letters("pma"))
@@ -1048,6 +1072,8 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func cycleProject(_ direction: Int) {
+        // Match the disabled header arrows and scroll handling in the panel.
+        guard !overlay.isChoosingTracker else { return }
         exploration.holdPresentation()
         directGeneration += 1; resetEditing()
         if overlay.selectedLine?.id.hasPrefix("run:") == true {
@@ -1093,7 +1119,7 @@ enum LookupSourceLifecyclePolicy {
         }
         // Focus ends prefix entry, not an already submitted lookup. Keep its
         // destination until the new ticket is visible or the lookup is reset.
-        editState.endContinuation(lookupPending: editTask != nil)
+        editState.endContinuation(lookupPending: editTask != nil || overlay.isChoosingTracker)
     }
 
     private func handleInput(_ event: PinnedInputEvent) {
@@ -1264,7 +1290,6 @@ enum LookupSourceLifecyclePolicy {
                 guard let self else { return }
                 guard let tracker else {
                     editState.endContinuation()
-                    overlay.dismissMiss()
                     activity.cancelEntry(returningTo: overlay.selectedLine)
                     return
                 }
@@ -1279,8 +1304,12 @@ enum LookupSourceLifecyclePolicy {
                 }
                 resolveDirect(project: project, number: number, explicitTracker: tracker, directory: directory)
             }
-            if presented { activity.entry(prompt) }
-            else { activity.selected(overlay.selectedLine) }
+            if presented {
+                // A pasted correction belongs to the project in the prompt.
+                // Recheck its route, even if a different ticket is underneath.
+                editState.rememberProject(project)
+                activity.entry(prompt)
+            } else { activity.selected(overlay.selectedLine) }
         case let .direct(tracker):
             // Until this result is visible, even the same project may be
             // switching trackers. Re-check ownership for a new number.
