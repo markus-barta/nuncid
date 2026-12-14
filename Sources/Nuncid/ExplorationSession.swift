@@ -177,6 +177,9 @@ private final class ExplorationMarkerView: NSView {
     }
 
     func end() {
+        // The menu and Escape are armed before the first eligible target or
+        // capture permission. Always report the stop, even with no OCR to cancel.
+        defer { onStateChange?(false, false, "Ready") }
         guard isActive || presentationHeld else { return }
         isActive = false; automaticEnabled = false; presentationHeld = false
         manualRequests.removeAll()
@@ -196,7 +199,6 @@ private final class ExplorationMarkerView: NSView {
         screenObserver = nil
         if let markerAppearanceObserver { NotificationCenter.default.removeObserver(markerAppearanceObserver) }
         markerAppearanceObserver = nil
-        onStateChange?(false, false, "Ready")
     }
 
     func externalContentMayMove() {
@@ -601,6 +603,16 @@ private final class ExplorationMarkerView: NSView {
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
         let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay)
+        // The coordinator stops intent, cancels target selection, then calls
+        // end(). The callback drives both the menu and Escape registration.
+        var stops = 0
+        session.onStateChange = { active, found, activity in
+            if !active && !found && activity == "Ready" { stops += 1 }
+        }
+        session.end()
+        if stops != 1 || session.isActive || session.automaticEnabled || session.discovery != nil {
+            failures.append("closing before the first scan must disarm the menu and Escape")
+        }
         session.isActive = true; session.automaticEnabled = true
         let frame = NuncidWindowPlacement.probeScreen?.frame ?? NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1000, height: 800)
         // Both synthetic displays stay inside the chosen probe screen. Offset and
@@ -690,6 +702,8 @@ private final class ExplorationMarkerView: NSView {
         try? await Task.sleep(nanoseconds: 150_000_000)
         if session.selected != nil || !session.presentationHeld { failures.append("typing invalidates deferred navigation") }
         session.end(); overlay.hide()
+        if stops != 2 { failures.append("a subsequent active session must report exactly one stop") }
+        session.onStateChange = nil
         if session.isActive || !session.jobs.isEmpty || !session.workers.isEmpty || !session.markerSurfaces.isEmpty { failures.append("end releases session ownership and every display marker surface") }
 
         // Replay a live TUI changing only its title on successive validation
