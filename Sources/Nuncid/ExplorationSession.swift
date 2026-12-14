@@ -468,13 +468,21 @@ private final class ExplorationMarkerView: NSView {
                                     catalog: TrackerDiscovery = .shared,
                                     publish: @escaping @MainActor ([ClassifiedScreenReference]) -> Void) async -> Task<Void, Never>? {
         let batch = ExplorationReferenceBatch(references)
-        guard !batch.projects.isEmpty else {
+        guard previous != nil || !batch.projects.isEmpty else {
             publish(references)
-            return previous
+            return nil
         }
         if !batch.immediate.isEmpty { publish(batch.immediate) }
+        // Even a tile with no new project key may contain a bare reference
+        // whose scope changes when the preceding tile's catalog arrives.
         await previous?.value
-        guard !Task.isCancelled, generation == geometryGeneration else { return nil }
+        guard !Task.isCancelled, isActive, generation == geometryGeneration else { return nil }
+        if batch.projects.isEmpty {
+            let refreshed = await planner.classifyScreen(input)
+            guard !Task.isCancelled, isActive, generation == geometryGeneration else { return nil }
+            publish(batch.remaining(after: refreshed))
+            return nil
+        }
         return Task {
             guard !Task.isCancelled, generation == geometryGeneration else { return }
             await catalog.refreshUnknownProjects(batch.projects)
@@ -625,25 +633,31 @@ private final class ExplorationMarkerView: NSView {
                                              planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false))
             session.isActive = true
             let mixed = OCRContextInput(lines: ["KNOWN-1", "LATER-2", "LATER issue 3", "LATER 4"])
-            let next = OCRContextInput(lines: ["KNOWN-5"])
+            let next = OCRContextInput(lines: ["KNOWN-5", "LATER issue 6", "LATER 7"])
             var seen: [CandidateSpec] = []
             let generation = session.geometryGeneration
             let pending = await session.scheduleReferences(ScreenReferenceClassifier.classify(mixed),
                 input: mixed, generation: generation, previous: nil, catalog: catalog) {
                 seen += $0.flatMap(\.lookupSpecs)
             }
-            let flight = await session.scheduleReferences(ScreenReferenceClassifier.classify(next),
-                input: next, generation: generation, previous: pending, catalog: catalog) {
-                seen += $0.flatMap(\.lookupSpecs)
+            let flight = Task {
+                let last = await session.scheduleReferences(ScreenReferenceClassifier.classify(next),
+                    input: next, generation: generation, previous: pending, catalog: catalog) {
+                    seen += $0.flatMap(\.lookupSpecs)
+                }
+                await last?.value
             }
             let early = ["KNOWN-1", "KNOWN-5"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
-            if seen != early || flight == nil { failures.append("known keys must start before catalog completion") }
+            for _ in 0..<100 where seen.count < 2 { try? await Task.sleep(nanoseconds: 10_000_000) }
+            if seen != early || pending == nil { failures.append("known keys must start before catalog completion") }
             if cancel { session.invalidateGeometry() }
             directory.replace(connections: [connection], projects: [known,
                 ProjectDescriptor(key: "LATER", name: "Later", aliases: [], tracker: .ppm)], persist: false)
             resume.finish()
-            await flight?.value
-            let late = ["LATER-2", "LATER-3", "LATER-4"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
+            await flight.value
+            // LATER issue 6 borders KNOWN-5. The complete catalog makes the
+            // scope ambiguous. Never dispatch KNOWN-6 (or LATER-6).
+            let late = ["LATER-2", "LATER-3", "LATER-4", "LATER-7"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
             if seen != early + (cancel ? [] : late) { failures.append("reclassification lost scope, duplicated a key or used stale geometry") }
             session.end()
         }

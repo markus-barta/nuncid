@@ -99,7 +99,7 @@ struct ExplorationReferenceBatch {
                   case let .issueKey(project, _) = reference.token.kind else { return nil }
             return project
         })
-        immediate = projects.isEmpty ? [] : references.filter { reference in
+        immediate = references.filter { reference in
             guard case .issueKey = reference.token.kind, case .lookup = reference.decision else { return false }
             return true
         }
