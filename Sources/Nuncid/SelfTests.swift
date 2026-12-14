@@ -1368,16 +1368,33 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: adjacent IDs and stable primary slot on a short card\n", stderr)
             exit(1)
         }
+        let naturalBody = CGSize(width: shortLayout.size.width, height: bodyHeight)
+        func summaryAt(_ height: CGFloat, previously: Bool) -> Bool {
+            OverlayMetrics.needsSummary(natural: CGSize(width: 420, height: 300),
+                available: CGSize(width: 420, height: height), idSize: 12.5, wasSummary: previously)
+        }
+        guard summaryAt(239, previously: false), summaryAt(241, previously: true),
+              !summaryAt(241, previously: false), !summaryAt(242, previously: true) else {
+            fputs("self-test failed: compact threshold and resize hysteresis\n", stderr)
+            exit(1)
+        }
+        var summaries = 0
         for percent in stride(from: 30, through: 300, by: 10) {
             let frame = InspectionZoom(percent).requestedSize(baseline: requestedCard)
             let space = CGSize(width: frame.width, height: frame.height - InspectionZoom.headerHeight)
-            let scale = InspectionZoom.contentScale(natural: CGSize(width: shortLayout.size.width, height: bodyHeight),
-                                                    available: space)
-            guard scale > 0, scale * shortLayout.size.width <= space.width + 0.001,
-                  scale * bodyHeight <= space.height + 0.001 else {
+            let scale = InspectionZoom.contentScale(natural: naturalBody, available: space)
+            let idSize = 13 * shortTemporaryPreferences.textSize.scale
+            let summary = OverlayMetrics.needsSummary(natural: naturalBody, available: space, idSize: idSize, wasSummary: false)
+            if summary { summaries += 1 }
+            guard summary == (scale * idSize < 10),
+                  percent < 100 || scale * naturalBody.width >= space.width * 0.90 else {
                 fputs("self-test failed: adjacent IDs exceed zoom bounds\n", stderr)
                 exit(1)
             }
+        }
+        guard summaries > 0, summaries < 28 else {
+            fputs("self-test failed: both short-card presentations must be reachable\n", stderr)
+            exit(1)
         }
         let shortVisibleFrame = CGRect(x: 0, y: 0, width: 900, height: 500)
         let shortOverlay = OverlayMetrics.size(

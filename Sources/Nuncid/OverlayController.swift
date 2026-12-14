@@ -38,6 +38,15 @@ enum OverlayMetrics {
         var compactNeighbors = false
     }
 
+    /// Avoid switching back and forth during a live resize. Enter when a
+    /// neighbor ID would render under 10 pt, exit with two points to spare.
+    static func needsSummary(natural: CGSize, available: CGSize, idSize: CGFloat, wasSummary: Bool) -> Bool {
+        let minimumScale = 10 / idSize
+        let spare = min(available.width - natural.width * minimumScale,
+                        available.height - natural.height * minimumScale)
+        return spare < (wasSummary ? 2 : 0)
+    }
+
     static func compactRowHeight(_ preferences: PresentationPreferences) -> CGFloat {
         ceil(max(24, 23 * preferences.textSize.scale))
     }
@@ -445,7 +454,7 @@ private struct TicketKeyLabel: View {
                 .layoutPriority(1)
         case .neighbor:
             Text(line.key)
-                .font(.system(size: 12.5 * preferences.textSize.scale, weight: .bold, design: .monospaced))
+                .font(.system(size: (compact ? 13 : 12.5) * preferences.textSize.scale, weight: .bold, design: .monospaced))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
@@ -787,6 +796,15 @@ struct OverlayContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var ticketKeyNamespace
     @State private var settledTitleGeneration = 0
+    @State private var wasSummary = false
+    private var needsSummary: Bool {
+        OverlayMetrics.needsSummary(
+            natural: CGSize(width: contentSize.width, height: contentSize.height - InspectionZoom.headerHeight),
+            available: CGSize(width: constrainedSize.width, height: constrainedSize.height - InspectionZoom.headerHeight),
+            idSize: (compactNeighbors ? 13 : 12.5) * preferences.textSize.scale,
+            wasSummary: wasSummary
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -795,10 +813,14 @@ struct OverlayContent: View {
                 .padding(.horizontal, 10)
             if let trackerChoice {
                 fittedChoice(trackerChoice)
+            } else if needsSummary, let selectedLine {
+                summary(selectedLine)
             } else {
                 fittedBody
             }
         }
+        .onAppear { wasSummary = needsSummary }
+        .onChange(of: needsSummary) { wasSummary = $0 }
         .overlay(alignment: .top) { windowGrip }
         .frame(width: constrainedSize.width, height: constrainedSize.height, alignment: .top)
         .background { surface }
@@ -892,6 +914,64 @@ struct OverlayContent: View {
         .frame(width: scaled.width, height: scaled.height, alignment: .topLeading)
         .frame(width: available.width, height: available.height, alignment: .topLeading)
         .clipped()
+    }
+
+    /// At the minimum height only 72 points remain below the controls.
+    /// Keep the identifiers, title and real source link at native size.
+    private func summary(_ line: TicketLine) -> some View {
+        let height = constrainedSize.height - InspectionZoom.headerHeight
+        let indices = NeighborRailPolicy.indices(count: lines.count, selectedIndex: selectedIndex, visibleCount: 2)
+        let full = [line.key, line.state, line.title, line.detail, line.metadata]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        return VStack(alignment: .leading, spacing: 0) {
+            summaryNeighbor(indices.previous.last, previous: true)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Text(line.key).font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.tint).lineLimit(1).minimumScaleFactor(0.84).layoutPriority(1)
+                    Text(line.state).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                    SourceDestinationLink(line: line).lineLimit(1).measureForCardProbe("source")
+                        .layoutPriority(1)
+                }
+                .frame(height: 20)
+                Text(line.title).font(.system(size: 12, weight: .semibold))
+                    .lineLimit(height < 105 ? 1 : 2)
+                    .accessibilityLabel(full)
+                if height >= 130, preferences.density.showsDetail, !line.detail.isEmpty {
+                    Text(line.detail).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(height >= 172 ? 3 : 1).padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .measureForCardProbe("primary")
+            .help(full)
+            summaryNeighbor(indices.next.first, previous: false)
+            if height >= 150 { pinnedFooter.frame(height: 20) }
+        }
+        .padding(.horizontal, 10)
+        .frame(width: constrainedSize.width, height: max(0, height))
+        .measureForCardProbe("summary")
+        .clipped()
+    }
+
+    private func summaryNeighbor(_ index: Int?, previous: Bool) -> some View {
+        HStack(spacing: 6) {
+            if let index {
+                let item = lines[index]
+                Image(systemName: previous ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9, weight: .medium))
+                    .accessibilityLabel(previous ? "Previous" : "Next")
+                Text(item.key).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .fixedSize().layoutPriority(1)
+                Text(item.title).font(.caption2).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.secondary)
+        .frame(height: 16)
+        .measureForCardProbe(previous ? "PREVIOUS" : "NEXT")
+        .help(index.map { lines[$0].key + " · " + lines[$0].title } ?? "")
     }
 
     private var windowGrip: some View {
