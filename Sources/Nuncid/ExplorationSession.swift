@@ -445,8 +445,8 @@ private final class ExplorationMarkerView: NSView {
                 })
                 let references = await planner.classifyScreen(input)
                 guard !Task.isCancelled, generation == geometryGeneration else { return }
-                deferred = await scheduleReferences(references, input: input, generation: generation, previous: deferred) { [self] ready in
-                    self.publish(ready, fragments: fragments, tile: tile, windows: windows,
+                deferred = await scheduleReferences(references, input: input, generation: generation, previous: deferred) { [self] ready, phase in
+                    self.publish(ready, phase: phase, fragments: fragments, tile: tile, windows: windows,
                                  captureBounds: captureBounds, contextReads: &contextReads)
                 }
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
@@ -461,18 +461,20 @@ private final class ExplorationMarkerView: NSView {
         }
     }
 
+    private enum TilePhase { case early, complete }
+
     /// One pending tile overlaps later OCR. Never resolve a provisional ID,
     /// lose bare labels or retain an unbounded queue of OCR context.
     private func scheduleReferences(_ references: [ClassifiedScreenReference], input: OCRContextInput,
                                     generation: Int, previous: Task<Void, Never>?,
                                     catalog: TrackerDiscovery = .shared,
-                                    publish: @escaping @MainActor ([ClassifiedScreenReference]) -> Void) async -> Task<Void, Never>? {
+                                    publish: @escaping @MainActor ([ClassifiedScreenReference], TilePhase) -> Void) async -> Task<Void, Never>? {
         let batch = ExplorationReferenceBatch(references)
         guard previous != nil || !batch.projects.isEmpty else {
-            publish(references)
+            publish(references, .complete)
             return nil
         }
-        if !batch.immediate.isEmpty { publish(batch.immediate) }
+        if !batch.immediate.isEmpty { publish(batch.immediate, .early) }
         // Even a tile with no new project key may contain a bare reference
         // whose scope changes when the preceding tile's catalog arrives.
         await previous?.value
@@ -480,7 +482,7 @@ private final class ExplorationMarkerView: NSView {
         if batch.projects.isEmpty {
             let refreshed = await planner.classifyScreen(input)
             guard !Task.isCancelled, isActive, generation == geometryGeneration else { return nil }
-            publish(batch.remaining(after: refreshed))
+            publish(batch.remaining(after: refreshed), .complete)
             return nil
         }
         return Task {
@@ -489,11 +491,12 @@ private final class ExplorationMarkerView: NSView {
             guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
             let refreshed = await planner.classifyScreen(input)
             guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
-            publish(batch.remaining(after: refreshed))
+            publish(batch.remaining(after: refreshed), .complete)
         }
     }
 
-    private func publish(_ references: [ClassifiedScreenReference], fragments: [RecognizedTextFragment],
+    private func publish(_ references: [ClassifiedScreenReference], phase: TilePhase,
+                         fragments: [RecognizedTextFragment],
                          tile: ExplorationTile, windows: [ScreenContextWindow], captureBounds: CGRect,
                          contextReads: inout Set<String>) {
         for reference in references where reference.isVisibleCandidate {
@@ -549,10 +552,16 @@ private final class ExplorationMarkerView: NSView {
             } else { occurrences.append(candidate) }
         }
         renderMarkers(); pump()
-        if !presentationHeld, selected == nil, let nearest = occurrence(at: focus) ?? occurrences.min(by: { ExplorationPolicy.distance($0.anchor.bounds, to: self.focus) < ExplorationPolicy.distance($1.anchor.bounds, to: self.focus) }) {
-            selectedBounds = nearest.anchor.bounds
-            select(nearest.jobID, retry: false, near: focus)
-        }
+        // A hit can open immediately. The nearest fallback needs the complete
+        // tile, otherwise a distant routed key can preempt the pointed-at ID.
+        guard !presentationHeld, selected == nil else { return }
+        let hit = occurrence(at: focus)
+        guard phase == .complete || hit != nil else { return }
+        guard let nearest = hit ?? occurrences.min(by: {
+            ExplorationPolicy.distance($0.anchor.bounds, to: focus) < ExplorationPolicy.distance($1.anchor.bounds, to: focus)
+        }) else { return }
+        selectedBounds = nearest.anchor.bounds
+        select(nearest.jobID, retry: false, near: focus)
     }
 
     private func occurrence(at point: CGPoint) -> ExplorationOccurrence? {
@@ -636,7 +645,7 @@ private final class ExplorationMarkerView: NSView {
                                              planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false))
             session.isActive = true
             session.automaticEnabled = true
-            session.holdPresentation()
+            if cancel { session.holdPresentation() }
             guard let frame = (NuncidWindowPlacement.probeScreen ?? NSScreen.main)?.visibleFrame else {
                 resume.finish()
                 return ["missing display for mixed tile probe"]
@@ -649,6 +658,8 @@ private final class ExplorationMarkerView: NSView {
                     screenBounds: CGRect(x: frame.midX, y: frame.midY - CGFloat(index * 36), width: 90, height: 20), spans: [])
             }
             let covered = fragments[1].screenBounds
+            // Nearest to LATER-2, but outside every hover target.
+            session.focus = CGPoint(x: covered.maxX + 12, y: covered.midY)
             let card = NSPanel(contentRect: covered, styleMask: [.nonactivatingPanel, .borderless],
                                backing: .buffered, defer: false)
             defer { card.orderOut(nil) }
@@ -660,19 +671,20 @@ private final class ExplorationMarkerView: NSView {
             let pending = await session.scheduleReferences(ScreenReferenceClassifier.classify(mixed),
                 input: mixed, generation: generation, previous: nil, catalog: catalog) {
                 seen += $0.flatMap(\.lookupSpecs)
-                session.publish($0, fragments: fragments, tile: tile, windows: [ScreenContextWindow(id: 1, bounds: frame)],
+                session.publish($0, phase: $1, fragments: fragments, tile: tile, windows: [ScreenContextWindow(id: 1, bounds: frame)],
                                 captureBounds: frame, contextReads: &reads)
             }
             let flight = Task {
                 let last = await session.scheduleReferences(ScreenReferenceClassifier.classify(next),
-                    input: next, generation: generation, previous: pending, catalog: catalog) {
-                    seen += $0.flatMap(\.lookupSpecs)
+                    input: next, generation: generation, previous: pending, catalog: catalog) { ready, _ in
+                    seen += ready.flatMap(\.lookupSpecs)
                 }
                 await last?.value
             }
             let early = ["KNOWN-1", "KNOWN-5"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
             for _ in 0..<100 where seen.count < 2 { try? await Task.sleep(nanoseconds: 10_000_000) }
             if seen != early || pending == nil { failures.append("known keys must start before catalog completion") }
+            if session.selected != nil { failures.append("a partial tile must not guess the nearest ID") }
             // The first result can enlarge our card over a pending ID.
             card.orderFrontRegardless()
             if !session.overOwnWindow(covered) { failures.append("fixture did not cover deferred anchor") }
@@ -686,6 +698,8 @@ private final class ExplorationMarkerView: NSView {
             let late = ["LATER-2", "LATER-3", "LATER-4", "LATER-7"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
             if seen != early + (cancel ? [] : late) { failures.append("reclassification lost scope, duplicated a key or used stale geometry") }
             let laterID = late[0].cacheKey
+            if !cancel && session.selected != laterID { failures.append("nearest selection must include deferred IDs") }
+            session.overlay.hide()
             let point = CGPoint(x: covered.midX, y: covered.midY)
             if session.occurrence(at: point) != nil { failures.append("covered ID must not take hover") }
             card.orderOut(nil)
