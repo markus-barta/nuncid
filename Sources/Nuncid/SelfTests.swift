@@ -1240,8 +1240,11 @@ private actor ResolverConcurrencyProbe {
               downwardRail.removal == .bottom,
               SpatialRailTransitionPolicy.directionLeadTime > 0,
               SpatialRailTransitionPolicy.directionLeadTime <= 1.0 / 60.0,
-              PinnedHeaderLayoutPolicy.contextWidth(totalWidth: 420) == 100,
-              PinnedHeaderLayoutPolicy.contextWidth(totalWidth: 590) == 176,
+              ProjectMatchLabel(input: "sample", key: "SAMPLE").query == nil,
+              ProjectMatchLabel(input: "SAMPLE2", key: "SAMPLE2").description == "Project SAMPLE2",
+              ProjectMatchLabel(input: "workspace", key: "WWWWWWWWWWWW").description ==
+                  "Typed workspace. Matched project WWWWWWWWWWWW.",
+              ProjectMatchLabel(input: "projectaplha", key: "PROJECTALPHA").query == "projectaplha",
               PopupInteractionPreferences.load(defaults: defaults) == popupPreferences,
               PopupScrollModifier.option.matches([.option, .capsLock]),
               !PopupScrollModifier.option.matches([.option, .shift]) else {

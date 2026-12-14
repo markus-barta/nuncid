@@ -760,6 +760,15 @@ enum AutomatedWindowProbe {
             if CommandLine.arguments.contains("--overlay-header-context-probe") {
                 overlay.setInput("HAUSVERW", projectPreview: "HAUSVERW")
             }
+            if CommandLine.arguments.contains("--overlay-header-typo-probe") {
+                overlay.setInput("projectaplha", projectPreview: "PROJECTALPHA")
+            }
+            if CommandLine.arguments.contains("--overlay-header-alias-probe") {
+                overlay.setInput("workspace", projectPreview: "WWWWWWWWWWWW")
+            }
+            if CommandLine.arguments.contains("--overlay-header-prefix-probe") {
+                overlay.setInput("ab", projectPreview: "ALBUM")
+            }
             if CommandLine.arguments.contains("--overlay-typed-key-probe") {
                 overlay.setInput("SAMPLE2-42", keyHint: .submit)
             }
