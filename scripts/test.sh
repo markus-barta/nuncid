@@ -15,6 +15,13 @@ task_tmp_dir=$(mktemp -d)
 trap 'rm -rf "$task_tmp_dir"' EXIT
 (
   cd "$task_tmp_dir"
+  # Use a windowless command so regressions cannot put a test window on another display.
+  probe_status=0
+  NUNCID_PROBE_DISPLAY_ID=invalid "$repo_dir/.build/debug/Nuncid" --permission-status >/dev/null 2>&1 || probe_status=$?
+  if (( probe_status != 2 )); then
+    print -u2 "Expected an invalid probe display to stop launch"
+    exit 1
+  fi
   "$repo_dir/.build/debug/Nuncid" --self-test
   "$repo_dir/.build/debug/Nuncid" --inspection-state-self-test
   "$repo_dir/.build/debug/Nuncid" --settings-window-self-test -popup.restorePinned NO
