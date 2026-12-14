@@ -207,6 +207,9 @@ enum AutomatedWindowProbe {
     }
     func openSettings() {
         if settingsWindowController == nil { settingsWindowController = SettingsWindowController(state: self) }
+        if let window = settingsWindowController?.window, window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
         settingsWindowController?.showWindow(nil)
         settingsWindowController?.window?.makeKeyAndOrderFront(nil)
         if NuncidWindowPlacement.probeScreen == nil { NSApp.activate(ignoringOtherApps: true) }
@@ -481,6 +484,18 @@ enum AutomatedWindowProbe {
         NSApp.mainMenu = menu
     }
 
+    // Finder and Spotlight can reopen a running menu-bar app even when
+    // its icon is hidden. A visible inspection panel is not Settings.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if let dialog = sender.modalWindow ?? sender.windows.first(where: { $0.isVisible && $0.attachedSheet != nil }) {
+            dialog.makeKeyAndOrderFront(nil)
+            if NuncidWindowPlacement.probeScreen == nil { sender.activate(ignoringOtherApps: true) }
+        } else {
+            state?.openSettings()
+        }
+        return false
+    }
+
     @objc private func openSettings() { state?.openSettings() }
     @objc private func openAbout() { state?.openAbout() }
 #if DEBUG
@@ -638,8 +653,56 @@ enum AutomatedWindowProbe {
                       let settingsIndex = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) else {
                     fputs("self-test failed: Settings command missing\n", stderr); Darwin.exit(1)
                 }
+                // Send the system's reopen event only to this isolated process.
+                func reopen() {
+                    let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass),
+                        eventID: AEEventID(kAEReopenApplication), targetDescriptor: .currentProcess(),
+                        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+                    do { _ = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 2) }
+                    catch {
+                        fputs("self-test failed: macOS reopen event delivery\n", stderr)
+                        Darwin.exit(1)
+                    }
+                }
+                reopen()
+                guard settingsWindows().count == 1, let reopened = settingsWindows().first,
+                      reopened.isVisible, reopened.contentView is NSHostingView<SettingsView> else {
+                    fputs("self-test failed: reopening the running app must reveal Settings\n", stderr)
+                    Darwin.exit(1)
+                }
+                reopen()
+                guard settingsWindows().count == 1, settingsWindows().first === reopened else {
+                    fputs("self-test failed: repeated reopen replaced Settings\n", stderr)
+                    Darwin.exit(1)
+                }
+                // A local probe must not animate a window to another display's Dock.
+                if NuncidWindowPlacement.probeScreen == nil {
+                    reopened.miniaturize(nil)
+                    guard reopened.isMiniaturized else {
+                        fputs("self-test failed: could not minimize Settings\n", stderr); Darwin.exit(1)
+                    }
+                    reopen()
+                    guard reopened.isVisible, !reopened.isMiniaturized, settingsWindows().first === reopened else {
+                        fputs("self-test failed: reopen did not restore minimized Settings\n", stderr); Darwin.exit(1)
+                    }
+                }
+                reopened.close()
+                guard let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main else { Darwin.exit(1) }
+                let card = OverlayController(allowsCapture: false)
+                let line = TicketLine(key: "SAMPLE-42", state: "open", title: "Synthetic", source: Tracker.ppm.rawValue)
+                card.show([line], near: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
+                card.pin()
+                reopen()
+                guard reopened.isVisible, settingsWindows().count == 1, settingsWindows().first === reopened,
+                      card.isSticky, card.isVisible, card.selectedLine == line else {
+                    fputs("self-test failed: reopen with a pinned inspection\n", stderr)
+                    Darwin.exit(1)
+                }
+                card.hide()
+                state.checkProbeIsolation()
+                reopened.close()
                 menu.performActionForItem(at: settingsIndex)
-                guard settingsWindows().count == 1, let window = settingsWindows().first,
+                guard settingsWindows().count == 1, let window = settingsWindows().first, window === reopened,
                       window.title == "Nuncid Settings", window.isVisible,
                       window.contentView is NSHostingView<SettingsView> else {
                     fputs("self-test failed: settings must contain the real settings view\n", stderr); Darwin.exit(1)
