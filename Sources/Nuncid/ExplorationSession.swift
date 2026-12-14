@@ -1117,7 +1117,7 @@ private final class ExplorationMarkerView: NSView {
         // Simulate expiry without a wall-clock wait. Remove the resolver's
         // cached hit and miss so an unintended read of either is observable.
         if let expiry = session.jobs["fixture-1"]?.expiresAt {
-            await resolver.clearCache()
+            _ = await resolver.clearCache().value
             session.select("fixture-1", retry: false, near: secondPoint, revisitAt: expiry.addingTimeInterval(-0.1))
             overlay.hide()
             let anchors = session.occurrences
@@ -1140,7 +1140,7 @@ private final class ExplorationMarkerView: NSView {
         } else { failures.append("a confirmed ticket must carry its resolver expiry") }
         let both = session.jobs["fixture-2"]?.lines
         for expected in [1, 2] {
-            await resolver.clearCache()
+            _ = await resolver.clearCache().value
             await fixture.omit(expected == 1 ? .issue(tracker: .pma, key: "NUNCID-2") : nil)
             session.select("fixture-2", retry: false, near: firstPoint, revisitAt: .distantFuture)
             for _ in 0..<100 where !session.workers.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
@@ -1155,7 +1155,7 @@ private final class ExplorationMarkerView: NSView {
         session.refreshSelection()
         if overlay.isVisible { failures.append("finishing a scan must not reopen a closed selection") }
         session.holdPresentation()
-        await resolver.clearCache()
+        _ = await resolver.clearCache().value
         for id in session.jobs.keys { session.jobs[id]?.outcome = .queued }
         session.pump()
         try? await Task.sleep(nanoseconds: 20_000_000)

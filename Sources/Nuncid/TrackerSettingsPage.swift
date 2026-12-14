@@ -49,6 +49,7 @@ struct TrackerSetup {
 
 struct TrackerSettingsPage: View {
     @Binding var setup: TrackerSetup
+    let clearFailed: Bool
     let clearCache: () -> Void
     @State private var removing: TrackerConnection?
     @State private var counts: [Tracker: Int] = [:]
@@ -75,6 +76,12 @@ struct TrackerSettingsPage: View {
                 }
             }
             .disabled(setup.refreshing)
+            if clearFailed {
+                HStack {
+                    Label("Couldn’t clear all titles and context.", systemImage: "exclamationmark.triangle")
+                    Button("Retry Forget", action: clearCache)
+                }
+            }
             if setup.adding { addForm }
             if !setup.status.isEmpty {
                 Text(setup.status).font(.callout).lineLimit(3).help(setup.status)

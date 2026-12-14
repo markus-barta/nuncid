@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 private struct PaimosIssue: Decodable {
     let issueKey: String
@@ -104,7 +105,11 @@ struct ResolvedCandidate: Hashable, Sendable {
 
 actor TicketResolver {
     private var cache: [String: CacheEntry] = [:]
+    // Register the boundary synchronously. An actor hop from a later lookup
+    // can run before the hop from Forget, even when both start on MainActor.
+    private nonisolated let requestedClear = OSAllocatedUnfairLock(initialState: 0)
     private var cacheGeneration = 0
+    private var removalSucceeded = true
     private var pendingSave: Task<Void, Never>?
     // A key is present for the full lifetime of its owner, even with no waiters.
     private var inFlight: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
@@ -139,6 +144,7 @@ actor TicketResolver {
 
     func resolve(_ spec: CandidateSpec, retryMiss: Bool = false) async -> TicketLine? {
         guard !Task.isCancelled else { return nil }
+        applyPendingClear()
         // Only a deliberate retry can retire this destination's cached miss.
         // Verified entries and any in-flight read still win.
         if retryMiss { forgetMisses(for: [spec]) }
@@ -147,6 +153,7 @@ actor TicketResolver {
 
     /// Return the original expiry with the exact result, even on a shared or persisted hit.
     func resolveWithExpiry(_ spec: CandidateSpec) async -> (line: TicketLine, expiresAt: Date)? {
+        applyPendingClear()
         guard let entry = await resolveEntry(spec, generation: cacheGeneration),
               let line = entry.line else { return nil }
         return (line, entry.expiresAt(key: spec.cacheKey))
@@ -221,6 +228,7 @@ actor TicketResolver {
     /// when that phase produced no real ticket, keeping common scans from fanning out broadly.
     func resolve(_ plan: ResolutionPlan) async -> [ResolvedCandidate] {
         guard !Task.isCancelled else { return [] }
+        applyPendingClear()
         let generation = cacheGeneration
         let phases = plan.lookupPhases
         let maximumResults = HoverResultPolicy.maximumResults
@@ -286,6 +294,7 @@ actor TicketResolver {
     }
 
     func forgetMisses(for specs: [CandidateSpec]) {
+        applyPendingClear()
         for spec in specs {
             if let entry = cache[spec.cacheKey], entry.line == nil {
                 cache.removeValue(forKey: spec.cacheKey)
@@ -294,13 +303,23 @@ actor TicketResolver {
         }
     }
 
-    func clearCache() {
-        cacheGeneration += 1
+    nonisolated func clearCache() -> Task<Bool, Never> {
+        requestedClear.withLock { $0 += 1 }
+        return Task { await self.applyPendingClear() }
+    }
+
+    @discardableResult
+    private func applyPendingClear() -> Bool {
+        let requested = requestedClear.withLock { $0 }
+        guard requested != cacheGeneration else { return removalSucceeded }
+        cacheGeneration = requested
         for key in inFlight.keys { finishLookup(key) }
         pendingSave?.cancel()
         pendingSave = nil
         cache.removeAll()
         cacheDefaults?.removeObject(forKey: defaultsKey)
+        removalSucceeded = cacheDefaults?.object(forKey: defaultsKey) == nil
+        return removalSucceeded
     }
 
     private func resolveIssue(tracker: Tracker, key: String) async -> TicketLine? {
@@ -389,6 +408,7 @@ actor TicketResolver {
     }
 
     private func persist(generation: Int) {
+        applyPendingClear()
         guard generation == cacheGeneration, let cacheDefaults else { return }
         pendingSave = nil
         let now = Date()
@@ -455,7 +475,7 @@ actor TicketResolver {
                 return ["cancelling one waiter must leave the owner and other waiters alone"]
             }
             if clear {
-                await resolver.clearCache()
+                _ = await resolver.clearCache().value
                 guard await waiting.value == nil else { return ["retired waiter survived clear"] }
                 // A new flight may queue at the global limit while the old process retires.
                 let a = Task { await resolver.resolveWithExpiry(spec) }
@@ -480,6 +500,20 @@ actor TicketResolver {
         return []
     }
 
+    // Hold this actor turn so the next request can overtake the task
+    // scheduled by Forget. Neither that read nor a queued save may see the
+    // previous generation, and delayed cleanup must preserve the new read.
+    private func checkClearOrdering(_ spec: CandidateSpec, fresh: TicketLine) async -> Bool {
+        guard cache[spec.cacheKey]?.line != nil else { return false }
+        let previous = cacheGeneration
+        let first = clearCache()
+        let second = clearCache()
+        let result = await resolve(spec)
+        persist(generation: previous)
+        guard await first.value, await second.value else { return false }
+        return result == fresh && cache[spec.cacheKey]?.line == fresh
+    }
+
     static func checkCachePersistence() async -> [String] {
         let suite = "NuncidSelfTests.Cache.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { return ["isolated cache unavailable"] }
@@ -494,6 +528,15 @@ actor TicketResolver {
               entries.count == 128, entries["issue:ppm:OLD-1"] == nil else {
             return ["a burst should persist only fresh entries in one cache write"]
         }
+
+        let fresh = TicketLine(key: line.key, state: "open", title: "New result", source: line.source)
+        let racing = TicketResolver(lookupForTesting: { _ in fresh }, cacheSuiteForTesting: suite)
+        guard await racing.checkClearOrdering(spec, fresh: fresh),
+              await racing.clearCache().value, defaults.object(forKey: resolver.defaultsKey) == nil else {
+            return ["a lookup or pending write raced Forget"]
+        }
+        let reopened = TicketResolver(lookupForTesting: { _ in nil }, cacheSuiteForTesting: suite)
+        guard await reopened.cache.isEmpty else { return ["reopening after Forget restored old titles"] }
 
         let oldMiss = "issue:ppm:SAMPLE-2", oldRun = "run:example/sample:3"
         entries[oldMiss] = CacheEntry(line: nil, savedAt: Date().addingTimeInterval(-65))
@@ -569,7 +612,7 @@ actor TicketResolver {
         }
         _ = await loaded.resolve(.issue(tracker: .ppm, key: "SAMPLE-2"))
         guard let pending = await loaded.pendingSave else { return ["expected a pending miss save"] }
-        await loaded.clearCache()
+        _ = await loaded.clearCache().value
         await pending.value
         guard defaults.data(forKey: resolver.defaultsKey) == nil, await loaded.cache.isEmpty else {
             return ["pending save restored a cleared cache"]
@@ -584,12 +627,12 @@ actor TicketResolver {
         }, cacheSuiteForTesting: suite)
         let lookup = Task { await blocked.resolve(spec) }
         for await _ in started {}
-        await blocked.clearCache()
+        _ = await blocked.clearCache().value
         release.finish()
         guard await lookup.value == nil, await blocked.pendingSave == nil, await blocked.cache.isEmpty,
               defaults.data(forKey: resolver.defaultsKey) == nil else { return ["late lookup restored cleared titles"] }
         guard await blocked.resolve(spec) == line else { return ["clear must allow a new lookup for the same key"] }
-        await blocked.clearCache()
+        _ = await blocked.clearCache().value
         return []
     }
 #endif

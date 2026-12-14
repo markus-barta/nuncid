@@ -92,13 +92,23 @@ enum LookupSourceLifecyclePolicy {
 /// permission status must survive cancellation, even if its text happens
 /// to equal a title, prompt or pending lookup.
 @MainActor final class InspectionActivity {
-    private enum Owner { case status, entry, selection }
+    private enum Owner { case status, entry, selection, forgetting }
     private var owner = Owner.status
     private(set) var text = "Ready"
 
     func status(_ value: String) {
         owner = .status
         text = value
+    }
+
+    func beginForgetting() {
+        owner = .forgetting
+        text = "Clearing titles and context…"
+    }
+
+    func finishForgetting(success: Bool) {
+        guard owner == .forgetting else { return }
+        status(success ? "Titles and context cleared" : "Couldn’t clear titles and context. Retry in Privacy.")
     }
 
     func entry(_ value: String) {
@@ -431,11 +441,11 @@ enum LookupSourceLifecyclePolicy {
 
         // Exercise the same save and clear actions as the Trackers pane.
         defaults.set(Data([1]), forKey: "resolutionCacheV1")
-        var clearing: Task<Void, Never>?
+        var clearing: Task<Bool, Never>?
         TrackerSetup(connections: []).apply(to: directory) {
             clearing = coordinator.clearCache(defaults: defaults, notes: notes)
         }
-        await clearing?.value
+        guard await clearing?.value == true else { return ["tracker clear failed"] }
         guard notes.decisions.isEmpty, notes.batch(for: fresh) == nil, directory.connections.isEmpty,
               !coordinator.overlay.isVisible, coordinator.overlay.selectedLine == nil,
               coordinator.activity.text == "Ready",
@@ -446,7 +456,7 @@ enum LookupSourceLifecyclePolicy {
         guard let afterEdit = DeveloperObservation(defaults: defaults) else { return ["developer mode changed"] }
         notes.recordCacheMismatches(2, observed: afterEdit)
         guard notes.errors.count == 1 else { return ["fresh errors unavailable after profile edit"] }
-        await coordinator.clearCache(defaults: defaults, notes: notes).value
+        guard await coordinator.clearCache(defaults: defaults, notes: notes).value else { return ["Forget failed"] }
         guard notes.errors.isEmpty, notes.batch(for: afterEdit) == nil else { return ["Forget retained notes"] }
         let refreshFailures = await checkProjectRefresh(near: center)
         guard refreshFailures.isEmpty else { return refreshFailures }
@@ -715,7 +725,7 @@ enum LookupSourceLifecyclePolicy {
                 await pending.value
                 guard pending.isCancelled else { return ["Escape should cancel a pending retry"] }
             case "hide": coordinator.endExploration()
-            default: await coordinator.clearCache(defaults: defaults).value
+            default: _ = await coordinator.clearCache(defaults: defaults).value
             }
             retry()
             await coordinator.editTask?.value
@@ -1246,12 +1256,17 @@ enum LookupSourceLifecyclePolicy {
     }
 
     @discardableResult
-    func clearCache(defaults: UserDefaults = .standard, notes: DeveloperLog? = nil) -> Task<Void, Never> {
+    func clearCache(defaults: UserDefaults = .standard, notes: DeveloperLog? = nil) -> Task<Bool, Never> {
         endExploration()
         (notes ?? DeveloperLog.shared).clear()
         overlay.forgetResults()
-        LearnedContextStore.clear(defaults: defaults)
-        return Task { await resolver.clearCache() }
+        let contextCleared = LearnedContextStore.clear(defaults: defaults)
+        let removal = resolver.clearCache()
+        if contextCleared { return removal }
+        return Task {
+            _ = await removal.value
+            return false
+        }
     }
 
     func setPinShortcutLabel(_ label: String?) {

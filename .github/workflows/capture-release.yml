@@ -86,6 +86,9 @@ jobs:
                   if mode == "dark":
                       args.append("--settings-dark-probe")
                   preview(f"{pane}-{mode}", *args, "--settings-capture-probe")
+                  if pane in ("privacy", "trackers"):
+                      for state in (("pending", "success", "failure") if pane == "privacy" else ("failure",)):
+                          preview(f"{pane}-{state}-{mode}", *args, f"--forget-{state}-probe", "--settings-capture-probe")
                   if pane == "developer":
                       preview(f"developer-enabled-{mode}", *args, "-developer.enabled", "YES", "--settings-capture-probe")
           for zoom in ("30", "100"):

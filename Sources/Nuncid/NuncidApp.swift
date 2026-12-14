@@ -84,6 +84,85 @@ enum AutomatedWindowProbe {
 }
 #endif
 
+/// A tracker edit can supersede an earlier Forget or its confirmation timer.
+/// Cancel only the feedback, never the underlying removal.
+@MainActor final class ForgetFeedback: ObservableObject {
+    enum Phase: String {
+        case idle = "Forget Titles & Context"
+        case clearing = "Forgetting…"
+        case cleared = "Forgotten"
+        case failed = "Retry Forget"
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    private var report: Task<Void, Never>?
+
+#if DEBUG
+    init() {
+        let arguments = CommandLine.arguments
+        guard arguments.contains("--settings-capture-probe") else { return }
+        if arguments.contains("--forget-pending-probe") { phase = .clearing }
+        if arguments.contains("--forget-success-probe") { phase = .cleared }
+        if arguments.contains("--forget-failure-probe") { phase = .failed }
+    }
+
+    static func checkCompletion() async -> [String] {
+        let feedback = ForgetFeedback()
+        let activity = InspectionActivity()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let blocked = Task {
+            for await _ in gate {}
+            return true
+        }
+        let first = feedback.observe(blocked, activity: activity)
+        defer { release.finish() }
+        await Task.yield()
+        guard feedback.phase == .clearing, activity.text == "Clearing titles and context…" else {
+            return ["Forget reported success before removal"]
+        }
+        let failed = feedback.observe(Task { false }, activity: activity)
+        await failed.value
+        release.finish()
+        await first.value
+        guard feedback.phase == .failed, activity.text.contains("Retry") else {
+            return ["an older completion replaced a failed removal"]
+        }
+        let retry = feedback.observe(Task { true }, activity: activity)
+        activity.status("Detection on")
+        await retry.value
+        guard feedback.phase == .cleared, activity.text == "Detection on" else {
+            return ["Forget lost the retry or overwrote newer menu activity"]
+        }
+        await feedback.observe(Task { true }, activity: activity).value
+        guard feedback.phase == .cleared, activity.text == "Titles and context cleared" else {
+            return ["successful removal was not confirmed"]
+        }
+        return []
+    }
+#endif
+
+    @discardableResult
+    func observe(_ removal: Task<Bool, Never>, activity: InspectionActivity) -> Task<Void, Never> {
+        report?.cancel()
+        phase = .clearing
+        activity.beginForgetting()
+        let completion = Task { @MainActor [weak self] in
+            let success = await removal.value
+            guard let self, !Task.isCancelled else { return }
+            activity.finishForgetting(success: success)
+            self.phase = success ? .cleared : .failed
+            if success {
+                self.report = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+                    self?.phase = .idle
+                }
+            }
+        }
+        report = completion
+        return completion
+    }
+}
+
 @MainActor final class AppState: ObservableObject {
     private let defaults: UserDefaults
     @Published var explorationPreferences: ExplorationPreferences {
@@ -118,6 +197,7 @@ enum AutomatedWindowProbe {
         didSet { permissionFlow.update(granted: screenRecordingGranted) }
     }
     let menuActivity = InspectionActivity()
+    let forgetFeedback = ForgetFeedback()
     @Published private(set) var hoverScanningEnabled = false
     @Published private(set) var hoverMatchFound = false
 
@@ -190,8 +270,7 @@ enum AutomatedWindowProbe {
     }
 
     func clearCache() {
-        coordinator.clearCache()
-        menuActivity.status("Titles and learned context cleared")
+        forgetFeedback.observe(coordinator.clearCache(), activity: menuActivity)
     }
     func requestScreenRecording() {
         permissionFlow.openSystemSettings()
@@ -633,6 +712,7 @@ enum AutomatedWindowProbe {
                 failures += await TrackerReadBudget().checkHandoffs()
                 failures += await TicketResolver.checkSharedReads()
                 failures += await TicketResolver.checkCachePersistence()
+                failures += await ForgetFeedback.checkCompletion()
                 if failures.isEmpty { print("Nuncid inspection runtime lifetime checks passed") }
                 else { print(failures.joined(separator: "\n")) }
                 Darwin.exit(failures.isEmpty ? 0 : 1)
@@ -1029,13 +1109,14 @@ struct SettingsView: View {
     )
     @FocusState private var historyFocused: Bool
     @State private var recorderFeedback: PreferenceFeedback?
-    @State private var cacheCleared = false
+    @ObservedObject private var forgetFeedback: ForgetFeedback
     @State private var appearanceBeforeReset: PresentationPreferences?
     @State private var trackerSetup = TrackerSetup(connections: TrackerDirectory.shared.connections)
 
     init(state: AppState) {
         self.state = state
         self.permissionFlow = state.permissionFlow
+        self.forgetFeedback = state.forgetFeedback
 #if DEBUG
         if CommandLine.arguments.contains("--settings-capture-probe"),
            CommandLine.arguments.contains("--settings-conflict-probe") {
@@ -1134,7 +1215,7 @@ struct SettingsView: View {
         case .markers: markersPage
         case .pinned: pinnedPage
         case .appearance: appearancePage
-        case .trackers: TrackerSettingsPage(setup: $trackerSetup, clearCache: state.clearCache)
+        case .trackers: TrackerSettingsPage(setup: $trackerSetup, clearFailed: forgetFeedback.phase == .failed, clearCache: state.clearCache)
         case .updates: UpdateSettingsPage(updater: state.updater)
         case .privacy: privacyPage
         case .developer: DeveloperSettingsPage(updater: state.updater, log: state.updater.developerLog) { selection = .updates }
@@ -1368,20 +1449,30 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "clock.arrow.circlepath").font(.title3).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Cached titles & recent choices").fontWeight(.medium)
+                        if forgetFeedback.phase == .failed {
+                            Label("Couldn’t clear all titles and context", systemImage: "exclamationmark.triangle")
+                                .fontWeight(.medium)
+                        } else {
+                            Text("Cached titles & recent choices").fontWeight(.medium)
+                        }
                         Text("Forget clears cached titles, your pinned number, project, tracker and old per-app history. Changing a profile or link does the same. Both clear Developer notes, kept in memory only while Developer mode is on.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
-                    Button(cacheCleared ? "Forgotten" : "Forget Titles & Context") {
-                        state.clearCache()
-                        cacheCleared = true
-                        Task {
-                            try? await Task.sleep(nanoseconds: 1_500_000_000)
-                            cacheCleared = false
+                    ZStack {
+                        // Keep the action slot stable without dimming the result as a disabled button.
+                        Button(ForgetFeedback.Phase.idle.rawValue) {}
+                            .hidden().accessibilityHidden(true)
+                        switch forgetFeedback.phase {
+                        case .idle, .failed:
+                            Button(forgetFeedback.phase.rawValue, action: state.clearCache)
+                        case .clearing:
+                            Label(forgetFeedback.phase.rawValue, systemImage: "hourglass")
+                        case .cleared:
+                            Label(forgetFeedback.phase.rawValue, systemImage: "checkmark.circle.fill")
+                                .symbolRenderingMode(.multicolor)
                         }
                     }
-                    .disabled(cacheCleared)
                 }
             }
         }
