@@ -1,7 +1,54 @@
+import CoreGraphics
 import Foundation
 
 /// Synthetic fixtures only. No screenshot, private transcript or tracker call.
 enum ScreenReferenceChecks {
+    private static func checkCapturedWindows() -> [String] {
+        let frame = CGRect(x: -600, y: 0, width: 600, height: 300)
+        let plan = CapturePlan(rect: frame, displayBounds: frame, screenFrame: frame)
+        func row(_ id: Int, _ rect: CGRect, own: Bool = true) -> [String: Any] {
+            [kCGWindowNumber as String: id, kCGWindowBounds as String: rect.dictionaryRepresentation,
+             kCGWindowOwnerPID as String: own ? ProcessInfo.processInfo.processIdentifier : pid_t(-1)]
+        }
+        let example = CGRect(x: -550, y: 70, width: 100, height: 40)
+        let neighbor = example.offsetBy(dx: 180, dy: 0)
+        let marker = row(1, frame)
+        let background = row(2, frame, own: false)
+        let surfaces = [
+            ("Settings preview", example.insetBy(dx: -45, dy: -60)),
+            ("pinned card", example.insetBy(dx: -25, dy: -20)),
+            ("inspection panel", example.offsetBy(dx: -35, dy: 0)),
+            ("choice sheet", example.offsetBy(dx: 30, dy: 10))
+        ]
+        let lines = [example, neighbor].enumerated().map { index, rect in
+            RecognizedTextFragment(text: "NUNCID-\(70 + index)", confidence: 1,
+                normalizedBounds: CGRect(x: 0.1 + Double(index) * 0.3, y: 0.62, width: 0.1, height: 0.1),
+                screenBounds: plan.appKitRect(forQuartz: rect), spans: [])
+        }
+        for (i, pair) in surfaces.enumerated() {
+            let (name, bounds) = pair
+            let surface = row(10 + i, bounds)
+            let snapshot = ScreenContextGeometry.windows(for: plan, from: [marker, surface, background]) { $0 == 1 }
+            let initial = plan.appKitRect(forQuartz: bounds)
+            // Closed, stationary, then moved over the other key.
+            for current in [[], [initial], [initial.offsetBy(dx: 180, dy: 0)]] {
+                let (kept, input) = ScreenContextGeometry.visibleText(lines, in: frame, windows: snapshot) { current }
+                let covered = current.contains { $0.intersects(lines[1].screenBounds) }
+                let expected = covered ? [] : [lines[1]]
+                guard kept == expected, input.fragments.map(\.text) == expected.map(\.text),
+                      input.fragments.allSatisfy({ $0.contextGroup == 2 }),
+                      ScreenReferenceClassifier.classify(input).compactMap(\.spec) ==
+                        (expected.isEmpty ? [] : [.issue(tracker: .ppm, key: "NUNCID-71")])
+                else { return ["\(name) leaked into recognition or hid an uncovered key"] }
+            }
+            let behind = ScreenContextGeometry.windows(for: plan, from: [background, surface]) { _ in false }
+            guard ScreenContextGeometry.owner(of: lines[0].screenBounds, windows: behind) == 2 else {
+                return ["a covered \(name) hid a foreground key"]
+            }
+        }
+        return []
+    }
+
     static func run() -> [String] {
         var failures: [String] = []
         func check(_ condition: Bool, _ name: String) { if !condition { failures.append(name) } }
@@ -212,6 +259,7 @@ enum ScreenReferenceChecks {
               }, "tile context retains indices, window ownership, clipping and confidence")
         let moved = filter(recognized, blocking: 0)
         check(snapshots == 2 && moved.0.first == recognized[1], "the next tile reads fresh blockers")
+        failures += checkCapturedWindows()
         check(!ScreenContextGeometry.isCompleteIdentifier(CGRect(x: 0, y: 20, width: 20, height: 10), in: CGRect(x: 0, y: 0, width: 100, height: 100)), "crop-edge token rejected")
 
         let payload = #"{"databaseId":42,"workflowName":"CI","displayTitle":"Build main","status":"completed","conclusion":"success","headBranch":"main","headSha":"abcdef1234567890","createdAt":"2026-09-07T10:00:00Z","startedAt":"2026-09-07T10:00:02Z","updatedAt":"2026-09-07T10:02:05Z","url":"https://github.com/example/project/actions/runs/42","event":"push"}"#

@@ -2,7 +2,8 @@ import AppKit
 import CoreGraphics
 
 struct ScreenContextWindow: Equatable {
-    let id: Int
+    // A window with no source ID still occludes the windows behind it.
+    let id: Int?
     let bounds: CGRect
 }
 
@@ -15,8 +16,8 @@ enum ScreenContextGeometry {
         return first.id
     }
 
-    /// Read our own windows once, after OCR. Keep only the aligned inputs,
-    /// never a blocker snapshot across suspension, rendering or another tile.
+    /// In addition to capture-time ownership, read current blockers once
+    /// after OCR. A card may have moved over new text during recognition.
     static func visibleText(_ recognized: [RecognizedTextFragment], in capture: CGRect,
                             windows: [ScreenContextWindow], blockers: () -> [CGRect])
         -> ([RecognizedTextFragment], OCRContextInput) {
@@ -50,14 +51,26 @@ enum ScreenContextGeometry {
     }
 
     @MainActor static func windows(for capture: CapturePlan) -> [ScreenContextWindow] {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        return windows(for: capture, from: info as? [[String: Any]] ?? []) { id in
+            NSApp.window(withWindowNumber: id)?.ignoresMouseEvents == true
+        }
+    }
+
+    static func windows(for capture: CapturePlan, from info: [[String: Any]],
+                        ignoresMouseEvents: (Int) -> Bool) -> [ScreenContextWindow] {
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        return ((CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []).compactMap { window in
-            guard (window[kCGWindowOwnerPID as String] as? pid_t) != ownPID,
-                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+        return info.compactMap { window in
+            guard (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let id = window[kCGWindowNumber as String] as? Int,
                   let dictionary = window[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else { return nil }
-            return ScreenContextWindow(id: id, bounds: capture.appKitRect(forQuartz: rect))
+            // Keep our interactive surfaces in front-to-back order even
+            // if they close mid-read. The transparent marker layer is not
+            // an obstruction. An unknown own window blocks by default.
+            let own = window[kCGWindowOwnerPID as String] as? pid_t == ownPID
+            if own && ignoresMouseEvents(id) { return nil }
+            return ScreenContextWindow(id: own ? nil : id, bounds: capture.appKitRect(forQuartz: rect))
         }
     }
 }
