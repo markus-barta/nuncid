@@ -463,8 +463,6 @@ import SwiftUI
     @objc private func openAbout() { state?.openAbout() }
 #if DEBUG
     private var probeOverlay: OverlayController?
-    private var probeScanFeedback: [ScanFeedbackController] = []
-    private var probeScanBackdrop: NSWindow?
     private var probeLookupWindow: NSWindow?
 #endif
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -473,6 +471,13 @@ import SwiftUI
 #endif
         if CommandLine.arguments.contains("--self-test") { SelfTests.runAndExit() }
 #if DEBUG
+        // The release preview is synthetic. No tracker access, update checks or hotkeys.
+        if let index = CommandLine.arguments.firstIndex(of: "--lookup-highlight-capture-probe"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            let url = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+            Task { @MainActor [weak self] in self?.showScanFeedbackProbe(capturing: url) }
+            return
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--menu-update-icon-probe"), CommandLine.arguments.indices.contains(index + 1) {
             do { try MenuBarIconPresentation.capturePreview(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])); Darwin.exit(0) }
             catch { fputs("Menu update icon capture failed\n", stderr); Darwin.exit(1) }
@@ -633,11 +638,6 @@ import SwiftUI
         if CommandLine.arguments.contains("--scan-feedback-probe") {
             Task { @MainActor [weak self] in self?.showScanFeedbackProbe() }
         }
-        if let index = CommandLine.arguments.firstIndex(of: "--lookup-highlight-capture-probe"),
-           CommandLine.arguments.indices.contains(index + 1) {
-            let url = URL(fileURLWithPath: CommandLine.arguments[index + 1])
-            Task { @MainActor [weak self] in self?.captureLookupHighlightProbe(to: url) }
-        }
         if CommandLine.arguments.contains("--overlay-probe") || CommandLine.arguments.contains("--overlay-stress-probe") {
             let overlay = OverlayController(allowsCapture: true)
             let stress = CommandLine.arguments.contains("--overlay-stress-probe")
@@ -716,7 +716,7 @@ import SwiftUI
 
 #if DEBUG
     @MainActor
-    private func captureLookupHighlightProbe(to url: URL) {
+    private func showScanFeedbackProbe(capturing url: URL? = nil) {
         let size = ExplorationReleaseProbe.canvasSize
         let window = NSWindow(
             contentRect: CGRect(origin: .zero, size: size),
@@ -733,8 +733,13 @@ import SwiftUI
         hostingView.frame = CGRect(origin: .zero, size: size)
         window.contentView = hostingView
         NuncidWindowPlacement.center(window)
+        if let target = NuncidWindowPlacement.probeScreen, !target.visibleFrame.contains(window.frame) {
+            fputs("Marker preview does not fit the requested built-in display.\n", stderr)
+            Darwin.exit(2)
+        }
         window.orderFrontRegardless()
         probeLookupWindow = window
+        guard let url else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let view = self?.probeLookupWindow?.contentView else { return }
             view.layoutSubtreeIfNeeded()
@@ -744,124 +749,8 @@ import SwiftUI
             try? data.write(to: url, options: .atomic)
         }
     }
-
-    @MainActor
-    private func showScanFeedbackProbe() {
-        guard let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
-        let size = CGSize(width: min(1120, screen.visibleFrame.width - 40), height: 280)
-        let frame = CGRect(
-            x: screen.visibleFrame.midX - size.width / 2,
-            y: screen.visibleFrame.midY - size.height / 2,
-            width: size.width,
-            height: size.height
-        )
-        let backdrop = NSWindow(
-            contentRect: frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        backdrop.level = .floating
-        backdrop.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        backdrop.isOpaque = true
-        backdrop.backgroundColor = .windowBackgroundColor
-        backdrop.hasShadow = true
-        backdrop.sharingType = .readOnly
-        backdrop.contentView = NSHostingView(rootView: ScanFeedbackProbeBackdrop())
-        backdrop.orderFrontRegardless()
-        probeScanBackdrop = backdrop
-
-        // The debug anchors deliberately sit on the visible ticket glyphs so the
-        // probe exercises the same spatial relationship as live OCR feedback.
-        let centerY = frame.minY + 74
-        let invoked = ScanFeedbackController(allowsCapture: true)
-        invoked.showDebugInvoked(at: CGPoint(x: frame.minX + frame.width / 8, y: centerY))
-
-        let recognized = ScanFeedbackController(allowsCapture: true)
-        let recognizedPrimary = ScanFeedbackAnchor(
-            literal: "NUNCID-29",
-            bounds: CGRect(x: frame.minX + frame.width * 3 / 8 - 92, y: centerY - 10, width: 94, height: 22)
-        )
-        let recognizedAlternate = ScanFeedbackAnchor(
-            literal: "#184",
-            bounds: CGRect(x: frame.minX + frame.width * 3 / 8 + 22, y: centerY - 10, width: 52, height: 22)
-        )
-        recognized.showDebugRecognized(
-            anchors: [recognizedPrimary, recognizedAlternate],
-            selected: recognizedPrimary
-        )
-
-        let resolved = ScanFeedbackController(allowsCapture: true)
-        resolved.showDebugResolved(anchor: ScanFeedbackAnchor(
-            literal: "NUNCID-29",
-            bounds: CGRect(x: frame.minX + frame.width * 5 / 8 - 42, y: centerY - 10, width: 84, height: 22)
-        ))
-
-        let lookup = ScanFeedbackController(allowsCapture: true)
-        let lookupPrimary = ScanFeedbackAnchor(
-            literal: "NUNCID-52",
-            bounds: CGRect(x: frame.minX + frame.width * 7 / 8 - 96, y: centerY - 10, width: 94, height: 22)
-        )
-        let lookupAlternate = ScanFeedbackAnchor(
-            literal: "HAUSV-38",
-            bounds: CGRect(x: frame.minX + frame.width * 7 / 8 + 18, y: centerY - 10, width: 88, height: 22)
-        )
-        lookup.highlight(
-            anchors: [lookupPrimary, lookupAlternate],
-            selected: lookupPrimary,
-            showAll: true,
-            animateFound: true
-        )
-        probeScanFeedback = [invoked, recognized, resolved, lookup]
-    }
 #endif
 }
-
-#if DEBUG
-private struct ScanFeedbackProbeBackdrop: View {
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                phase("1", "INVOKED", "Immediate acknowledgement", ticket: "PAI-843")
-                Divider().padding(.vertical, 22)
-                phase("2", "RECOGNIZED", "Candidate anchors", ticket: "NUNCID-29     #184")
-                Divider().padding(.vertical, 22)
-                phase("3", "FOUND", "Confirmed ticket", ticket: "NUNCID-29")
-                Divider().padding(.vertical, 22)
-                phase("4", "PERSISTENT", "Follows the card", ticket: "NUNCID-52     HAUSV-38")
-            }
-            Text("DEBUG VISUAL PROBE · release scan feedback remains capture-excluded")
-                .font(.caption2.monospaced().weight(.medium))
-                .foregroundStyle(.tertiary)
-                .padding(.bottom, 14)
-        }
-        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.18)))
-        .padding(8)
-    }
-
-    private func phase(_ number: String, _ title: String, _ subtitle: String, ticket: String) -> some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 7) {
-                Text(number)
-                    .font(.caption2.monospacedDigit().weight(.bold))
-                    .frame(width: 20, height: 20)
-                    .background(Color.accentColor.opacity(0.15), in: Circle())
-                Text(title).font(.caption.weight(.bold)).tracking(0.6)
-            }
-            Text(subtitle).font(.caption2).foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-            Text(ticket)
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.primary)
-                .padding(.bottom, 29)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(maxHeight: .infinity)
-        .padding(.top, 20)
-    }
-}
-#endif
 
 private final class ShortcutRecorderButton: NSButton {
     var hotKey: HotKey?
