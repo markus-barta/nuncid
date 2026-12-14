@@ -72,37 +72,72 @@ struct LookupFailure: Equatable, Sendable {
     }
 }
 
+/// Capture permission before OCR or tool work starts. A monotonic timestamp
+/// distinguishes work already underway at Clear, even across a quick off/on.
+struct DeveloperObservation: Sendable {
+    fileprivate let started = ContinuousClock.now
+    init?(defaults: UserDefaults = .standard) {
+        guard DeveloperMode.enabled(defaults: defaults) else { return nil }
+    }
+}
+
 @MainActor final class DeveloperLog: ObservableObject {
     static let shared = DeveloperLog()
     @Published private(set) var decisions: [String] = []
     @Published private(set) var errors: [String] = []
+    private let defaults: UserDefaults
+    private var clearedAt: ContinuousClock.Instant?
 
-    func recordDecision(token: String, reason: String, used: Bool) {
-        guard DeveloperMode.enabled() else { return }
-        let line = DeveloperLogPolicy.decision(token: token, reason: reason, used: used)
-        guard decisions.last != line else { return }
-        decisions.append(line)
-        if decisions.count > 24 { decisions.removeFirst(decisions.count - 24) }
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    private func accepts(_ observation: DeveloperObservation) -> Bool {
+        if let clearedAt, observation.started <= clearedAt { return false }
+        return DeveloperMode.enabled(defaults: defaults)
     }
 
-    func recordError(_ failure: LookupFailure) {
-        appendError(failure.message)
+    /// Publish at most once per tile phase. The regular path allocates no
+    /// strings or tasks for notes, even for hundreds of new identifiers.
+    struct Batch {
+        fileprivate let observation: DeveloperObservation
+        fileprivate var lines: [String]
+
+        mutating func record(token: String, reason: String, used: Bool) {
+            let line = DeveloperLogPolicy.decision(token: token, reason: reason, used: used)
+            guard lines.last != line else { return }
+            if lines.count == 24 { lines.removeFirst() }
+            lines.append(line)
+        }
     }
 
-    func recordCacheMismatches(_ count: Int) {
+    func batch(for observation: DeveloperObservation?) -> Batch? {
+        guard let observation, accepts(observation) else { return nil }
+        return Batch(observation: observation, lines: decisions)
+    }
+
+    func publish(_ batch: Batch) {
+        guard accepts(batch.observation), decisions != batch.lines else { return }
+        decisions = batch.lines
+    }
+
+    func recordError(_ failure: LookupFailure, observed: DeveloperObservation) {
+        appendError(failure.message, observed: observed)
+    }
+
+    func recordCacheMismatches(_ count: Int, observed: DeveloperObservation) {
         guard count > 0 else { return }
-        appendError("Skipped mismatched cached cards (\(count)).")
+        appendError("Skipped mismatched cached cards (\(count)).", observed: observed)
     }
 
-    private func appendError(_ line: String) {
-        guard DeveloperMode.enabled(), errors.last != line else { return }
+    private func appendError(_ line: String, observed: DeveloperObservation) {
+        guard accepts(observed), errors.last != line else { return }
+        if errors.count == 16 { errors.removeFirst() }
         errors.append(line)
-        if errors.count > 16 { errors.removeFirst(errors.count - 16) }
     }
 
     func clear() {
-        decisions = []
-        errors = []
+        clearedAt = .now
+        if !decisions.isEmpty { decisions = [] }
+        if !errors.isEmpty { errors = [] }
     }
 }
 

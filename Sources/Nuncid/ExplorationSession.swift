@@ -560,6 +560,7 @@ private final class ExplorationMarkerView: NSView {
                 guard let tile = tiles.next(near: scanPointer()) else { break }
                 guard let capture = tile.display.capturePlan(for: tile.bounds) else { continue }
                 readStarted = .now
+                let observation = DeveloperObservation()
                 let windows = ScreenContextGeometry.windows(for: capture)
                 let (started, recognized) = await ocr.recognizeFragments(plan: capture)
                 guard acceptRead(generation: generation, retried: retried, retry: retrySlowRead) else { return }
@@ -577,7 +578,7 @@ private final class ExplorationMarkerView: NSView {
                 let references = await planner.classifyScreen(input)
                 guard !Task.isCancelled, generation == geometryGeneration else { return }
                 deferred = await scheduleReferences(references, input: input, generation: generation, previous: deferred) { [self] ready, phase in
-                    self.publish(ready, phase: phase, fragments: fragments, tile: tile, windows: windows,
+                    self.publish(ready, phase: phase, observation: observation, fragments: fragments, tile: tile, windows: windows,
                                  captureBounds: captureBounds, contextReads: &contextReads)
                 }
                 guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
@@ -640,9 +641,10 @@ private final class ExplorationMarkerView: NSView {
     }
 
     private func publish(_ references: [ClassifiedScreenReference], phase: TilePhase,
-                         fragments: [RecognizedTextFragment],
+                         observation: DeveloperObservation?, fragments: [RecognizedTextFragment],
                          tile: ExplorationTile, windows: [ScreenContextWindow], captureBounds: CGRect,
                          contextReads: inout Set<String>) {
+        var notes = DeveloperLog.shared.batch(for: observation)
         for reference in references where reference.isVisibleCandidate {
             let token = reference.token
             // Fragments were checked against our windows before classification.
@@ -677,10 +679,7 @@ private final class ExplorationMarkerView: NSView {
             if jobs[id] == nil {
                 guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
                 jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs, contextReason: reference.reason)
-                let literal = token.raw
-                let reason = reference.reason
-                let used = reference.spec != nil
-                Task { @MainActor in DeveloperLog.shared.recordDecision(token: literal, reason: reason, used: used) }
+                notes?.record(token: token.raw, reason: reference.reason, used: reference.spec != nil)
             }
             let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0)
             if let index = occurrences.firstIndex(where: { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }) {
@@ -695,6 +694,7 @@ private final class ExplorationMarkerView: NSView {
                 }
             } else { occurrences.append(candidate) }
         }
+        if let notes { DeveloperLog.shared.publish(notes) }
         renderMarkers(); pump()
         // A hit can open immediately. The nearest fallback needs the complete
         // tile, otherwise a distant routed key can preempt the pointed-at ID.
@@ -881,7 +881,7 @@ private final class ExplorationMarkerView: NSView {
             let pending = await session.scheduleReferences(ScreenReferenceClassifier.classify(mixed),
                 input: mixed, generation: generation, previous: nil, catalog: catalog) {
                 seen += $0.flatMap(\.lookupSpecs)
-                session.publish($0, phase: $1, fragments: fragments, tile: tile, windows: [ScreenContextWindow(id: 1, bounds: frame)],
+                session.publish($0, phase: $1, observation: nil, fragments: fragments, tile: tile, windows: [ScreenContextWindow(id: 1, bounds: frame)],
                                 captureBounds: frame, contextReads: &reads)
             }
             let flight = Task {

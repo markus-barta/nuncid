@@ -119,6 +119,7 @@ actor TicketResolver {
          cacheSuiteForTesting: String? = nil) {
         self.lookupForTesting = lookupForTesting
         cacheDefaults = lookupForTesting == nil ? .standard : cacheSuiteForTesting.flatMap(UserDefaults.init(suiteName:))
+        let observation = lookupForTesting == nil ? DeveloperObservation() : nil
         if let data = cacheDefaults?.data(forKey: defaultsKey),
            let decoded = try? JSONDecoder().decode([String: CacheEntry].self, from: data) {
             let now = Date()
@@ -130,8 +131,8 @@ actor TicketResolver {
                 guard let restored = entry.restored(for: key) else { skipped += 1; continue }
                 cache[key] = restored
             }
-            if skipped > 0, lookupForTesting == nil, DeveloperMode.enabled() {
-                Task { @MainActor [skipped] in DeveloperLog.shared.recordCacheMismatches(skipped) }
+            if skipped > 0, let observation {
+                Task { @MainActor [skipped] in DeveloperLog.shared.recordCacheMismatches(skipped, observed: observation) }
             }
         }
     }
@@ -643,7 +644,8 @@ actor TicketResolver {
             for name in ["PAIMOS_URL", "PAIMOS_API_KEY", "PPM_URL", "PPMAPIKEY"] { environment.removeValue(forKey: name) }
             process.environment = environment
         }
-        let diagnostics = DeveloperMode.enabled() ? LookupFailure.Tool(rawValue: executable.lastPathComponent) : nil
+        let observation = DeveloperObservation()
+        let diagnostics = observation == nil ? nil : LookupFailure.Tool(rawValue: executable.lastPathComponent)
         let stderr = diagnostics.map { _ in Pipe() }
         let errorOutput = ProcessOutputBuffer(limit: LookupFailure.byteLimit)
         process.standardOutput = stdout
@@ -680,13 +682,13 @@ actor TicketResolver {
         let signalled = process.terminationReason == .uncaughtSignal
         let succeeded = !timedOut && !signalled && !Task.isCancelled && process.terminationStatus == 0
         let result = output.finish(stdout.fileHandleForReading, drain: succeeded)
-        if let diagnostics, let stderr {
+        if let diagnostics, let stderr, let observation {
             let bytes = errorOutput.finish(stderr.fileHandleForReading,
                                            drain: !succeeded && !timedOut && !signalled && !Task.isCancelled)
             if !succeeded && !Task.isCancelled {
                 let failure = LookupFailure(tool: diagnostics, status: process.terminationStatus,
                                             signalled: signalled, timedOut: timedOut, stderr: bytes)
-                Task { @MainActor in DeveloperLog.shared.recordError(failure) }
+                Task { @MainActor in DeveloperLog.shared.recordError(failure, observed: observation) }
             }
         }
         return succeeded && !Task.isCancelled ? result : nil

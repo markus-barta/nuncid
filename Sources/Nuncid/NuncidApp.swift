@@ -1047,6 +1047,7 @@ struct SettingsView: View {
         else if CommandLine.arguments.contains("--settings-updates-probe") { _selection = State(initialValue: .updates) }
         else if CommandLine.arguments.contains("--settings-trackers-probe") { _selection = State(initialValue: .trackers) }
         else if CommandLine.arguments.contains("--settings-privacy-probe") { _selection = State(initialValue: .privacy) }
+        else if CommandLine.arguments.contains("--settings-developer-probe") { _selection = State(initialValue: .developer) }
 #endif
     }
 
@@ -1136,7 +1137,7 @@ struct SettingsView: View {
         case .trackers: TrackerSettingsPage(setup: $trackerSetup, clearCache: state.clearCache)
         case .updates: UpdateSettingsPage(updater: state.updater)
         case .privacy: privacyPage
-        case .developer: DeveloperSettingsPage(updater: state.updater) { selection = .updates }
+        case .developer: DeveloperSettingsPage(updater: state.updater, log: state.updater.developerLog) { selection = .updates }
         }
     }
 
@@ -1368,7 +1369,7 @@ struct SettingsView: View {
                     Image(systemName: "clock.arrow.circlepath").font(.title3).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Cached titles & recent choices").fontWeight(.medium)
-                        Text("Nuncid remembers the pinned number, project and tracker. It no longer saves per-app history. Forget clears these choices, cached titles and older history. Changing a tracker profile or link does the same.")
+                        Text("Forget clears cached titles, your pinned number, project, tracker and old per-app history. Changing a profile or link does the same. Both clear Developer notes, kept in memory only while Developer mode is on.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
@@ -1602,7 +1603,7 @@ private struct AboutView: View {
 
 struct DeveloperSettingsPage: View {
     @ObservedObject var updater: AppUpdater
-    @ObservedObject private var log = DeveloperLog.shared
+    @ObservedObject var log: DeveloperLog
     var openUpdates: () -> Void
     @State private var tools = DeveloperToolReport()
 
@@ -1611,8 +1612,8 @@ struct DeveloperSettingsPage: View {
             SettingsCard {
                 Toggle("Developer mode", isOn: $updater.developerMode)
                 Text(updater.developerMode
-                     ? "Shorter intervals are for testing only. They appear in Updates."
-                     : "Shows testing update intervals and the latest detection decisions on this Mac.")
+                     ? "Notes stay in memory until you turn this off, clear notes, forget titles or change tracker settings. Shorter update intervals are for testing."
+                     : "Adds testing intervals and keeps recent IDs and lookup errors in memory while enabled.")
                     .font(.callout).foregroundStyle(.secondary)
                 if updater.developerMode {
                     Button("Open Updates", action: openUpdates)
@@ -1620,7 +1621,7 @@ struct DeveloperSettingsPage: View {
             }
             if updater.developerMode {
                 SettingsCard {
-                    SettingsCardHeader(icon: "text.magnifyingglass", title: "Recent decisions", subtitle: "Ids Nuncid kept or could not look up, and why. Ids it ignored are not listed.")
+                    SettingsCardHeader(icon: "text.magnifyingglass", title: "Recent decisions", subtitle: "IDs Nuncid kept or could not look up, and why. Ignored IDs are omitted.")
                     if log.decisions.isEmpty {
                         Text("None yet.").font(.callout).foregroundStyle(.secondary)
                     } else {
@@ -1645,6 +1646,12 @@ struct DeveloperSettingsPage: View {
                     Text("gh · \(tools.gitHub)").font(.callout)
                 }
                 .task(id: updater.developerMode) {
+#if DEBUG
+                    if AutomatedWindowProbe.active {
+                        tools = DeveloperToolReport(paimos: "Installed", profiles: "Two sample profiles", gitHub: "Installed")
+                        return
+                    }
+#endif
                     tools = await DeveloperTools.report()
                 }
             }

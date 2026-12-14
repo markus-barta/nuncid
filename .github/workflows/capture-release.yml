@@ -80,12 +80,14 @@ jobs:
                       if app.poll() is None:
                           app.terminate()
 
-          for pane in ("detection", "markers", "pinned", "appearance", "trackers", "updates", "privacy"):
+          for pane in ("detection", "markers", "pinned", "appearance", "trackers", "updates", "privacy", "developer"):
               for mode in ("light", "dark"):
                   args = [] if pane == "detection" else [f"--settings-{pane}-probe"]
                   if mode == "dark":
                       args.append("--settings-dark-probe")
                   preview(f"{pane}-{mode}", *args, "--settings-capture-probe")
+                  if pane == "developer":
+                      preview(f"developer-enabled-{mode}", *args, "-developer.enabled", "YES", "--settings-capture-probe")
           for zoom in ("30", "100"):
               preview(f"typed-key-{zoom}", "--overlay-probe", "--overlay-typed-key-probe",
                       "--overlay-minimum-stress-probe", "--overlay-zoom-probe", zoom, "--overlay-capture-probe")
