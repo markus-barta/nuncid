@@ -85,28 +85,31 @@ enum AutomatedWindowProbe {
 #endif
 
 @MainActor final class AppState: ObservableObject {
-    @Published var activationPreferences: ActivationPreferences {
+    private let defaults: UserDefaults
+    @Published var explorationPreferences: ExplorationPreferences {
+        didSet { explorationPreferences.persist(defaults: defaults) }
+    }
+    @Published var markerAppearancePreferences: MarkerAppearancePreferences {
+        didSet { markerAppearancePreferences.persist(defaults: defaults) }
+    }
+    @Published var presentationPreferences: PresentationPreferences {
+        didSet { presentationPreferences.persist(defaults: defaults) }
+    }
+    @Published var popupInteractionPreferences: PopupInteractionPreferences {
+        didSet { popupInteractionPreferences.persist(defaults: defaults) }
+    }
+    @Published var inspectHotKey: HotKey? {
         didSet {
-            activationPreferences.persist()
-            if oldValue.mode != activationPreferences.mode {
-                hoverScanningEnabled = false
-                hoverMatchFound = false
-                coordinator?.resetHoverActivation()
-            }
+            NuncidPreferences.save(inspectHotKey, key: "inspectHotKey", defaults: defaults)
+            configureHotKeys()
         }
     }
-    @Published var explorationPreferences = ExplorationPreferences.load() {
-        didSet { explorationPreferences.persist() }
+    @Published var pinHotKey: HotKey? {
+        didSet {
+            NuncidPreferences.save(pinHotKey, key: "pinHotKey", defaults: defaults)
+            configureHotKeys()
+        }
     }
-    @Published var markerAppearancePreferences = MarkerAppearancePreferences.load() {
-        didSet { markerAppearancePreferences.persist() }
-    }
-    @Published var presentationPreferences: PresentationPreferences { didSet { presentationPreferences.persist() } }
-    @Published var popupInteractionPreferences: PopupInteractionPreferences {
-        didSet { popupInteractionPreferences.persist() }
-    }
-    @Published var inspectHotKey: HotKey? { didSet { NuncidPreferences.save(inspectHotKey, key: "inspectHotKey"); configureHotKeys() } }
-    @Published var pinHotKey: HotKey? { didSet { NuncidPreferences.save(pinHotKey, key: "pinHotKey"); configureHotKeys() } }
     @Published var hotKeyError: String?
     let updater = AppUpdater()
     let permissionFlow = ScreenRecordingPermissionFlow()
@@ -124,19 +127,15 @@ enum AutomatedWindowProbe {
     private var aboutWindowController: AboutWindowController?
     private var versionHistoryWindowController: VersionHistoryWindowController?
 
-    init() {
-        ExplorationPreferences.migrateShortcutIfNeeded()
-        let preferences = NuncidPreferences.load()
-        var activation = ActivationPreferences.load()
-        var presentation = PresentationPreferences.load()
-        let popupInteraction = PopupInteractionPreferences.load()
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        ExplorationPreferences.migrateShortcutIfNeeded(defaults: defaults)
+        let preferences = NuncidPreferences.load(defaults: defaults)
+        explorationPreferences = ExplorationPreferences.load(defaults: defaults)
+        markerAppearancePreferences = MarkerAppearancePreferences.load(defaults: defaults)
+        var presentation = PresentationPreferences.load(defaults: defaults)
+        popupInteractionPreferences = PopupInteractionPreferences.load(defaults: defaults)
 #if DEBUG
-        if CommandLine.arguments.contains("--settings-toggle-hover-probe") ||
-            CommandLine.arguments.contains("--menu-hover-inactive-probe") ||
-            CommandLine.arguments.contains("--menu-hover-active-probe") ||
-            CommandLine.arguments.contains("--menu-match-probe") {
-            activation.mode = .toggleHover
-        }
         if CommandLine.arguments.contains("--settings-appearance-stress-probe") {
             presentation = PresentationPreferences(
                 alternativePreviews: 5,
@@ -147,9 +146,7 @@ enum AutomatedWindowProbe {
             )
         }
 #endif
-        activationPreferences = activation
         presentationPreferences = presentation
-        popupInteractionPreferences = popupInteraction
         inspectHotKey = preferences.inspectHotKey
         pinHotKey = preferences.pinHotKey
         screenRecordingGranted = permissionFlow.granted
@@ -252,15 +249,56 @@ enum AutomatedWindowProbe {
         }
 #endif
     }
-    func resetActivation() {
-        inspectHotKey = .inspect
-        activationPreferences = .defaults
+    var detectionIsDefault: Bool {
+        inspectHotKey == .inspect && explorationPreferences == ExplorationPreferences()
+    }
+
+    func resetDetectionDefaults() {
+        if inspectHotKey != .inspect { inspectHotKey = .inspect }
         explorationPreferences = ExplorationPreferences()
     }
     func resetPinHotKey() { pinHotKey = .pin }
     func resetAppearance() { presentationPreferences = .defaults }
 
 #if DEBUG
+    /// Exercise the actual Settings action with a migrated, isolated profile.
+    static func checkDetectionReset() {
+        let suite = "NuncidSelfTests.Restore.\(UUID().uuidString)"
+        guard AutomatedWindowProbe.active, let store = UserDefaults(suiteName: suite) else { Darwin.exit(1) }
+        defer { store.removePersistentDomain(forName: suite) }
+        store.set("dwell", forKey: "activation.mode")
+        store.set("always", forKey: "triggerMode")
+        store.set(false, forKey: "activation.scanFeedbackEnabled")
+        func legacyBytes() -> Data? {
+            let keys = ["activation.mode", "triggerMode", "activation.scanFeedbackEnabled"]
+            let values = keys.compactMap { store.object(forKey: $0) }
+            return try? PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
+        }
+        let before = legacyBytes()
+        let state = AppState(defaults: store)
+        guard before != nil, legacyBytes() == before, state.detectionIsDefault,
+              !state.hoverScanningEnabled, !state.hoverMatchFound else {
+            fputs("self-test failed: old settings changed startup or enabled Restore\n", stderr)
+            Darwin.exit(1)
+        }
+        state.inspectHotKey = nil
+        state.explorationPreferences = .init(hoverMilliseconds: 300, parallelLookups: 1, refreshOnSourceWindowChanges: true)
+        state.hoverScanningEnabled = true
+        state.hoverMatchFound = true
+        guard !state.detectionIsDefault,
+              state.coordinator.checkPinnedReset(state.resetDetectionDefaults),
+              state.hoverScanningEnabled, state.hoverMatchFound, state.detectionIsDefault,
+              state.popupInteractionPreferences.restorePinned,
+              NuncidPreferences.load(defaults: store) == .init(inspectHotKey: .inspect, pinHotKey: .pin),
+              ExplorationPreferences.load(defaults: store) == ExplorationPreferences(),
+              legacyBytes() == before else {
+            fputs("self-test failed: restoring Detection changed a pin, active detection or legacy settings\n", stderr)
+            Darwin.exit(1)
+        }
+        state.checkProbeIsolation()
+        print("Nuncid migrated Detection and pinned reset checks passed")
+    }
+
     func checkProbeIsolation() {
         guard !coordinator.hasActiveTimers,
               !GlobalHotKeyMonitor.Command.allCases.contains(where: hotKeyMonitor.isRegistered),
@@ -629,6 +667,7 @@ enum AutomatedWindowProbe {
             Darwin.exit(0)
         }
         if CommandLine.arguments.contains("--settings-window-self-test") {
+            AppState.checkDetectionReset()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 func settingsWindows() -> [NSWindow] { NSApp.windows.filter { $0.title.contains("Settings") } }
                 guard settingsWindows().isEmpty else {
@@ -1176,16 +1215,15 @@ struct SettingsView: View {
                         confirmDetectionReset = true
                     }
                 }
-                .disabled(state.inspectHotKey == .inspect && state.activationPreferences == .defaults
-                          && state.explorationPreferences == ExplorationPreferences())
+                .disabled(state.detectionIsDefault)
                 .alert("Restore detection defaults?", isPresented: $confirmDetectionReset) {
                     Button("Cancel", role: .cancel) {}
                     Button("Restore Defaults") {
-                        state.resetActivation()
+                        state.resetDetectionDefaults()
                         recorderFeedback = .success("Detection defaults restored.")
                     }
                 } message: {
-                    Text("The shortcut will return to \(HotKey.inspect.label). Activation, hover delay, parallel lookups and window refresh will return to their defaults.")
+                    Text("The shortcut will return to \(HotKey.inspect.label). Hover delay, parallel lookups and window refresh will return to their defaults. Detection and pinned cards stay as they are.")
                 }
             }
         }

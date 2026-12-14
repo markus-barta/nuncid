@@ -97,23 +97,14 @@ enum MenuBarClickRouter {
                 return true
             },
         ])
-        state.$activationPreferences
-            .combineLatest(state.$hoverScanningEnabled, state.$hoverMatchFound, state.updater.$state)
-            .sink { [weak self] preferences, hoverEnabled, matchFound, updateState in
-                self?.refreshIcon(
-                    mode: preferences.mode,
-                    hoverEnabled: hoverEnabled,
-                    matchFound: matchFound,
-                    updateReady: updateState == .ready
-                )
+        state.$hoverScanningEnabled
+            .combineLatest(state.$hoverMatchFound, state.updater.$state)
+            .sink { [weak self] hoverEnabled, matchFound, updateState in
+                guard let button = self?.statusItem.button else { return }
+                MenuBarIconPresentation.apply(to: button, hoverEnabled: hoverEnabled,
+                                              matchFound: matchFound, updateReady: updateState == .ready)
             }
             .store(in: &cancellables)
-        refreshIcon(
-            mode: state.activationPreferences.mode,
-            hoverEnabled: state.hoverScanningEnabled,
-            matchFound: state.hoverMatchFound,
-            updateReady: state.updater.state == .ready
-        )
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
@@ -233,17 +224,6 @@ enum MenuBarClickRouter {
         item.target = target
         menu.addItem(item)
         return item
-    }
-
-    private func refreshIcon(
-        mode: HoverActivationMode,
-        hoverEnabled: Bool,
-        matchFound: Bool,
-        updateReady: Bool
-    ) {
-        guard let button = statusItem.button else { return }
-        MenuBarIconPresentation.apply(to: button, mode: .toggleHover,
-                                      hoverEnabled: hoverEnabled, matchFound: matchFound, updateReady: updateReady)
     }
 
 #if DEBUG

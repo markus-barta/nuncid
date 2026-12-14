@@ -1,109 +1,14 @@
 import AppKit
 import Foundation
 
-private enum LegacyActivationMode: String {
-    case off, dwell, option
-}
-
-enum HoverActivationMode: String, CaseIterable, Identifiable, Codable {
-    case off
-    case toggleHover
-    case pressToScan
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .off: return "Off"
-        case .toggleHover: return "Toggle Hover"
-        case .pressToScan: return "Press to Scan"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .off: return "The activation shortcut does nothing."
-        case .toggleHover: return "Press the shortcut to turn hover scanning on or off. Each new pointer location scans once."
-        case .pressToScan: return "Press the shortcut for one scan beneath the pointer."
-        }
-    }
-}
-
-enum ActivationShortcutAction: Equatable {
-    case none
-    case toggleHover
-    case scanOnce
-}
-
-enum ActivationShortcutPolicy {
-    static func action(for mode: HoverActivationMode) -> ActivationShortcutAction {
-        switch mode {
-        case .off: return .none
-        case .toggleHover: return .toggleHover
-        case .pressToScan: return .scanOnce
-        }
-    }
-}
-
 enum HoverMenuBarState: Equatable {
     case inactive
     case active
     case matchFound
 
-    static func resolve(mode: HoverActivationMode, hoverEnabled: Bool, matchFound: Bool) -> HoverMenuBarState {
-        guard mode == .toggleHover, hoverEnabled else { return .inactive }
+    static func resolve(hoverEnabled: Bool, matchFound: Bool) -> HoverMenuBarState {
+        guard hoverEnabled else { return .inactive }
         return matchFound ? .matchFound : .active
-    }
-}
-
-struct ActivationPreferences: Equatable {
-    static let defaults = ActivationPreferences(
-        mode: .pressToScan,
-        scanFeedbackEnabled: true
-    )
-
-    var mode: HoverActivationMode
-    var scanFeedbackEnabled: Bool
-
-    /// Downgrade compatibility for builds that still read `triggerMode`.
-    private var legacyMode: LegacyActivationMode {
-        switch mode {
-        case .off: return .off
-        case .toggleHover: return .dwell
-        case .pressToScan: return .option
-        }
-    }
-
-    static func load(defaults: UserDefaults = .standard) -> ActivationPreferences {
-        let prefix = "activation."
-        let storedMode = defaults.string(forKey: prefix + "mode")
-            ?? defaults.string(forKey: "triggerMode")
-        let value = ActivationPreferences(
-            mode: migratedMode(from: storedMode),
-            scanFeedbackEnabled: defaults.object(forKey: prefix + "scanFeedbackEnabled") == nil ? true : defaults.bool(forKey: prefix + "scanFeedbackEnabled")
-        )
-        value.persist(defaults: defaults)
-        return value
-    }
-
-    static func migratedMode(from rawValue: String?) -> HoverActivationMode {
-        switch rawValue {
-        case HoverActivationMode.off.rawValue:
-            return .off
-        case HoverActivationMode.toggleHover.rawValue, "dwell", "continuous", "always":
-            return .toggleHover
-        case HoverActivationMode.pressToScan.rawValue, "hold", "option":
-            return .pressToScan
-        default:
-            return Self.defaults.mode
-        }
-    }
-
-    func persist(defaults: UserDefaults = .standard) {
-        let prefix = "activation."
-        defaults.set(mode.rawValue, forKey: prefix + "mode")
-        defaults.set(scanFeedbackEnabled, forKey: prefix + "scanFeedbackEnabled")
-        defaults.set(legacyMode.rawValue, forKey: "triggerMode")
     }
 }
 

@@ -546,40 +546,41 @@ private actor ResolverConcurrencyProbe {
             button.appearance = appearance
             for highlighted in [false, true] {
                 button.highlight(highlighted)
-                for mode in HoverActivationMode.allCases {
-                    for hover in [false, true] {
-                        for found in [false, true] {
-                            button.contentTintColor = .systemRed
-                            MenuBarIconPresentation.apply(to: button, mode: mode,
-                                                          hoverEnabled: hover, matchFound: found)
-                            guard button.image?.isTemplate == true,
-                                  button.contentTintColor == nil,
-                                  button.appearance === appearance,
-                                  button.isEnabled,
-                                  button.accessibilityLabel()?.hasPrefix("Nuncid,") == true else {
-                                fputs("self-test failed: native menu-bar template appearance\n", stderr); exit(1)
-                            }
-                            let ordinaryLabel = button.accessibilityLabel()
-                            MenuBarIconPresentation.apply(to: button, mode: mode,
-                                hoverEnabled: hover, matchFound: found, updateReady: true)
-                            guard button.image?.isTemplate == true, button.image?.size == NSSize(width: 20, height: 18),
-                                  button.contentTintColor == nil, button.appearance === appearance, button.isEnabled,
-                                  button.accessibilityLabel()?.hasPrefix((ordinaryLabel ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))) == true,
-                                  button.accessibilityLabel()?.contains("update ready") == true,
-                                  button.toolTip?.contains("Restart to Update") == true else {
-                                fputs("self-test failed: update arrow retains native icon and access to install action\n", stderr); exit(1)
-                            }
-                            MenuBarIconPresentation.apply(to: button, mode: mode, hoverEnabled: hover, matchFound: found)
-                            guard button.accessibilityLabel() == ordinaryLabel, button.toolTip?.contains("Update ready") == false else {
-                                fputs("self-test failed: clearing readiness removes update badge accessibility state\n", stderr); exit(1)
-                            }
+                for hover in [false, true] {
+                    for found in [false, true] {
+                        button.contentTintColor = .systemRed
+                        MenuBarIconPresentation.apply(to: button,
+                                                      hoverEnabled: hover, matchFound: found)
+                        let expected = hover ? (found ? "Nuncid, detection on, ticket found" : "Nuncid, detection on")
+                                             : "Nuncid, detection off."
+                        guard button.image?.isTemplate == true,
+                              button.contentTintColor == nil,
+                              button.appearance === appearance,
+                              button.isEnabled,
+                              button.accessibilityLabel()?.hasPrefix(expected) == true,
+                              button.accessibilityLabel()?.contains("ticket found") == (hover && found) else {
+                            fputs("self-test failed: native menu-bar template appearance\n", stderr); exit(1)
+                        }
+                        let ordinaryLabel = button.accessibilityLabel()
+                        MenuBarIconPresentation.apply(to: button,
+                            hoverEnabled: hover, matchFound: found, updateReady: true)
+                        guard button.image?.isTemplate == true, button.image?.size == NSSize(width: 20, height: 18),
+                              button.contentTintColor == nil, button.appearance === appearance, button.isEnabled,
+                              button.accessibilityLabel()?.hasPrefix((ordinaryLabel ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))) == true,
+                              button.accessibilityLabel()?.contains("update ready") == true,
+                              button.toolTip?.contains("Restart to Update") == true else {
+                            fputs("self-test failed: update arrow retains native icon and access to install action\n", stderr); exit(1)
+                        }
+                        MenuBarIconPresentation.apply(to: button, hoverEnabled: hover, matchFound: found)
+                        guard button.accessibilityLabel() == ordinaryLabel, button.toolTip?.contains("Update ready") == false else {
+                            fputs("self-test failed: clearing readiness removes update badge accessibility state\n", stderr); exit(1)
                         }
                     }
                 }
             }
         }
         button.appearance = nil
-        MenuBarIconPresentation.apply(to: button, mode: .pressToScan, hoverEnabled: false, matchFound: false)
+        MenuBarIconPresentation.apply(to: button, hoverEnabled: false, matchFound: false)
         guard button.appearance == nil, button.contentTintColor == nil else {
             fputs("self-test failed: status icon inherits menu-bar appearance\n", stderr); exit(1)
         }
@@ -660,30 +661,19 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: tracker routing\n", stderr)
             exit(1)
         }
-        guard HoverActivationMode.allCases.map(\.title) == ["Off", "Toggle Hover", "Press to Scan"],
-              ActivationShortcutPolicy.action(for: .off) == .none,
-              ActivationShortcutPolicy.action(for: .toggleHover) == .toggleHover,
-              ActivationShortcutPolicy.action(for: .pressToScan) == .scanOnce,
-              HoverMenuBarState.resolve(mode: .toggleHover, hoverEnabled: false, matchFound: true) == .inactive,
-              HoverMenuBarState.resolve(mode: .toggleHover, hoverEnabled: true, matchFound: false) == .active,
-              HoverMenuBarState.resolve(mode: .toggleHover, hoverEnabled: true, matchFound: true) == .matchFound,
-              HoverMenuBarState.resolve(mode: .pressToScan, hoverEnabled: true, matchFound: true) == .inactive else {
-            fputs("self-test failed: activation shortcut and menu bar state policy\n", stderr)
-            exit(1)
-        }
         let emittedHoverStates = [
             (false, false),
+            (false, true),
             (true, false),
             (true, true),
             (true, false),
         ].map { hoverEnabled, matchFound in
             HoverMenuBarState.resolve(
-                mode: .toggleHover,
                 hoverEnabled: hoverEnabled,
                 matchFound: matchFound
             )
         }
-        guard emittedHoverStates == [.inactive, .active, .matchFound, .active] else {
+        guard emittedHoverStates == [.inactive, .inactive, .active, .matchFound, .active] else {
             fputs("self-test failed: emitted hover state drives the current menu bar icon\n", stderr)
             exit(1)
         }
@@ -1084,34 +1074,35 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: pinned ticket context\n", stderr)
             exit(1)
         }
-        var activation = ActivationPreferences.defaults
-        activation.mode = .toggleHover
-        activation.scanFeedbackEnabled = false
-        activation.persist(defaults: defaults)
-        guard ActivationPreferences.load(defaults: defaults) == activation else {
-            fputs("self-test failed: activation preference persistence\n", stderr)
-            exit(1)
-        }
-        for (legacy, expected) in [("dwell", HoverActivationMode.toggleHover), ("continuous", .toggleHover), ("always", .toggleHover), ("option", .pressToScan), ("hold", .pressToScan), ("off", .off)] {
-            let migrationSuite = "NuncidSelfTests.Migration.\(legacy).\(UUID().uuidString)"
-            guard let migrationDefaults = UserDefaults(suiteName: migrationSuite) else { exit(1) }
-            migrationDefaults.set(legacy, forKey: legacy == "always" || legacy == "option" ? "triggerMode" : "activation.mode")
-            let migrated = ActivationPreferences.load(defaults: migrationDefaults)
-            guard migrated.mode == expected,
-                  migrationDefaults.string(forKey: "activation.mode") == expected.rawValue else {
-                fputs("self-test failed: legacy activation migration \(legacy)\n", stderr); exit(1)
+        // A stored activation.mode wins even when unrecognized. Only an
+        // explicit Off disables the old shortcut, and only on first upgrade.
+        let migrations: [(String?, String?, Bool)] = [
+            (nil, nil, false), (nil, "off", true), ("off", "always", true),
+            ("toggleHover", "off", false), ("pressToScan", "off", false),
+            ("dwell", nil, false), ("continuous", nil, false), ("hold", nil, false),
+            (nil, "always", false), (nil, "option", false), ("unknown", "off", false)
+        ]
+        for (mode, trigger, disabled) in migrations {
+            let name = "NuncidSelfTests.Migration.\(UUID().uuidString)"
+            guard let store = UserDefaults(suiteName: name) else { exit(1) }
+            defer { store.removePersistentDomain(forName: name) }
+            store.set(mode, forKey: "activation.mode")
+            store.set(trigger, forKey: "triggerMode")
+            NuncidPreferences.save(customInspect, key: "inspectHotKey", defaults: store)
+            ExplorationPreferences.migrateShortcutIfNeeded(defaults: store)
+            guard NuncidPreferences.load(defaults: store).inspectHotKey == (disabled ? nil : customInspect),
+                  store.bool(forKey: "exploration.shortcutsMigrated"),
+                  store.string(forKey: "activation.mode") == mode,
+                  store.string(forKey: "triggerMode") == trigger,
+                  store.object(forKey: "activation.scanFeedbackEnabled") == nil else {
+                fputs("self-test failed: legacy shortcut precedence or rollback data\n", stderr); exit(1)
             }
-            migrationDefaults.removePersistentDomain(forName: migrationSuite)
-            migrationDefaults.synchronize()
+            NuncidPreferences.save(f19, key: "inspectHotKey", defaults: store)
+            ExplorationPreferences.migrateShortcutIfNeeded(defaults: store)
+            guard NuncidPreferences.load(defaults: store).inspectHotKey == f19 else {
+                fputs("self-test failed: upgrade overwrote a new shortcut\n", stderr); exit(1)
+            }
         }
-        let corruptSuite = "NuncidSelfTests.CorruptActivation.\(UUID().uuidString)"
-        guard let corruptDefaults = UserDefaults(suiteName: corruptSuite) else { exit(1) }
-        corruptDefaults.set("not-a-mode", forKey: "activation.mode")
-        guard ActivationPreferences.load(defaults: corruptDefaults).mode == ActivationPreferences.defaults.mode else {
-            fputs("self-test failed: corrupt activation mode fallback\n", stderr); exit(1)
-        }
-        corruptDefaults.removePersistentDomain(forName: corruptSuite)
-        corruptDefaults.synchronize()
         let stableAnchor = ScanFeedbackAnchor(
             literal: "GLINT-24",
             bounds: CGRect(x: 120.1, y: 340.1, width: 72.1, height: 18.1)
