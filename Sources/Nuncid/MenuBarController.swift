@@ -174,6 +174,9 @@ enum MenuBarClickRouter {
         }
         menu.addItem(.separator())
 
+        if !state.hoverScanningEnabled {
+            addActionItem("Look Up a Ticket…", to: menu) { [weak state] in state?.performManualLookup() }
+        }
         if !state.canDetect {
             addActionItem(state.permissionFlow.menuActionTitle, to: menu) { [weak state] in state?.requestScreenRecording() }
             if state.permissionFlow.restartRequired {
@@ -188,6 +191,26 @@ enum MenuBarClickRouter {
     }
 
 #if DEBUG
+    func checkManualCommand() {
+        let menu = makeMenu()
+        let restore = state.popupInteractionPreferences.restorePinned
+        guard let index = menu.items.firstIndex(where: { $0.title == "Look Up a Ticket…" }),
+              menu.items[index].isEnabled, menu.items[index].keyEquivalent.isEmpty else {
+            fputs("self-test failed: missing manual lookup action\n", stderr)
+            Darwin.exit(1)
+        }
+        menu.performActionForItem(at: index)
+        let report = state.explorationDebugSnapshot()
+        guard report["pinned"] as? Bool == true, report["cardVisible"] as? Bool == true,
+              report["detectionEnabled"] as? Bool == false, report["active"] as? Bool == false,
+              report["workers"] as? Int == 0, report["remainingTiles"] as? Int == 0,
+              state.popupInteractionPreferences.restorePinned == restore else {
+            fputs("self-test failed: manual menu action started scanning or changed a preference\n", stderr)
+            Darwin.exit(1)
+        }
+        state.checkProbeIsolation()
+    }
+
     func debugMenuReport() -> String {
         let menu = makeMenu()
         let screen = statusItem.button?.window?.screen

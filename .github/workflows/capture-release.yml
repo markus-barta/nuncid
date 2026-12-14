@@ -160,6 +160,12 @@ jobs:
               check_status("empty", empty, zoom)
               for mode in ("light", "dark"):
                   flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
+                  name = f"manual-lookup-{mode}-{zoom}"
+                  preview(name, "--overlay-layout-probe", "--overlay-minimum-stress-probe",
+                          "--overlay-zoom-probe", zoom, *flags, "--manual-lookup-capture-probe")
+                  manual = json.loads((output / f"{name}.json").read_text())
+                  check_status(name, manual, zoom)
+                  compare(empty, manual, ("close", "navigation", "pin", "zoom"))
                   for action in ("confirm-project", "replaced-project", "tracker-choice", "changed-owner"):
                       name = f"{action}-{mode}-{zoom}"
                       args = [f"--overlay-{action}-probe", *flags]

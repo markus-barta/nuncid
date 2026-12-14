@@ -167,9 +167,6 @@ enum LookupSourceLifecyclePolicy {
         overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         connectNavigation()
         exploration.onPauseRequested = { [weak self] in self?.publishDetectionState(activity: "Detection paused · Waiting for capture access/display") }
-        exploration.onStateChange = { [weak self] _, found, activity in
-            self?.publishDetectionState(found: found, activity: activity)
-        }
         overlay.onTogglePin = { [weak self] in self?.togglePinFromOverlay() }
         overlay.onScrollActivityChange = { [weak self] in self?.updatePointerTimer() }
         overlay.onPinStateChange = { [weak self] pinned in
@@ -187,6 +184,9 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func connectNavigation() {
+        exploration.onStateChange = { [weak self] _, found, activity in
+            self?.publishDetectionState(found: found, activity: activity)
+        }
         overlay.onSelectionChange = { [weak self] line in
             self?.syncSelectionContext()
             self?.activity.selectionChanged(to: line)
@@ -212,6 +212,10 @@ enum LookupSourceLifecyclePolicy {
 
 #if DEBUG
     var hasActiveTimers: Bool { timers.permission != nil || timers.pointer != nil }
+    func captureManualLookup(to url: URL) {
+        guard overlay.debugOnProbeDisplay, overlay.isActive, !overlay.debugPermissionGuideVisible else { Darwin.exit(1) }
+        overlay.captureProbe(to: url)
+    }
 #endif
 
     func start() {
@@ -458,6 +462,8 @@ enum LookupSourceLifecyclePolicy {
         guard notes.errors.count == 1 else { return ["fresh errors unavailable after profile edit"] }
         guard await coordinator.clearCache(defaults: defaults, notes: notes).value else { return ["Forget failed"] }
         guard notes.errors.isEmpty, notes.batch(for: afterEdit) == nil else { return ["Forget retained notes"] }
+        let manualFailures = await checkManualLookup()
+        guard manualFailures.isEmpty else { return manualFailures }
         let refreshFailures = await checkProjectRefresh(near: center)
         guard refreshFailures.isEmpty else { return refreshFailures }
         let navigationFailures = await checkEntryCancellation(near: center, defaults: defaults)
@@ -465,6 +471,94 @@ enum LookupSourceLifecyclePolicy {
         let pasteFailures = await checkPaste(near: center, defaults: defaults)
         guard pasteFailures.isEmpty else { return pasteFailures }
         return await checkManualRetry(near: center, defaults: defaults)
+    }
+
+    private static func checkManualLookup() async -> [String] {
+        let suite = "NuncidSelfTests.ManualLookup.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["missing manual lookup fixture"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = TrackerDirectory.shared
+        let saved = (directory.connections, directory.projects)
+        defer { directory.replace(connections: saved.0, projects: saved.1, persist: false) }
+        let owners = [Tracker.ppm, .pma].map { ProjectDescriptor(key: "SHARED", name: "Synthetic", aliases: [], tracker: $0) }
+        directory.replace(connections: TrackerConnection.defaults, projects: owners, persist: false)
+        actor Reads {
+            var sent: [CandidateSpec] = []
+            func read(_ spec: CandidateSpec) -> TicketLine? {
+                sent.append(spec)
+                guard case let .issue(tracker, key) = spec else { return nil }
+                return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
+            }
+        }
+        for access in [ScreenRecordingAccess.missing, .stale, .unconfirmed, .ready] {
+            let reads = Reads()
+            let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await reads.read($0) }),
+                                                defaults: defaults)
+            let flow = ScreenRecordingPermissionFlow(granted: access != .missing, appURL: nil)
+            flow.record(preflightGranted: access != .missing, access: access)
+            if access == .unconfirmed { flow.settingsOpened() } // restart required
+            let overlay = coordinator.overlay
+            overlay.configurePermissionGuide(flow)
+            var pasteReads = 0, pinWrites = 0
+            overlay.debugSetPasteReader { pasteReads += 1; return "SHARED-99" }
+            overlay.onPinStateChange = { _ in pinWrites += 1 }
+            overlay.onInput = { [weak coordinator] in coordinator?.handleInput($0) }
+            defer { overlay.hide() }
+            let captures = LookupSourceSnapshot.captureCount
+            coordinator.performManualLookup()
+            guard overlay.debugOnProbeDisplay, overlay.isSticky, overlay.isActive,
+                  !overlay.debugPermissionGuideVisible, !coordinator.detection.enabled,
+                  !coordinator.exploration.isActive, !coordinator.hasActiveTimers,
+                  !coordinator.exploration.automaticEnabled, flow.access == access,
+                  pinWrites == 0, pasteReads == 0, await reads.sent.isEmpty else {
+                return ["manual open changed access, input, preferences or scanning"]
+            }
+            coordinator.handleInput(.letters("shared"))
+            coordinator.handleInput(.hyphen)
+            coordinator.handleInput(.digits("42"))
+            coordinator.performManualLookup()
+            guard overlay.debugInput == "SHARED-42", overlay.debugReturn(), overlay.debugReturn(release: true),
+                  let choice = overlay.debugChoice, choice.key == "SHARED-42", choice.highlighted == nil else {
+                return ["manual lookup lost its draft or skipped routing"]
+            }
+            coordinator.performManualLookup()
+            guard overlay.debugChoice?.id == choice.id, await reads.sent.isEmpty, overlay.debugChoiceKey(125),
+                  overlay.debugReturn(), overlay.debugReturn(release: true) else { return ["manual choice changed"] }
+            await coordinator.editTask?.value
+            coordinator.performManualLookup()
+            guard overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
+                  await reads.sent == [.issue(tracker: .ppm, key: "SHARED-42")], pinWrites == 0, pasteReads == 0,
+                  LookupSourceSnapshot.captureCount == captures, !coordinator.exploration.automaticEnabled else {
+                return ["manual result or lookup scope changed"]
+            }
+            // Exercise the UI transition without invoking macOS permission or capture APIs.
+            coordinator.detection.toggle()
+            coordinator.publishDetectionState(activity: "Detection on")
+            coordinator.performManualLookup()
+            guard overlay.debugPermissionGuideVisible == flow.needsGuidance else {
+                return ["a stale menu action hid the normal permission guide"]
+            }
+            coordinator.closePinned()
+            guard !overlay.isVisible else { return ["manual lookup did not close"] }
+            coordinator.performManualLookup()
+            guard overlay.debugOnProbeDisplay, overlay.isVisible, overlay.isSticky, overlay.isActive,
+                  !overlay.debugPermissionGuideVisible, overlay.selectedLine == nil,
+                  overlay.debugInput == nil, !coordinator.detection.enabled else {
+                return ["manual lookup did not reopen cleanly"]
+            }
+            if flow.needsGuidance {
+                coordinator.closePinned()
+                coordinator.performPinCommand() // No app state in this fixture, so no system prompt.
+                guard overlay.debugPermissionGuideVisible else { return ["missing pin access guide"] }
+                coordinator.performManualLookup()
+                guard !overlay.debugPermissionGuideVisible, overlay.debugVisibleStatus == "Look up a ticket",
+                      overlay.isActive, flow.needsGuidance, !coordinator.detection.enabled,
+                      pasteReads == 0, await reads.sent.count == 1 else {
+                    return ["manual lookup retained an access warning or started an extra read"]
+                }
+            }
+        }
+        return []
     }
 
     private static func checkProjectRefresh(near center: CGPoint) async -> [String] {
@@ -1387,6 +1481,12 @@ enum LookupSourceLifecyclePolicy {
         toggleDetection(at: target ?? NSEvent.mouseLocation, waitForTarget: false)
     }
 
+    func performManualLookup() {
+        // A menu may be kept open while a global shortcut toggles detection.
+        guard !detection.enabled else { return }
+        overlay.openManualLookup()
+    }
+
     func performPinCommand() {
         let state = PanelInteractionState(visible: overlay.isVisible, pinned: overlay.isSticky, focused: overlay.isActive)
         let action = PinCommandPolicy.action(for: state)
@@ -1406,12 +1506,14 @@ enum LookupSourceLifecyclePolicy {
         case .openPinned:
             resetEditing()
         }
-        overlay.openPinned()
         guard appState?.canDetect == true else {
-            overlay.showPinnedStatus(appState?.permissionFlow.blockedStatus ?? "Screen Recording required")
+            // The permission guide owns the access warning. Keep the card
+            // underneath usable if the user switches to manual entry.
+            overlay.openPinned(status: "Look up a ticket")
             appState?.requestScreenRecording()
             return
         }
+        overlay.openPinned()
         if !detection.enabled { performInspectCommand() }
     }
 
