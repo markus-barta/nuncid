@@ -58,6 +58,32 @@ enum ScreenReferenceChecks {
             "https://user:pass@aeon.barta.cm/p/NUNCID/NUNCID-111"
         ] {
             check(classify(link).flatMap(\.lookupSpecs).isEmpty, "unsupported or nested endpoint URL does not dispatch: \(link)")
+            if case .rejected = ScreenReferenceClassifier.paste(link) { continue }
+            failures.append("a pasted unsupported link must never turn into a key")
+        }
+        let paste = ScreenReferenceClassifier.paste
+        check(paste("  sample-007\n") == .issue(project: "SAMPLE", number: 7, tracker: nil), "plain pasted key")
+        for value in ["#42", "42"] {
+            check(paste(value) == .issue(project: nil, number: 42, tracker: nil), "deliberate pinned number")
+        }
+        check(paste("https://pm.barta.cm/p/custom/custom-42/?view=brief#details")
+            == .issue(project: "CUSTOM", number: 42, tracker: .ppm), "pasted alias with query")
+        let pastedPull = ScreenReferenceClassifier.Paste.github(.pullRequest(number: 7, repo: "example/project"))
+        let run = ScreenReferenceClassifier.Paste.github(.workflowRun(id: 8, repo: "example/project"))
+        check(paste("gh pr view 7 -Rexample/project") == pastedPull && paste("https://github.com/example/project/pull/7/files") == pastedPull,
+              "pasted PR command and link")
+        check(paste("gh run view 8 --repo example/project --attempt 2") == run
+            && paste("https://github.com/example/project/actions/runs/8/job/123") == run, "pasted run command and link")
+        for bad in ["0", "#0", "SAMPLE-0", "SAMPLE-1 SAMPLE-2", "#2 3", "7.0.2", "issue_id: 7",
+                    "https://pm.barta.cm/issues/CUSTOM-42!", "pm.barta.cm/issues/CUSTOM-42",
+                    "https://pm.barta.cm/issues/CUSTOM-42?next=https://pm.barta.cm/issues/CUSTOM-43",
+                    "https://pm.barta.cm/issues/CUSTOM-42 https://github.com/example/project/pull/7",
+                    "https://pm.barta.cm//issues/CUSTOM-42", "https://pm.barta.cm:/issues/CUSTOM-42",
+                    "https://pm.barta.cm/%2F/issues/CUSTOM-42", "gh pr view 7 -Rexample/project --json",
+                    "gh pr view 7", "gh pr view 7 -Rexample/project CUSTOM-42", "gh pr view 7 -Rexample/a; gh run view 8 -Rexample/b",
+                    "https://github.com/example/project/pull/7/extra", "CUSTOM-42" + String(repeating: " ", count: 2_049)] {
+            if case .rejected = paste(bad) { continue }
+            failures.append("invalid or mixed paste must not look up a fragment")
         }
         let clippedAEON = OCRContextFragment(text: "https://aeon.barta.cm/p/NUNCID/NUNCID-111", lineIndex: 0, order: 0, endClipped: true)
         check(ScreenReferenceClassifier.classify(.init(fragments: [clippedAEON])).flatMap(\.lookupSpecs).isEmpty, "clipped AEON link does not dispatch")

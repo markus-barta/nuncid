@@ -238,6 +238,63 @@ enum LookupSourceLifecyclePolicy {
                "pinnedProject", "pinnedNumber"].allSatisfy({ defaults.object(forKey: $0) == nil }) else {
             return ["changing trackers must clear cached titles, hints and old per-app history"]
         }
+        return await checkPaste(near: center, defaults: defaults)
+    }
+
+    private static func checkPaste(near center: CGPoint, defaults: UserDefaults) async -> [String] {
+        // Intercept the request at the resolver's read boundary, before any
+        // tracker command. No probe may inherit the operator's connections.
+        actor Requests {
+            var sent: [CandidateSpec] = []
+            func read(_ spec: CandidateSpec) -> TicketLine? {
+                sent.append(spec)
+                guard case let .issue(tracker, key) = spec else { return nil }
+                return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
+            }
+        }
+        let shared = TrackerDirectory.shared
+        let saved = (shared.connections, shared.projects)
+        defer { shared.replace(connections: saved.0, projects: saved.1, persist: false) }
+        let owners = [Tracker.ppm, .pma].map { ProjectDescriptor(key: "SHARED", name: "Synthetic", aliases: [], tracker: $0) }
+        shared.replace(connections: TrackerConnection.defaults, projects: owners, persist: false)
+        let requests = Requests()
+        let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await requests.read($0) }))
+        coordinator.overlay.showExploration([], status: "Paste", near: center)
+        defer { coordinator.overlay.hide() }
+        var expected: [CandidateSpec] = []
+        for (link, tracker, key) in [
+            ("https://pm.augmentoring.com/issues/SHARED-62", Tracker.pma, "SHARED-62"),
+            ("https://aeon.barta.cm/p/SHARED/SHARED-62", .ppm, "SHARED-62"),
+            ("https://paimos.agm.ng/issues/NEW-63", .pma, "NEW-63"),
+            ("https://pm.barta.cm/issues/NEW-64", .ppm, "NEW-64")
+        ] {
+            coordinator.applyPaste(link, defaults: defaults)
+            await coordinator.editTask?.value
+            expected.append(.issue(tracker: tracker, key: key))
+            guard await requests.sent == expected, coordinator.overlay.selectedLine?.key == key,
+                  coordinator.overlay.selectedLine?.source == tracker.rawValue else {
+                return ["paste must request and display only the chosen profile"]
+            }
+        }
+        let ambiguous = TrackerConnection.defaults.map {
+            TrackerConnection(tracker: $0.tracker, endpoints: $0.endpoints + ["https://shared.example"])
+        }
+        shared.replace(connections: ambiguous, projects: owners, persist: false)
+        for link in ["https://shared.example/issues/SHARED-69", "https://unknown.example/issues/SHARED-70", "https://pm.barta.cm/p/OTHER/SHARED-71",
+                     "SHARED-72 https://pm.barta.cm/issues/SHARED-73"] {
+            // Both events run on MainActor before the scheduled edit can start.
+            coordinator.handleInput(.digits("74"))
+            guard let pending = coordinator.editTask else { return ["typed lookup not scheduled"] }
+            coordinator.applyPaste(link, defaults: defaults)
+            guard pending.isCancelled, coordinator.editTask == nil, !coordinator.editState.hasInput else {
+                pending.cancel()
+                coordinator.resetEditing()
+                return ["invalid paste must cancel the pending typed lookup"]
+            }
+            await pending.value
+            guard await requests.sent == expected else { return ["invalid paste issued a request"] }
+        }
+
         return []
     }
 
@@ -596,18 +653,26 @@ enum LookupSourceLifecyclePolicy {
         resolveDirect(project: project, number: number)
     }
 
-    private func applyPaste(_ raw: String) {
-        let typed = ScreenReferenceClassifier.classify(OCRContextInput(lines: [raw])).filter {
-            $0.isVisibleCandidate && ($0.category == .workflowRun || $0.category == .pullRequest)
-        }
-        if !typed.isEmpty {
-            guard typed.count == 1, let reference = typed.first else {
-                overlay.setInput("Paste one complete reference at a time"); return
+    private func applyPaste(_ raw: String, defaults: UserDefaults = .standard) {
+        resetEditing()
+        switch ScreenReferenceClassifier.paste(raw) {
+        case let .rejected(message):
+            overlay.setInput(message)
+        case let .issue(project, number, tracker):
+            let key = project ?? currentProject
+            let descriptor = ProjectDescriptor.known.first(where: { $0.key == key })
+                ?? ProjectDescriptor(key: key, name: key, aliases: [],
+                                     tracker: CandidatePlanner.tracker(for: key, context: .load(defaults: defaults)))
+            resolveDirect(project: descriptor, number: number, explicitTracker: tracker, defaults: defaults)
+        case let .github(spec):
+            let label: String
+            switch spec {
+            case let .pullRequest(number, _): label = "PR \(number)"
+            case let .workflowRun(id, _): label = "Run \(id)"
+            case .issue: return
             }
-            guard let spec = reference.spec else { overlay.setInput(reference.reason); return }
-            resetEditing(); directGeneration += 1
             let generation = directGeneration
-            overlay.setInput("Checking \(reference.category.title) \(reference.token.raw)…")
+            overlay.setInput("Checking \(label)…")
             editTask = Task { [weak self] in
                 guard let self else { return }
                 let line = await resolver.resolve(spec)
@@ -616,36 +681,14 @@ enum LookupSourceLifecyclePolicy {
                     overlay.replacePinnedResults([line], selecting: line.key)
                     overlay.setInput(nil); appState?.activity = line.title
                 } else {
-                    overlay.showPinnedStatus("No verified match for \(reference.token.raw)")
+                    overlay.showPinnedStatus("No verified match for \(label)")
                     appState?.activity = "No match"
                 }
             }
-            return
-        }
-        if raw.range(of: #"(?i)\bgh\b|/actions/runs/|/pull/|\b(?:issue_id|user_id|reference_count)\s*[\"']?\s*:"#, options: .regularExpression) != nil {
-            overlay.setInput("Paste a complete supported reference with its repository; internal IDs are not ticket keys")
-            return
-        }
-        guard let token = TokenParser.parse([raw.uppercased()]).first else {
-            overlay.setInput("Paste did not contain a ticket"); NSSound.beep(); return
-        }
-        switch token.kind {
-        case let .issueKey(project, number):
-            PinnedTicketContext(project: project, number: number).persist()
-            let descriptor = ProjectDescriptor.known.first(where: { $0.key == project })
-                ?? ProjectDescriptor(key: project, name: project, aliases: [], tracker: CandidatePlanner.tracker(for: project, context: .load()))
-            resetEditing(); resolveDirect(project: descriptor, number: number)
-        case let .hashNumber(number), let .bareNumber(number):
-            PinnedTicketContext(project: currentProject, number: number).persist()
-            let descriptor = ProjectDescriptor.known.first(where: { $0.key == currentProject })
-                ?? ProjectDescriptor(key: currentProject, name: currentProject, aliases: [], tracker: ResolutionContext.load().lastSeenTracker)
-            resetEditing(); resolveDirect(project: descriptor, number: number)
-        case .version:
-            overlay.setInput("Paste did not contain a ticket"); NSSound.beep()
         }
     }
 
-    private func resolveDirect(project: ProjectDescriptor, number: Int,
+    private func resolveDirect(project: ProjectDescriptor, number: Int, explicitTracker: Tracker? = nil,
                                directory: TrackerDirectory = .shared, defaults: UserDefaults = .standard) {
         notePinnedEditing()
         editTask?.cancel(); directGeneration += 1
@@ -653,7 +696,8 @@ enum LookupSourceLifecyclePolicy {
         let key = "\(project.key)-\(number)"
         PinnedTicketContext(project: project.key, number: number).persist(defaults: defaults)
         overlay.setInput(key); appState?.activity = "Resolving \(key)…"
-        let trackers = directory.routes(for: project.key, preferred: project.tracker, allowUndiscovered: true)
+        let trackers = explicitTracker.map { [$0] }
+            ?? directory.routes(for: project.key, preferred: project.tracker, allowUndiscovered: true)
         let plan = DirectEntryResolutionPlanner.plan(project: project.key, key: key, trackers: trackers)
         editTask = Task {
             let matches = await resolver.resolve(plan)
