@@ -72,7 +72,7 @@ private func nuncidHotKeyHandler(_: EventHandlerCallRef?, event: EventRef?, user
         let identifier = EventHotKeyID(signature: nuncidHotKeySignature, id: command.rawValue)
         let status = RegisterEventHotKey(
             hotKey.keyCode,
-            carbonModifiers(hotKey.modifiers),
+            hotKey.modifiers.carbonValue,
             identifier,
             GetApplicationEventTarget(),
             0,
@@ -83,14 +83,5 @@ private func nuncidHotKeyHandler(_: EventHandlerCallRef?, event: EventRef?, user
         } else {
             errors[command] = "macOS could not register \(hotKey.label) (error \(status))."
         }
-    }
-
-    private func carbonModifiers(_ modifiers: HotKeyModifiers) -> UInt32 {
-        var value: UInt32 = 0
-        if modifiers.contains(.command) { value |= UInt32(cmdKey) }
-        if modifiers.contains(.option) { value |= UInt32(optionKey) }
-        if modifiers.contains(.control) { value |= UInt32(controlKey) }
-        if modifiers.contains(.shift) { value |= UInt32(shiftKey) }
-        return value
     }
 }

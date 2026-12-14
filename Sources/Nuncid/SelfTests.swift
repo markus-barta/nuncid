@@ -978,6 +978,22 @@ private actor ResolverConcurrencyProbe {
         defer { defaults.removePersistentDomain(forName: suite); defaults.synchronize() }
         defaults.set("always", forKey: "triggerMode")
         let customInspect = HotKey(keyCode: 2, modifiers: [.command, .control], keyLabel: "D")
+        let relabeled = HotKey(keyCode: 49, modifiers: [.option], keyLabel: "Leertaste")
+        let alternatePin = HotKey(keyCode: 49, modifiers: [.shift, .option], keyLabel: "Leertaste")
+        let otherKey = HotKey(keyCode: 48, modifiers: [.option], keyLabel: "Space")
+        let extraFlag = HotKey(keyCode: 49, modifiers: [.option, HotKeyModifiers(rawValue: 1 << 8)], keyLabel: "Space")
+        guard relabeled != .inspect,
+              HotKey.pin.conflicts(with: alternatePin),
+              NuncidPreferences.shortcutsConflict(inspect: .inspect, pin: relabeled),
+              NuncidPreferences.shortcutsConflict(inspect: alternatePin, pin: .pin),
+              ShortcutCapturePolicy.decision(for: relabeled, forbiddenHotKey: .inspect) == .rejectDuplicate,
+              ShortcutCapturePolicy.decision(for: extraFlag, forbiddenHotKey: .inspect) == .rejectDuplicate,
+              ShortcutCapturePolicy.decision(for: relabeled, forbiddenHotKey: .pin) == .accept(relabeled),
+              !HotKey.inspect.conflicts(with: otherKey),
+              !HotKey.pin.conflicts(with: nil) else {
+            fputs("self-test failed: shortcut conflicts must match macOS registration\n", stderr)
+            exit(1)
+        }
         let f19 = HotKey(keyCode: 80, modifiers: [], keyLabel: "F19")
         NuncidPreferences.save(customInspect, key: "inspectHotKey", defaults: defaults)
         NuncidPreferences.save(nil, key: "pinHotKey", defaults: defaults)

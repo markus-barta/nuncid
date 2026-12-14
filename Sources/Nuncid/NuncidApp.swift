@@ -283,7 +283,7 @@ import SwiftUI
         defer { hotKeyMonitor.configureCancellation(enabled: hoverScanningEnabled) }
         if NuncidPreferences.shortcutsConflict(inspect: inspectHotKey, pin: pinHotKey), let inspectHotKey {
             hotKeyMonitor.configure(inspect: inspectHotKey, pin: nil)
-            hotKeyError = ["Inspect and Pin must use different shortcuts.", hotKeyMonitor.errors[.inspect]]
+            hotKeyError = ["Detection and Pinned Card need different shortcuts.", hotKeyMonitor.errors[.inspect]]
                 .compactMap { $0 }.joined(separator: " ")
             return
         }
@@ -869,7 +869,7 @@ private final class ShortcutRecorderButton: NSButton {
         case .rejectUnsafe:
             onFeedback?(.problem("Use ⌘, ⌥, or ⌃ with regular keys. Function keys may be used alone.")); NSSound.beep(); return
         case .rejectDuplicate:
-            onFeedback?(.problem("Inspect and Pin must use different shortcuts.")); NSSound.beep(); return
+            onFeedback?(.problem("Detection and Pinned Card need different shortcuts.")); NSSound.beep(); return
         case .accept(let hotKey):
             finish(hotKey, feedback: .success("Shortcut updated."))
         }
@@ -1200,7 +1200,14 @@ struct SettingsView: View {
             HStack {
                 Text("Drag the top handle or any edge. Zoom controls appear while the pointer is inside, and the card fits the window without a scrollbar.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Restore Shortcut Default") { state.resetPinHotKey(); recorderFeedback = .success("Pinned-card shortcut restored.") }
+                Button("Restore Shortcut Default") {
+                    guard !HotKey.pin.conflicts(with: state.inspectHotKey) else {
+                        recorderFeedback = .problem("Detection uses \(HotKey.pin.label). Change its shortcut before restoring the Pinned Card shortcut.")
+                        return
+                    }
+                    state.resetPinHotKey()
+                    recorderFeedback = .success("Pinned Card shortcut restored.")
+                }
             }
         }
     }

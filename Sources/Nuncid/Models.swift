@@ -31,6 +31,15 @@ struct HotKeyModifiers: OptionSet, Codable, Hashable {
     static let control = HotKeyModifiers(rawValue: 1 << 2)
     static let shift = HotKeyModifiers(rawValue: 1 << 3)
 
+    var carbonValue: UInt32 {
+        var value: UInt32 = 0
+        if contains(.command) { value |= UInt32(cmdKey) }
+        if contains(.option) { value |= UInt32(optionKey) }
+        if contains(.control) { value |= UInt32(controlKey) }
+        if contains(.shift) { value |= UInt32(shiftKey) }
+        return value
+    }
+
     var label: String {
         var value = ""
         if contains(.control) { value += "⌃" }
@@ -50,6 +59,13 @@ struct HotKey: Codable, Hashable {
     static let pin = HotKey(keyCode: 49, modifiers: [.option, .shift], keyLabel: "Space")
 
     var label: String { modifiers.label + keyLabel }
+
+    /// The key label can change with the keyboard layout. Compare exactly
+    /// what RegisterEventHotKey receives without changing stored equality.
+    func conflicts(with other: HotKey?) -> Bool {
+        guard let other else { return false }
+        return keyCode == other.keyCode && modifiers.carbonValue == other.modifiers.carbonValue
+    }
 
     private static let functionKeyLabels: [UInt32: String] = [
         UInt32(kVK_F1): "F1", UInt32(kVK_F2): "F2", UInt32(kVK_F3): "F3", UInt32(kVK_F4): "F4",
@@ -81,7 +97,7 @@ enum ShortcutCapturePolicy {
         if candidate.keyCode == UInt32(kVK_Escape) { return .cancel }
         if candidate.keyCode == UInt32(kVK_Delete) || candidate.keyCode == UInt32(kVK_ForwardDelete) { return .clear }
         guard candidate.isSafeGlobalShortcut else { return .rejectUnsafe }
-        guard candidate != forbiddenHotKey else { return .rejectDuplicate }
+        guard !candidate.conflicts(with: forbiddenHotKey) else { return .rejectDuplicate }
         return .accept(candidate)
     }
 }
@@ -106,8 +122,7 @@ struct NuncidPreferences: Equatable {
     }
 
     static func shortcutsConflict(inspect: HotKey?, pin: HotKey?) -> Bool {
-        guard let inspect, let pin else { return false }
-        return inspect == pin
+        inspect?.conflicts(with: pin) == true
     }
 
     private static func decodeHotKey(key: String, fallback: HotKey, defaults: UserDefaults) -> HotKey? {
