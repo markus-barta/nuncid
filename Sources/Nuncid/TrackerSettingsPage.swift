@@ -85,7 +85,7 @@ struct TrackerSettingsPage: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Read-only access", systemImage: "lock").font(.headline)
                         Text("Nuncid uses your existing paimos sign-in. Credentials stay in Keychain. Projects refresh at launch, when detection starts and when a new project key appears.")
-                        Text("Only profiles that list a project receive its detected keys. A number alone needs nearby project context.")
+                        Text("For plain ticket keys on screen, Nuncid checks the profiles that list the project. A matching ticket URL selects its profile directly. Numbers need nearby project context.")
                     }
                     .font(.callout).foregroundStyle(.secondary)
                 }
