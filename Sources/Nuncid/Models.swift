@@ -153,13 +153,25 @@ struct TicketLine: Codable, Hashable, Identifiable, Sendable {
         self.destination = destination
     }
 
+    private var gitHubRepository: String? {
+        guard source == "gh", let first = metadata.split(separator: "·", maxSplits: 1, omittingEmptySubsequences: false).first else {
+            return nil
+        }
+        return CandidatePlanner.validatedGitHubRepo(first.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    var workflowRunTarget: URL? {
+        guard key.hasPrefix("Run "), let number = Int(key.dropFirst(4)), number > 0, key == "Run \(number)",
+              let repo = gitHubRepository, id == CandidateSpec.workflowRun(id: number, repo: repo).cacheKey else { return nil }
+        return GitHubRunPreview.canonicalURL(destination, id: number, repo: repo)
+    }
+
     /// Legacy cards have a repository in the first metadata field and may
     /// lack a URL. Never follow a supplied link that contradicts the card.
     var pullRequestTarget: (identity: String, url: URL)? {
-        guard source == "gh", key.hasPrefix("#"), let number = Int(key.dropFirst()),
+        guard key.hasPrefix("#"), let number = Int(key.dropFirst()),
               number > 0, key == "#\(number)",
-              let first = metadata.split(separator: "·", maxSplits: 1, omittingEmptySubsequences: false).first,
-              let repo = CandidatePlanner.validatedGitHubRepo(first.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+              let repo = gitHubRepository else { return nil }
         let identity = CandidateSpec.pullRequest(number: number, repo: repo).cacheKey
         let expected = "https://github.com/\(repo)/pull/\(number)"
         guard id == "gh:\(key)" || id.lowercased() == identity,
@@ -172,7 +184,7 @@ struct TicketLine: Codable, Hashable, Identifiable, Sendable {
         switch source.lowercased() {
         case "gh":
             if key.hasPrefix("#") || id.hasPrefix("pr:") { return pullRequestTarget?.url }
-            return destination.flatMap(URL.init(string:))
+            return workflowRunTarget
         default:
             // Cached cards follow current Settings, including endpoint migration,
             // primary changes, and deliberately unconfigured browser links.
@@ -349,8 +361,9 @@ struct PinnedEditState: Equatable {
     var projectQuery = ""
     var projectBeforeQuery: String?
     private(set) var literal: String?
-    // A project may auto-apply between typing its prefix and the hyphen.
-    // Keep only that raw prefix in the current edit, never the fuzzy result.
+    // A project can be applied before the old ticket leaves the screen.
+    // Digits follow that match. A hyphen must reuse only what was typed.
+    private(set) var appliedProject: String?
     private var appliedPrefix = ""
     var hasInput: Bool { literal != nil || numberBuffer != nil || !projectQuery.isEmpty }
 
@@ -361,8 +374,14 @@ struct PinnedEditState: Equatable {
         return (project, number)
     }
 
-    mutating func rememberAppliedPrefix(_ input: String) {
-        appliedPrefix = input
+    mutating func rememberProject(_ project: String, typedPrefix: String = "") {
+        appliedProject = project
+        appliedPrefix = typedPrefix
+    }
+
+    mutating func endContinuation() {
+        appliedPrefix = ""
+        if numberBuffer == nil { appliedProject = nil }
     }
 
     mutating func appendHyphen() {
@@ -384,7 +403,7 @@ struct PinnedEditState: Equatable {
         numberBuffer = nil
         if projectQuery.isEmpty {
             projectBeforeQuery = currentProject
-            appliedPrefix = ""
+            endContinuation()
         }
         projectQuery += value
     }

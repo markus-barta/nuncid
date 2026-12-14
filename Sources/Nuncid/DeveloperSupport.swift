@@ -86,9 +86,16 @@ struct LookupFailure: Equatable, Sendable {
     }
 
     func recordError(_ failure: LookupFailure) {
-        guard DeveloperMode.enabled() else { return }
-        let line = failure.message
-        guard errors.last != line else { return }
+        appendError(failure.message)
+    }
+
+    func recordCacheMismatches(_ count: Int) {
+        guard count > 0 else { return }
+        appendError("Skipped mismatched cached cards (\(count)).")
+    }
+
+    private func appendError(_ line: String) {
+        guard DeveloperMode.enabled(), errors.last != line else { return }
         errors.append(line)
         if errors.count > 16 { errors.removeFirst(errors.count - 16) }
     }

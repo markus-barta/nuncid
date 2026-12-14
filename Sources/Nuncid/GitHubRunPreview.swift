@@ -24,14 +24,19 @@ enum GitHubRunPreview {
         let event: String?
     }
 
+    /// Both a fresh response and a restored card must point at this exact
+    /// run. Build the link from the validated repository and numeric ID.
+    static func canonicalURL(_ raw: String?, id: Int, repo: String) -> URL? {
+        let expected = "https://github.com/\(repo)/actions/runs/\(id)"
+        guard raw?.lowercased() == expected else { return nil }
+        return URL(string: expected)
+    }
+
     static func line(data: Data, id: Int, repo: String) -> TicketLine? {
         guard let repo = CandidatePlanner.validatedGitHubRepo(repo),
               let payload = try? JSONDecoder().decode(Payload.self, from: data),
               payload.databaseId == id, id > 0,
-              let url = URLComponents(string: payload.url), url.scheme == "https",
-              url.host?.lowercased() == "github.com", url.user == nil, url.password == nil,
-              url.port == nil, url.query == nil, url.fragment == nil,
-              url.percentEncodedPath.lowercased() == "/\(repo)/actions/runs/\(id)" else { return nil }
+              canonicalURL(payload.url, id: id, repo: repo) != nil else { return nil }
         let title = nonempty(payload.displayTitle) ?? nonempty(payload.workflowName) ?? "Workflow run \(id)"
         let state = payload.status == "completed" ? nonempty(payload.conclusion) ?? "completed" : payload.status
         var metadata = [repo, "workflow run"]
