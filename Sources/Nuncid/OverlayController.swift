@@ -33,6 +33,49 @@ enum OverlayMetrics {
         return ceil(body + (sticky ? pinnedReservedChromeHeight : outerPadding * 2 + 28))
     }
 
+    struct InspectionLayout: Equatable {
+        let size: CGSize
+        var compactNeighbors = false
+    }
+
+    static func compactRowHeight(_ preferences: PresentationPreferences) -> CGFloat {
+        ceil(max(24, 23 * preferences.textSize.scale))
+    }
+
+    /// Keep a fixed slot on each side of the current ticket in a short
+    /// custom window. Measure against the saved size, independent of zoom.
+    static func inspectionLayout(requested: CGSize, lines: [TicketLine],
+                                 preferences: PresentationPreferences) -> InspectionLayout {
+        let width = max(360, requested.width)
+        guard preferences.width == .custom, !lines.isEmpty else {
+            let full = preferredHeight(lines: lines, sticky: true, preferences: preferences, width: width)
+            return InspectionLayout(size: CGSize(width: width, height: max(requested.height, full)))
+        }
+
+        let primary = stablePrimaryHeight(lines: lines, preferences: preferences, width: width)
+        let adjacent = alternativeBlockHeight(count: 2, sticky: true, preferences: preferences)
+        let room = pinnedBodyHeight(totalHeight: requested.height)
+        if room >= primary + sectionSpacing + adjacent {
+            // Fit optional rows to the saved frame before shrinking any text.
+            return InspectionLayout(size: CGSize(width: width, height: requested.height))
+        }
+
+        // If height limits the scale, the spare horizontal space can hold
+        // more text per line. One extra measurement bounds layout work.
+        let overhead = pinnedReservedChromeHeight + 2 * (compactRowHeight(preferences) + sectionSpacing)
+        let header = InspectionZoom.headerHeight
+        let available = max(1, requested.height - header)
+        func fittedWidth(for height: CGFloat) -> CGFloat {
+            min(3 * width, max(width, requested.width * (height - header) / available))
+        }
+        let probe = floor(sqrt(width * fittedWidth(for: primary + overhead)))
+        let measured = probe > width
+            ? stablePrimaryHeight(lines: lines, preferences: preferences, width: probe) : primary
+        let height = max(requested.height, measured + overhead)
+        return InspectionLayout(size: CGSize(width: max(probe, fittedWidth(for: height)), height: height),
+                                compactNeighbors: true)
+    }
+
     static func size(lines: [TicketLine], sticky: Bool, preferences: PresentationPreferences, visibleFrame: CGRect) -> CGSize {
         if preferences.width == .custom {
             return OverlaySizePolicy.clamped(
@@ -368,6 +411,7 @@ private enum TicketKeyRole: Equatable {
 }
 
 private struct TicketKeyLabel: View {
+    var compact = false
     let line: TicketLine
     let role: TicketKeyRole
     let preferences: PresentationPreferences
@@ -398,16 +442,18 @@ private struct TicketKeyLabel: View {
                 .font(.system(size: 15 * preferences.textSize.scale, weight: .bold, design: .monospaced))
                 .foregroundStyle(.tint)
                 .lineLimit(1)
-                .fixedSize()
+                .minimumScaleFactor(0.5)
+                .layoutPriority(1)
         case .neighbor:
             Text(line.key)
                 .font(.system(size: 12.5 * preferences.textSize.scale, weight: .bold, design: .monospaced))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .frame(minWidth: 88, alignment: .leading)
+                .minimumScaleFactor(0.5)
+                .padding(.horizontal, compact ? 0 : 7)
+                .padding(.vertical, compact ? 0 : 3)
+                .background(Color.accentColor.opacity(compact ? 0 : 0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .frame(minWidth: compact ? 0 : 88, alignment: .leading)
         }
     }
 }
@@ -452,6 +498,33 @@ private struct TicketTitleLabel: View {
     }
 }
 
+#if DEBUG
+private enum CardLayoutProbe {
+    static let enabled = CommandLine.arguments.contains("--overlay-layout-probe")
+    static var frames: [String: [CGFloat]] = [:]
+    static func record(_ name: String, _ rect: CGRect) {
+        frames[name] = [rect.minX, rect.minY, rect.width, rect.height]
+    }
+}
+#endif
+
+private extension View {
+    @ViewBuilder func measureForCardProbe(_ name: String) -> some View {
+#if DEBUG
+        if CardLayoutProbe.enabled {
+            background(GeometryReader { geometry in
+                let box = geometry.frame(in: .global)
+                Color.clear
+                    .onAppear { CardLayoutProbe.record(name, box) }
+                    .onChange(of: box) { CardLayoutProbe.record(name, $0) }
+            })
+        } else { self }
+#else
+        self
+#endif
+    }
+}
+
 struct PrimaryResultCard: View {
     let line: TicketLine
     let preferences: PresentationPreferences
@@ -466,9 +539,11 @@ struct PrimaryResultCard: View {
         VStack(alignment: .leading, spacing: preferences.density == .compact ? 6 : 10) {
             HStack(spacing: 8) {
                 TicketKeyLabel(line: line, role: .primary, preferences: preferences, namespace: keyNamespace)
-                StatusPill(state: line.state)
+                StatusPill(state: line.state).lineLimit(1)
                 Spacer(minLength: 8)
-                SourceDestinationLink(line: line)
+                SourceDestinationLink(line: line).lineLimit(1)
+                    .measureForCardProbe("source")
+                    .layoutPriority(1)
                 if showsPin { PinToggleButton(isPinned: isPinned, action: onTogglePin) }
             }
             TicketTitleLabel(
@@ -487,6 +562,7 @@ struct PrimaryResultCard: View {
         }
         .padding(preferences.density.verticalPadding).frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: fixedHeight, alignment: .top)
+        .measureForCardProbe("primary")
         .clipped()
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.82)))
         .overlay(alignment: .leading) {
@@ -561,6 +637,7 @@ struct AlternativeResultRow: View {
                 .font(.caption2.monospacedDigit().weight(.bold)).foregroundStyle(.secondary)
                 .frame(width: 22, height: 22).background(Color.primary.opacity(0.07), in: Circle())
             TicketKeyLabel(line: line, role: .neighbor, preferences: preferences, namespace: keyNamespace)
+                .layoutPriority(1)
             TicketTitleLabel(
                 line: line,
                 role: .neighbor,
@@ -572,6 +649,7 @@ struct AlternativeResultRow: View {
             Text(line.source.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             StatusPill(state: line.state)
         }.padding(.horizontal, 8).frame(height: 43 * preferences.textSize.scale)
+            .help(line.key + " · " + line.title)
     }
 }
 
@@ -680,10 +758,11 @@ struct OverlayContent: View {
     var zoomPercent: Int = 100
     var detectionEnabled: Bool = false
     var focused: Bool = false
-    var baselineSize: CGSize? = nil
+    var baseline: OverlayMetrics.InspectionLayout? = nil
     var chromeVisible: Bool = true
     var onZoom: (Int) -> Void = { _ in }
-    private var contentSize: CGSize { baselineSize ?? constrainedSize }
+    private var contentSize: CGSize { baseline?.size ?? constrainedSize }
+    private var compactNeighbors: Bool { baseline?.compactNeighbors == true }
     private var bodyScale: CGFloat {
         InspectionZoom.contentScale(
             natural: CGSize(width: max(1, contentSize.width), height: max(1, contentSize.height - InspectionZoom.headerHeight)),
@@ -747,7 +826,7 @@ struct OverlayContent: View {
         OverlayMetrics.stablePrimaryTitleHeight(lines: lines, preferences: preferences, width: contentSize.width)
     }
     private var neighborIndices: (previous: [Int], next: [Int]) {
-        let visibleCount = OverlayMetrics.visibleAlternativeCount(
+        let visibleCount = compactNeighbors ? 2 : OverlayMetrics.visibleAlternativeCount(
             lines: lines,
             preferences: preferences,
             width: contentSize.width,
@@ -860,6 +939,7 @@ struct OverlayContent: View {
         VStack(spacing: 2) {
             HStack(spacing: 6) {
                 GhostNavigationButton(systemName: "xmark", label: "Close inspection and stop detection", action: onClose)
+                    .measureForCardProbe("close")
                 let status = detectionEnabled ? "Detection on" : "Detection off"
                 ViewThatFits(in: .horizontal) {
                     Text(status).fixedSize()
@@ -872,7 +952,9 @@ struct OverlayContent: View {
                 InspectionWindowDragArea().frame(minWidth: 8, maxWidth: .infinity, minHeight: 24)
                 PinnedNavigationButtons(resultNavigationEnabled: true, onCycleResult: onCycleResult, onCycleProject: onCycleProject)
                     .disabled(trackerChoice != nil).opacity(trackerChoice == nil ? 1 : 0.4)
+                    .measureForCardProbe("navigation")
                 PinToggleButton(isPinned: sticky, action: onTogglePin)
+                    .measureForCardProbe("pin")
             }.frame(height: 24)
             HStack(spacing: 6) {
                 pinnedContext
@@ -887,6 +969,7 @@ struct OverlayContent: View {
                         .accessibilityLabel("Zoom \(zoomPercent) percent; reset to 100 percent")
                     GhostNavigationButton(systemName: "plus", label: "Zoom in", enabled: zoomPercent < 300) { onZoom(1) }
                 }
+                .measureForCardProbe("zoom")
                 .opacity(chromeVisible ? 1 : 0)
                 .allowsHitTesting(chromeVisible)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: chromeVisible)
@@ -936,7 +1019,29 @@ struct OverlayContent: View {
     }
 
     @ViewBuilder private func neighborResults(indices: [Int], title: String) -> some View {
-        if !indices.isEmpty {
+        if compactNeighbors {
+            HStack(spacing: 10) {
+                if let index = indices.first {
+                    let line = lines[index]
+                    Text(title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(width: 66, alignment: .leading)
+                    TicketKeyLabel(compact: true, line: line, role: .neighbor,
+                                   preferences: preferences, namespace: ticketKeyNamespace)
+                        .layoutPriority(1)
+                    TicketTitleLabel(line: line, role: .neighbor, preferences: preferences,
+                                     namespace: ticketKeyNamespace, primaryTitleSettled: true)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: OverlayMetrics.compactRowHeight(preferences))
+            .measureForCardProbe(title)
+            .overlay(alignment: title == "PREVIOUS" ? .bottom : .top) {
+                if !indices.isEmpty { Divider() }
+            }
+            .help(indices.first.map { lines[$0].key + " · " + lines[$0].title } ?? "")
+        } else if !indices.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(title).font(.caption2.weight(.bold)).foregroundStyle(.secondary)
@@ -1085,7 +1190,9 @@ struct AppearanceCardPreview: View {
                 availableWidth: max(1, proxy.size.width - 4),
                 contentHeight: height
             )
-            OverlayContent(lines: sampleLines, selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1, sticky: true, shortcutLabel: shortcutLabel, statusText: nil, inputText: nil, projectPreview: nil, preferences: preferences, constrainedSize: CGSize(width: actualWidth, height: height), scrollModifier: scrollModifier, onClose: {}, onTogglePin: {}, onCycleResult: { _ in }, onCycleProject: { _ in })
+            let baseline = OverlayMetrics.inspectionLayout(requested: CGSize(width: actualWidth, height: height),
+                                                            lines: sampleLines, preferences: preferences)
+            OverlayContent(lines: sampleLines, selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1, sticky: true, shortcutLabel: shortcutLabel, statusText: nil, inputText: nil, projectPreview: nil, preferences: preferences, constrainedSize: CGSize(width: actualWidth, height: height), scrollModifier: scrollModifier, onClose: {}, onTogglePin: {}, onCycleResult: { _ in }, onCycleProject: { _ in }, baseline: baseline)
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: actualWidth * scale, height: height * scale, alignment: .topLeading)
                 .accessibilityLabel("Live ticket card preview")
@@ -1124,7 +1231,7 @@ struct AppearanceCardPreview: View {
     @Published var scrollModifier = PopupInteractionPreferences.load().scrollModifier
     @Published var zoomPercent = InspectionZoom.load().percent
     @Published var detectionEnabled = false
-    @Published var baselineSize = CGSize(width: 520, height: 300)
+    @Published var baseline: OverlayMetrics.InspectionLayout?
     @Published var pointerInside = false
 }
 
@@ -1163,7 +1270,7 @@ private struct OverlayRootView: View {
                 zoomPercent: state.zoomPercent,
                 detectionEnabled: state.detectionEnabled,
                 focused: state.focused,
-                baselineSize: state.baselineSize,
+                baseline: state.baseline,
                 chromeVisible: state.pointerInside,
                 onZoom: onZoom
             )
@@ -1334,7 +1441,7 @@ private struct OverlayRootView: View {
          "until": scrollOpacityUntil?.timeIntervalSince1970 ?? 0,
          "now": Date().timeIntervalSince1970, "frame": NSStringFromRect(panel.frame),
          "reduceTransparency": NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
-         "zoom": zoom.percent, "baseline": NSStringFromSize(contentBaseline), "overflow": false]
+         "zoom": zoom.percent, "baseline": NSStringFromSize(contentBaseline.size), "overflow": false]
     }
 
     func captureProbe(to url: URL) {
@@ -1343,6 +1450,10 @@ private struct OverlayRootView: View {
         guard let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: representation)
         guard let data = representation.representation(using: .png, properties: [:]) else { return }
+        if CardLayoutProbe.enabled {
+            let metrics = url.deletingPathExtension().appendingPathExtension("json")
+            try? JSONEncoder().encode(CardLayoutProbe.frames).write(to: metrics, options: .atomic)
+        }
         try? data.write(to: url, options: .atomic)
     }
 
@@ -1821,11 +1932,9 @@ private struct OverlayRootView: View {
         return CGSize(width: width, height: height)
     }
 
-    private var contentBaseline: CGSize {
-        let requested = requestedBaseline
-        let width = max(360, requested.width)
-        return CGSize(width: width, height: max(requested.height,
-            OverlayMetrics.preferredHeight(lines: displayedLines, sticky: true, preferences: presentationPreferences, width: width)))
+    private var contentBaseline: OverlayMetrics.InspectionLayout {
+        OverlayMetrics.inspectionLayout(requested: requestedBaseline, lines: displayedLines,
+                                        preferences: presentationPreferences)
     }
 
     private func renderTemporary() { renderInspection() }
@@ -1878,7 +1987,7 @@ private struct OverlayRootView: View {
         viewState.preferences = presentationPreferences
         viewState.scrollModifier = interactionPreferences.scrollModifier
         viewState.zoomPercent = zoom.percent
-        viewState.baselineSize = contentBaseline
+        viewState.baseline = contentBaseline
         viewState.pointerInside = containsPointer
     }
 

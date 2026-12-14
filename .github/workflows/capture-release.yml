@@ -55,6 +55,7 @@ jobs:
           swift build -Xswiftc -warnings-as-errors
           python3 - <<'PY'
           from pathlib import Path
+          import json
           import subprocess
           import tempfile
           import time
@@ -92,6 +93,30 @@ jobs:
                   "--overlay-minimum-stress-probe", "--overlay-zoom-probe", "30", "--overlay-capture-probe")
           preview("tracker-choice-30", "--overlay-probe", "--overlay-tracker-choice-probe",
                   "--overlay-zoom-probe", "30", "--overlay-capture-probe")
+          def layout(name, zoom, *args):
+              preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-minimum-stress-probe",
+                      "--overlay-zoom-probe", zoom, *args, "--overlay-capture-probe")
+              return json.loads((output / f"{name}.json").read_text())
+
+          def compare(before, after, controls):
+              for name in controls:
+                  a, b = before[name], after[name]
+                  if min(*a[2:], *b[2:]) <= 0 or max(abs(x - y) for x, y in zip(a, b)) > 0.5:
+                      raise SystemExit(f"{name} moved: {a} -> {b}")
+
+          for zoom in ("30", "100"):
+              empty = layout(f"empty-{zoom}", zoom, "--overlay-empty-probe")
+              one = layout(f"single-{zoom}", zoom, "--overlay-first-probe")
+              three = layout(f"neighbors-{zoom}", zoom)
+              for other in (one, three):
+                  compare(empty, other, ("close", "navigation", "pin", "zoom"))
+              compare(one, three, ("primary", "source"))
+              if not three["PREVIOUS"][1] < three["primary"][1] < three["NEXT"][1]:
+                  raise SystemExit(f"Neighbor order at {zoom}%: {three}")
+              print(f"Stable controls at {zoom}% with zero, one and three results: {three}")
+              layout(f"long-dark-{zoom}", zoom, "--overlay-layout-dark-probe", "--overlay-long-keys-probe")
+          layout("neighbors-300", "300")
+          preview("neighbors-normal", "--overlay-probe", "--overlay-layout-probe", "--overlay-capture-probe")
           PY
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && steps.reservation.outputs.changed == 'false'

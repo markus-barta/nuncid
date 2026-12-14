@@ -708,6 +708,19 @@ enum AutomatedWindowProbe {
             if !CommandLine.arguments.contains("--overlay-temporary-probe") {
                 overlay.pin()
             }
+            if CommandLine.arguments.contains("--overlay-layout-probe") {
+                NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--overlay-layout-dark-probe") ? .darkAqua : .aqua)
+                if CommandLine.arguments.contains("--overlay-empty-probe") {
+                    overlay.replacePinnedResults([], status: "Ready")
+                } else if CommandLine.arguments.contains("--overlay-first-probe") {
+                    overlay.replacePinnedResults(Array(lines.prefix(1)))
+                } else if CommandLine.arguments.contains("--overlay-long-keys-probe") {
+                    let neighbors = ["LONGPROJECT1-123456789", "LONGPROJECT1-123456790"].map {
+                        TicketLine(key: $0, state: "open", title: "Keep both long ticket numbers distinct during navigation", source: "ppm")
+                    }
+                    overlay.replacePinnedResults(Array(lines.prefix(1)) + neighbors)
+                }
+            }
             if CommandLine.arguments.contains("--overlay-header-context-probe") {
                 overlay.setInput("HAUSVERW", projectPreview: "HAUSVERW")
             }
