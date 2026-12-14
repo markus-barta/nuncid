@@ -345,7 +345,12 @@ private final class ExplorationMarkerView: NSView {
         renderMarkers(); pump()
     }
 
-    private func present(_ job: ExplorationJob, near point: CGPoint) {
+    private func refreshSelection() {
+        guard !presentationHeld, let selected, let current = jobs[selected] else { return }
+        present(current, near: focus, refreshing: true)
+    }
+
+    private func present(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool = false) {
         let status: String?
         switch job.outcome {
         case .queued, .resolving:
@@ -362,7 +367,7 @@ private final class ExplorationMarkerView: NSView {
                 lines = (0..<count).map { matches[(index - count / 2 + $0 + matches.count) % matches.count] }
             }
         }
-        overlay.showExploration(lines, selecting: job.lines.first?.id, status: status, near: point)
+        overlay.showExploration(lines, selecting: job.lines.first?.id, status: status, near: point, refreshing: refreshing)
         onStateChange?(true, job.outcome == .matched, status ?? job.lines.first?.title ?? "Exploring")
     }
 
@@ -422,7 +427,7 @@ private final class ExplorationMarkerView: NSView {
                 jobs[id]?.expiresAt = expiry
                 jobs[id]?.outcome = lines.isEmpty ? .missed : .matched
                 workers[id] = nil; manualRequests.remove(id)
-                if !presentationHeld, let selected, let completed = jobs[selected] { present(completed, near: focus) }
+                refreshSelection()
                 renderMarkers(); pump()
             }
         }
@@ -503,7 +508,7 @@ private final class ExplorationMarkerView: NSView {
             }
             discovery = nil
             previousNavigationIDs = visibleJobIDs()
-            if !presentationHeld, let selected, let current = jobs[selected] { present(current, near: focus) }
+            refreshSelection()
             if occurrences.isEmpty {
                 onStateChange?(true, false, "Detection on · No visible ticket IDs")
                 if !presentationHeld, selected == nil { overlay.showExploration([], status: "Detection on · No visible ticket IDs", near: focus) }
@@ -812,6 +817,7 @@ private final class ExplorationMarkerView: NSView {
         failures += session.checkVisibleOrder()
         session.isActive = true; session.automaticEnabled = true
         let frame = NuncidWindowPlacement.probeScreen?.frame ?? NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1000, height: 800)
+        failures += overlay.checkBackgroundRefresh(near: CGPoint(x: frame.midX, y: frame.midY))
         // Both synthetic displays stay inside the chosen probe screen. Offset and
         // negative desktop geometry is covered without windows in ExplorationDisplayChecks.
         let firstFrame = CGRect(x: frame.minX, y: frame.minY, width: frame.width / 2, height: frame.height)
@@ -922,7 +928,10 @@ private final class ExplorationMarkerView: NSView {
         if both?.count != 2 || session.jobs["fixture-2"]?.lines != both {
             failures.append("both original matches must return when the second route recovers")
         }
-        session.holdPresentation(); overlay.hide()
+        overlay.hide()
+        session.refreshSelection()
+        if overlay.isVisible { failures.append("finishing a scan must not reopen a closed selection") }
+        session.holdPresentation()
         await resolver.clearCache()
         for id in session.jobs.keys { session.jobs[id]?.outcome = .queued }
         session.pump()

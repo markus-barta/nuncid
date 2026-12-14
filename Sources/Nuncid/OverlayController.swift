@@ -1075,6 +1075,38 @@ private struct OverlayRootView: View {
 
 #if DEBUG
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
+    func checkBackgroundRefresh(near point: CGPoint) -> [String] {
+        let first = TicketLine(key: "FIX-1", state: "open", title: "First", source: "ppm")
+        let updated = TicketLine(key: first.key, state: "done", title: "Updated", source: first.source,
+                                 destination: "https://example.invalid/updated")
+        let neighbor = TicketLine(key: "FIX-2", state: "open", title: "Second", source: "ppm")
+        showExploration([first], status: nil, near: point)
+        var changes = 0
+        let observation = viewState.objectWillChange.sink { _ in changes += 1 }
+        defer { observation.cancel(); hide() }
+        for _ in 0..<120 { showExploration([first], status: nil, near: point, refreshing: true) }
+        guard changes == 0 else { return ["identical completions must not republish the card"] }
+        showExploration([first], status: nil, near: point)
+        guard changes > 0 else { return ["explicit selection still presents the same card"] }
+        showExploration([updated], status: nil, near: point, refreshing: true)
+        guard viewState.lines == [updated] else { return ["changed content with the same identity must render"] }
+        showExploration([updated, neighbor], status: nil, near: point, refreshing: true)
+        guard viewState.lines == [updated, neighbor] else { return ["a new neighbor must render"] }
+        showExploration([updated, neighbor], selecting: neighbor.id, status: nil, near: point, refreshing: true)
+        guard viewState.selectedIndex == 1 else { return ["an updated selection must render"] }
+        showExploration([], status: "Checking", near: point, refreshing: true)
+        showExploration([], status: "Not found", near: point, refreshing: true)
+        guard viewState.statusText == "Not found" else { return ["a changed status must render"] }
+        setInput("12", projectPreview: "FIX")
+        showExploration([first], status: nil, near: point, refreshing: true)
+        guard viewState.inputText == "12", viewState.projectPreview == "FIX" else { return ["completion interrupted editing"] }
+        hide()
+        showExploration([first], status: nil, near: point, refreshing: true)
+        guard !isVisible else { return ["completion reopened a hidden panel"] }
+        showExploration([first], status: nil, near: point)
+        return isVisible && viewState.lines == [first] ? [] : ["explicit selection should reopen a hidden panel"]
+    }
+
     func checkHeaderDragTargets() -> [String] {
         guard let content = panel.contentView else { return ["Missing inspection content view"] }
         content.layoutSubtreeIfNeeded()
@@ -1261,16 +1293,25 @@ private struct OverlayRootView: View {
         viewState.navigationDirection = navigationDirection
     }
 
-    func showExploration(_ lines: [TicketLine], selecting id: String? = nil, status: String?, near point: CGPoint) {
+    func showExploration(_ lines: [TicketLine], selecting id: String? = nil, status: String?, near point: CGPoint,
+                         refreshing: Bool = false) {
+        let visible = Array(lines.prefix(HoverResultPolicy.maximumResults))
+        let index = id.flatMap { selected in visible.firstIndex { $0.id == selected } } ?? 0
+        if refreshing {
+            // A lookup finishing is not a request to bring the panel forward.
+            // Compare complete lines so a state, link or neighbor change renders.
+            guard isVisible, inputText == nil, projectPreview == nil else { return }
+            if index == selectedIndex, status == statusText, visible == displayedLines { return }
+        }
         cancelQueuedResultNavigation()
         let previousID = selectedLine?.id
         if !isVisible { anchorMouse = point }
-        displayedLines = Array(lines.prefix(HoverResultPolicy.maximumResults))
-        selectedIndex = id.flatMap { selected in displayedLines.firstIndex { $0.id == selected } } ?? 0
+        displayedLines = visible
+        selectedIndex = index
         statusText = status; inputText = nil; projectPreview = nil
         if previousID != selectedLine?.id { navigationGeneration = TicketTitleSettlePolicy.nextGeneration(after: navigationGeneration) }
         if isSticky { renderPinned(useSavedPosition: false) } else { renderTemporary() }
-        panel.orderFrontRegardless()
+        if !refreshing { panel.orderFrontRegardless() }
         if previousID != selectedLine?.id, let selectedLine { onSelectionChange?(selectedLine) }
     }
 
