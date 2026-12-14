@@ -372,7 +372,6 @@ struct PinnedEditState: Equatable {
 
     var numberBuffer: String?
     var projectQuery = ""
-    var projectBeforeQuery: String?
     private(set) var literal: String?
     // A project can be applied before the old ticket leaves the screen.
     // Digits follow that match. A hyphen must reuse only what was typed.
@@ -393,7 +392,7 @@ struct PinnedEditState: Equatable {
         appliedPrefix = typedPrefix
     }
 
-    mutating func didVerifyProject() { appliedProject = nil }
+    mutating func finishedProjectLookup() { appliedProject = nil }
 
     mutating func endContinuation(lookupPending: Bool = false) {
         appliedPrefix = ""
@@ -410,17 +409,13 @@ struct PinnedEditState: Equatable {
     mutating func appendDigits(_ value: String) {
         if literal != nil { literal?.append(value); return }
         if !projectQuery.isEmpty { projectQuery += value; return }
-        projectBeforeQuery = nil
         numberBuffer = (numberBuffer ?? "") + value
     }
 
-    mutating func appendLetters(_ value: String, currentProject: String) {
+    mutating func appendLetters(_ value: String) {
         if literal != nil { literal?.append(value.uppercased()); return }
         numberBuffer = nil
-        if projectQuery.isEmpty {
-            projectBeforeQuery = currentProject
-            endContinuation()
-        }
+        if projectQuery.isEmpty { endContinuation() }
         projectQuery += value
     }
 

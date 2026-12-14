@@ -716,7 +716,8 @@ private struct TrackerChoiceView: View {
                 Button("Cancel") { choice.answer(choice.id, nil) }.controlSize(.small)
             }
             if !compact {
-                Text(choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?")
+                Text(choice.options.count == 1 ? "Confirm the change of tracker before sending the key." :
+                     choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?")
                     .font(.callout).foregroundStyle(.secondary)
             }
             ScrollViewReader { reader in
@@ -1463,7 +1464,15 @@ private struct OverlayRootView: View {
     private var queuedResultDirections: [Int] = []
     private var resultNavigationScheduled = false
     private var anchorMouse = CGPoint.zero
-    private var statusText: String?
+    struct MissedIssue {
+        let project: String
+        let number: Int
+        let tracker: Tracker
+    }
+    // A missed key can be corrected while its status is on screen.
+    // Replacing that status retires the attempted destination with it.
+    private(set) var missedIssue: MissedIssue?
+    private var statusText: String? { didSet { missedIssue = nil } }
     private var eventMonitor: Any?
     private var globalScrollMonitor: Any?
     private var preferenceObserver: NSObjectProtocol?
@@ -1828,6 +1837,7 @@ private struct OverlayRootView: View {
     func unpin() {
         guard panel.isVisible, isSticky else { return }
         isSticky = false
+        dismissMiss()
         viewState.updateEntry()
         syncViewState()
         onPinStateChange?(false)
@@ -1920,10 +1930,20 @@ private struct OverlayRootView: View {
         viewState.updateEntry(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint))
     }
 
-    func showPinnedStatus(_ status: String) {
+    func showPinnedStatus(_ status: String, miss: MissedIssue? = nil) {
         guard isVisible else { return }
         resetResultInteraction()
-        displayedLines = []; selectedIndex = 0; statusText = status; renderPinned(useSavedPosition: false)
+        displayedLines = []; selectedIndex = 0
+        statusText = status
+        missedIssue = miss
+        renderPinned(useSavedPosition: false)
+    }
+
+    func dismissMiss() {
+        guard missedIssue != nil else { return }
+        statusText = nil
+        viewState.statusText = nil
+        viewState.updateEntry()
     }
 
     /// Closing normally preserves the current selection. Forget also releases
@@ -1948,6 +1968,7 @@ private struct OverlayRootView: View {
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
         setScrollOpacity(1, animated: false)
         panel.orderOut(nil); isSticky = false; viewState.updateEntry()
+        dismissMiss()
         setReadStatus(nil)
         syncViewState()
     }

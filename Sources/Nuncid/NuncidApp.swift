@@ -561,6 +561,18 @@ enum AutomatedWindowProbe {
             }
             return
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--pin-context-self-test") {
+            guard CommandLine.arguments.indices.contains(index + 1),
+                  let id = UUID(uuidString: CommandLine.arguments[index + 1]) else { Darwin.exit(2) }
+            Task { @MainActor in
+                let reopening = CommandLine.arguments.contains("--reopen-pin")
+                let failures = await HoverCoordinator.checkPinnedRecall(id: id, reopening: reopening)
+                if failures.isEmpty { print(reopening ? "Verified pin survived relaunch" : "Pin lifetime checks passed") }
+                else { print(failures.joined(separator: "\n")) }
+                Darwin.exit(failures.isEmpty ? 0 : 1)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--inspection-state-self-test") {
             Task { @MainActor in
                 var failures = await ExplorationSession.checkInspectionLifetimes() + HoverCoordinator.checkTimers()
@@ -739,7 +751,8 @@ enum AutomatedWindowProbe {
                 if CommandLine.arguments.contains("--overlay-choice-light-probe") {
                     NSApp.appearance = NSAppearance(named: .aqua)
                 }
-                let options: [Tracker] = minimumStress
+                let changed = CommandLine.arguments.contains("--overlay-changed-owner-probe")
+                let options: [Tracker] = changed ? [.pma] : minimumStress
                     ? [Tracker(rawValue: String(repeating: "long-name-", count: 6))!, .pma, .ppm] : [.ppm, .pma]
                 overlay.chooseTracker(for: "SAMPLE-42", options: options, verified: !minimumStress) { _ in }
                 if CommandLine.arguments.contains("--overlay-choice-highlight-probe") {

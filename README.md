@@ -170,7 +170,7 @@ Automatic discovery no longer uses global project history to turn unrelated numb
 - Explicit GitHub pull-request URLs route directly to their repository, and one unique URL covers the other mentions of that pull request in the same window. Nuncid checks the returned repository and number before showing a match. After a repository transfer or rename, use the current URL.
 - Bare numbers need attached reference evidence and a unique local scope; ordinary numbers receive no marker and no lookup.
 - GitHub lookups are limited to configured repositories or an explicit `github.com` URL. Ordinary OCR paths never become network targets.
-- Direct entry remembers the pinned project and number. A single confirmed match also updates the last tracker and project for that tracker.
+- Direct entry remembers the project and number after a verified match. You can also choose a project before entering a number. After a miss, the card keeps the attempted key temporarily so you can correct the number or try another project. If the next number would go to a different tracker, Nuncid asks you to confirm. Closing the card leaves your last confirmed selection intact.
 
 ## Private by construction
 

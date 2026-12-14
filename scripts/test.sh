@@ -24,6 +24,9 @@ trap 'rm -rf "$task_tmp_dir"' EXIT
   fi
   "$repo_dir/.build/debug/Nuncid" --self-test
   "$repo_dir/.build/debug/Nuncid" --inspection-state-self-test
+  pin_suite=$(uuidgen)
+  "$repo_dir/.build/debug/Nuncid" --pin-context-self-test "$pin_suite"
+  "$repo_dir/.build/debug/Nuncid" --pin-context-self-test "$pin_suite" --reopen-pin
   mkdir -p "$task_tmp_dir/home/Library/Preferences"
   HOME="$task_tmp_dir/home" CFFIXED_USER_HOME="$task_tmp_dir/home" \
     "$repo_dir/.build/debug/Nuncid" --settings-window-self-test -popup.restorePinned NO
