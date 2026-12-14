@@ -702,11 +702,32 @@ enum AutomatedWindowProbe {
                 TicketLine(key: "NUNCID-33", state: "done", title: "Pin without racing the popup", source: "ppm", metadata: "ticket · high priority", detail: "Move into the card and pin it directly.")
             ]
             let point = NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation
-            overlay.setDetectionEnabled(true)
+            overlay.setDetectionEnabled(!CommandLine.arguments.contains("--overlay-detection-off-probe"))
             overlay.setShortcutLabel("⌥⇧Space")
             overlay.show(lines, near: point)
             if !CommandLine.arguments.contains("--overlay-temporary-probe") {
                 overlay.pin()
+            }
+            if CommandLine.arguments.contains("--overlay-layout-probe") {
+                NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--overlay-layout-dark-probe") ? .darkAqua : .aqua)
+                if CommandLine.arguments.contains("--overlay-empty-probe") {
+                    overlay.replacePinnedResults([], status: "Ready")
+                } else if CommandLine.arguments.contains("--overlay-first-probe") {
+                    overlay.replacePinnedResults(Array(lines.prefix(1)))
+                } else if CommandLine.arguments.contains("--overlay-long-keys-probe") {
+                    let neighbors = ["LONGPROJECT1-123456789", "LONGPROJECT1-123456790"].map {
+                        TicketLine(key: $0, state: "open", title: "Keep both long ticket numbers distinct during navigation", source: "ppm")
+                    }
+                    overlay.replacePinnedResults(Array(lines.prefix(1)) + neighbors)
+                }
+            }
+            if CommandLine.arguments.contains("--overlay-guidance-probe") {
+                overlay.setInput(overlay.selectedLine?.key)
+                if CommandLine.arguments.contains("--overlay-invalid-entry-probe") {
+                    let message: EntryGuidance = CommandLine.arguments.contains("--overlay-layout-dark-probe")
+                        ? .noProjects : .repository
+                    overlay.showGuidance(message)
+                }
             }
             if CommandLine.arguments.contains("--overlay-header-context-probe") {
                 overlay.setInput("HAUSVERW", projectPreview: "HAUSVERW")

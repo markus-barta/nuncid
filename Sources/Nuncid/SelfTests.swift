@@ -1347,6 +1347,55 @@ private actor ResolverConcurrencyProbe {
                 detail: "A deliberately long tracker detail verifies that the primary result remains legible while every alternative row is either fully visible or omitted from the rail."
             )
         ] + Array(previewLines.prefix(5))
+        let requestedCard = CGSize(width: 420, height: 260)
+        let shortLines = [shortStressLines[0],
+            TicketLine(key: "LONGPROJECT1-123456789", state: "open", title: "First", source: "ppm"),
+            TicketLine(key: "LONGPROJECT1-123456790", state: "open", title: "Second", source: "ppm")]
+        let shortLayout = OverlayMetrics.inspectionLayout(requested: requestedCard, lines: shortLines,
+                                                          preferences: shortTemporaryPreferences)
+        let loneLayout = OverlayMetrics.inspectionLayout(requested: requestedCard, lines: [shortLines[0]],
+                                                         preferences: shortTemporaryPreferences)
+        let normalLayout = OverlayMetrics.inspectionLayout(requested: CGSize(width: 590, height: 600),
+                                                           lines: shortLines, preferences: .defaults)
+        let bodyHeight = shortLayout.size.height - InspectionZoom.headerHeight
+        let reserved = 2 * (OverlayMetrics.compactRowHeight(shortTemporaryPreferences) + OverlayMetrics.sectionSpacing)
+        let measured = OverlayMetrics.stablePrimaryHeight(lines: shortLines, preferences: shortTemporaryPreferences,
+                                                          width: shortLayout.size.width)
+        guard shortLayout.compactNeighbors, shortLayout == loneLayout, !normalLayout.compactNeighbors,
+              normalLayout.size == CGSize(width: 590, height: 600),
+              shortLayout.size.width > requestedCard.width,
+              reserved + measured <= OverlayMetrics.pinnedBodyHeight(totalHeight: shortLayout.size.height) else {
+            fputs("self-test failed: adjacent IDs and stable primary slot on a short card\n", stderr)
+            exit(1)
+        }
+        let naturalBody = CGSize(width: shortLayout.size.width, height: bodyHeight)
+        func summaryAt(_ height: CGFloat, previously: Bool) -> Bool {
+            OverlayMetrics.needsSummary(natural: CGSize(width: 420, height: 300),
+                available: CGSize(width: 420, height: height), idSize: 12.5, wasSummary: previously)
+        }
+        guard summaryAt(239, previously: false), summaryAt(241, previously: true),
+              !summaryAt(241, previously: false), !summaryAt(242, previously: true) else {
+            fputs("self-test failed: compact threshold and resize hysteresis\n", stderr)
+            exit(1)
+        }
+        var summaries = 0
+        for percent in stride(from: 30, through: 300, by: 10) {
+            let frame = InspectionZoom(percent).requestedSize(baseline: requestedCard)
+            let space = CGSize(width: frame.width, height: frame.height - InspectionZoom.headerHeight)
+            let scale = InspectionZoom.contentScale(natural: naturalBody, available: space)
+            let idSize = 13 * shortTemporaryPreferences.textSize.scale
+            let summary = OverlayMetrics.needsSummary(natural: naturalBody, available: space, idSize: idSize, wasSummary: false)
+            if summary { summaries += 1 }
+            guard summary == (scale * idSize < 10),
+                  percent < 100 || scale * naturalBody.width >= space.width * 0.90 else {
+                fputs("self-test failed: adjacent IDs exceed zoom bounds\n", stderr)
+                exit(1)
+            }
+        }
+        guard summaries > 0, summaries < 28 else {
+            fputs("self-test failed: both short-card presentations must be reachable\n", stderr)
+            exit(1)
+        }
         let shortVisibleFrame = CGRect(x: 0, y: 0, width: 900, height: 500)
         let shortOverlay = OverlayMetrics.size(
             lines: shortStressLines,
