@@ -4,6 +4,24 @@ enum TrackerDirectoryChecks {
     static func run() -> [String] {
         var failures: [String] = []
         func check(_ value: Bool, _ name: String) { if !value { failures.append(name) } }
+        var setup = TrackerSetup(connections: TrackerConnection.defaults)
+        setup.name = " ppm "
+        check(setup.nameProblem != nil && !setup.add(), "duplicate profile stays a draft")
+        setup.name = "gh"
+        check(!setup.add(), "a reserved profile cannot be added")
+        setup.name = " local-demo "
+        setup.url = "http://tickets.example"
+        check(!setup.add() && setup.connections == TrackerConnection.defaults, "invalid draft cannot change routing")
+        setup.url = "  "
+        check(setup.add() && setup.name.isEmpty && setup.url.isEmpty, "a browser URL is optional")
+        if let added = setup.connections.last, added.id == "local-demo" {
+            check(added.endpoints.isEmpty, "no implicit endpoint on a new profile")
+            setup.endpointDrafts = [added.id: "unfinished", "ppm": "kept"]
+            setup.editing = added.id
+            setup.remove(added)
+            check(setup.connections == TrackerConnection.defaults && setup.editing == nil &&
+                  setup.endpointDrafts == ["ppm": "kept"], "remove only the selected profile and its draft")
+        } else { failures.append("profile name must be trimmed") }
         let extra = Tracker(rawValue: "another-instance")!
         let connection = TrackerConnection(tracker: extra, endpoints: ["https://tickets.example"])
         let data = Data(#"[{"key":"HNET","name":"Home network"},{"key":"FRESH","name":"New project"},{"key":"HNET","name":"Duplicate"},{"key":"--bad","name":"Invalid"}]"#.utf8)

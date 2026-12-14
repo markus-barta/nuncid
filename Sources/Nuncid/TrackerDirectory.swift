@@ -1,5 +1,9 @@
 import Foundation
 
+extension Notification.Name {
+    static let nuncidProjectsRefreshed = Notification.Name("nuncidProjectsRefreshed")
+}
+
 struct TrackerConnection: Codable, Equatable, Identifiable, Sendable {
     let tracker: Tracker
     /// The first endpoint opens tickets; all endpoints recognize browser links.
@@ -54,7 +58,7 @@ struct TrackerConnection: Codable, Equatable, Identifiable, Sendable {
         return .init(tracker: tracker, endpoints: validated)
     }
 
-    private static func validatedEndpoint(_ endpoint: String) -> String? {
+    static func validatedEndpoint(_ endpoint: String) -> String? {
         let value = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URLComponents(string: value), url.scheme == "https", url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.url != nil else { return nil }
@@ -267,6 +271,7 @@ actor TrackerDiscovery {
         }
         // A settings edit during a read must not resurrect removed instances.
         guard directory.commit(projects: projects, ifConnections: connections) else { return "Instances changed; refresh again." }
+        NotificationCenter.default.post(name: .nuncidProjectsRefreshed, object: nil)
         lastRefresh = Date()
         lastRefreshComplete = failures.isEmpty
         let summary = "\(projects.count) available projects; refreshed \(connections.count - failures.count) instances."

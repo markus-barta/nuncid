@@ -971,13 +971,7 @@ struct SettingsView: View {
     @State private var recorderFeedback: PreferenceFeedback?
     @State private var cacheCleared = false
     @State private var appearanceBeforeReset: PresentationPreferences?
-    @State private var trackerConnections = TrackerDirectory.shared.connections
-    @State private var trackerName = ""
-    @State private var trackerURL = ""
-    @State private var trackerEndpointDrafts: [String: String] = [:]
-    @State private var trackerStatus = ""
-    @State private var discoveringProjects = false
-
+    @State private var trackerSetup = TrackerSetup(connections: TrackerDirectory.shared.connections)
 
     init(state: AppState) {
         self.state = state
@@ -1074,110 +1068,10 @@ struct SettingsView: View {
         case .markers: markersPage
         case .pinned: pinnedPage
         case .appearance: appearancePage
-        case .trackers: trackersPage
+        case .trackers: TrackerSettingsPage(setup: $trackerSetup, clearCache: state.clearCache)
         case .updates: UpdateSettingsPage(updater: state.updater)
         case .privacy: privacyPage
         case .developer: DeveloperSettingsPage(updater: state.updater) { selection = .updates }
-        }
-    }
-
-    private var trackersPage: some View {
-        SettingsPage(title: "Trackers", subtitle: "Discover projects automatically from your Paimos instances.") {
-            SettingsCard {
-                SettingsCardHeader(icon: "key", title: "Local paimos authentication · preferred", subtitle: "Nuncid uses your existing named paimos profiles and their Keychain credentials. No credentials are copied into Nuncid.")
-                Text("Authenticate an additional instance with paimos auth login, then add its profile name here. Nuncid only reads projects and issues.").font(.callout)
-                Text("Projects refresh at launch and when detection starts. A new screen key refreshes the catalog before lookup; only its discovered instances receive the key. Ordinary numbers need local project context.").font(.caption).foregroundStyle(.secondary)
-            }
-            SettingsCard {
-                ForEach(trackerConnections) { connection in
-                    trackerConnectionRow(connection)
-                    Divider()
-                }
-                TextField("Local paimos profile name", text: $trackerName)
-                TextField("Browser base URL (optional, https://…)", text: $trackerURL)
-                Text("The primary endpoint opens tickets. All endpoints recognize links on screen; the local paimos profile chooses the API server.").font(.caption).foregroundStyle(.secondary)
-                Button("Add Instance") {
-                    let endpoints = trackerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [trackerURL]
-                    guard let connection = TrackerConnection.validated(name: trackerName, endpoints: endpoints) else {
-                        trackerStatus = "Enter a valid profile name and an HTTPS URL without credentials, query or fragment."; return
-                    }
-                    guard !trackerConnections.contains(where: { $0.id == connection.id }) else {
-                        trackerStatus = "This instance is already configured. Change its endpoints above."; return
-                    }
-                    trackerConnections.append(connection)
-                    trackerName = ""; trackerURL = ""
-                    saveTrackers()
-                }.disabled(discoveringProjects)
-            }
-            SettingsCard {
-                Button(discoveringProjects ? "Discovering…" : "Refresh Projects") { refreshProjects() }
-                    .disabled(discoveringProjects)
-                Text(trackerStatus.isEmpty ? "\(TrackerDirectory.shared.projects.count) cached projects. New projects need no app update." : trackerStatus)
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func trackerConnectionRow(_ connection: TrackerConnection) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(connection.id).fontWeight(.semibold)
-                Spacer()
-                Button("Remove Instance") {
-                    trackerConnections.removeAll { $0.id == connection.id }
-                    trackerEndpointDrafts.removeValue(forKey: connection.id)
-                    saveTrackers()
-                }
-            }
-            if connection.endpoints.isEmpty {
-                Text("Browser link not configured").font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach(Array(connection.endpoints.enumerated()), id: \.offset) { index, endpoint in
-                HStack {
-                    Text(endpoint).font(.caption).textSelection(.enabled)
-                    Spacer()
-                    if index == 0 {
-                        Text("Primary").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Button("Make Primary") { updateTracker(connection.makingPrimary(at: index)) }
-                    }
-                    Button("Remove Endpoint") { updateTracker(connection.removingEndpoint(at: index)) }
-                        .accessibilityLabel("Remove endpoint \(endpoint)")
-                }
-            }
-            HStack {
-                TextField("New HTTPS browser endpoint", text: Binding(
-                    get: { trackerEndpointDrafts[connection.id] ?? "" },
-                    set: { trackerEndpointDrafts[connection.id] = $0 }
-                ))
-                Button("Add Endpoint") {
-                    guard let updated = connection.addingEndpoint(trackerEndpointDrafts[connection.id] ?? "") else {
-                        trackerStatus = "Enter a new HTTPS URL without credentials, query or fragment."; return
-                    }
-                    trackerEndpointDrafts.removeValue(forKey: connection.id)
-                    updateTracker(updated)
-                }
-            }
-        }.disabled(discoveringProjects)
-    }
-
-    private func updateTracker(_ connection: TrackerConnection) {
-        guard let index = trackerConnections.firstIndex(where: { $0.id == connection.id }) else { return }
-        trackerConnections[index] = connection
-        saveTrackers()
-    }
-
-    private func saveTrackers() {
-        TrackerDirectory.shared.replace(connections: trackerConnections, projects: TrackerDirectory.shared.projects.filter { project in trackerConnections.contains { $0.tracker == project.tracker } })
-        state.clearCache()
-        refreshProjects()
-    }
-
-    private func refreshProjects() {
-        discoveringProjects = true
-        Task {
-            trackerStatus = await TrackerDiscovery.shared.refresh(force: true)
-            discoveringProjects = false
         }
     }
 
@@ -1523,7 +1417,7 @@ private struct SettingsPage<Content: View>: View {
     }
 }
 
-private struct SettingsCard<Content: View>: View {
+struct SettingsCard<Content: View>: View {
     let padding: CGFloat
     @ViewBuilder let content: Content
 
