@@ -110,12 +110,17 @@ private final class ExplorationMarkerView: NSView {
     private var sessionGeneration = 0
     private var geometryGeneration = 0
     private var jobs: [String: ExplorationJob] = [:]
-    private var occurrences: [ExplorationOccurrence] = []
+    private var occurrences: [ExplorationOccurrence] = [] {
+        didSet { cachedVisibleIDs = nil }
+    }
+    private var cachedVisibleIDs: [String]?
     private var previousNavigationIDs: [String] = []
     private var workers: [String: Task<Void, Never>] = [:]
     private var discovery: Task<Void, Never>?
     private var tiles = ExplorationScanQueue()
-    private var focus = CGPoint.zero
+    private var focus = CGPoint.zero {
+        didSet { if focus != oldValue { cachedVisibleIDs = nil } }
+    }
     private var displays: [ExplorationDisplay] = []
     private var source: LookupSourceSnapshot?
     private var lastValidation = Date.distantPast
@@ -359,13 +364,18 @@ private final class ExplorationMarkerView: NSView {
         return visible
     }
 
+    /// Only geometry and focus determine this order. Eligibility, hover
+    /// promotion and lookup outcomes are evaluated by the callers on each use.
     private func visibleJobIDs() -> [String] {
+        if let cachedVisibleIDs { return cachedVisibleIDs }
         var seen = Set<String>()
-        return occurrences.sorted {
+        let ids = occurrences.sorted {
             let lhs = ExplorationPolicy.distance($0.anchor.bounds, to: focus)
             let rhs = ExplorationPolicy.distance($1.anchor.bounds, to: focus)
             return lhs == rhs ? $0.jobID < $1.jobID : lhs < rhs
         }.compactMap { seen.insert($0.jobID).inserted ? $0.jobID : nil }
+        cachedVisibleIDs = ids
+        return ids
     }
 
     private func pump() {
@@ -743,6 +753,29 @@ private final class ExplorationMarkerView: NSView {
         return failures
     }
 
+    private func checkVisibleOrder() -> [String] {
+        defer { occurrences.removeAll(); focus = .zero }
+        func occurrence(_ id: String, _ x: CGFloat) -> ExplorationOccurrence {
+            let frame = CGRect(x: x - 5, y: -5, width: 10, height: 10)
+            return ExplorationOccurrence(jobID: id, anchor: ScanFeedbackAnchor(literal: id, bounds: frame), confidence: 1)
+        }
+        focus = .zero
+        occurrences = [occurrence("B", 20), occurrence("A", -20), occurrence("B", 100)]
+        guard visibleJobIDs() == ["A", "B"] else { return ["break distance ties by ID and deduplicate"] }
+        for _ in 0..<100 {
+            focus = CGPoint.zero
+            guard cachedVisibleIDs != nil, visibleJobIDs() == ["A", "B"] else { return ["stable focus lost its order"] }
+        }
+        focus = CGPoint(x: 100, y: 0)
+        guard visibleJobIDs() == ["B", "A"] else { return ["moving focus must reorder visible IDs"] }
+        occurrences.append(occurrence("C", 95))
+        guard visibleJobIDs() == ["B", "C", "A"] else { return ["insertions must invalidate the order"] }
+        occurrences[2] = occurrence("D", 100)
+        guard visibleJobIDs() == ["D", "C", "B", "A"] else { return ["a stronger replacement must reorder IDs"] }
+        occurrences.removeAll()
+        return visibleJobIDs().isEmpty ? [] : ["clearing geometry retained stale IDs"]
+    }
+
     /// Real queue/lifetime paths with synthetic jobs and an in-process resolver.
     /// No OCR, subprocess or network work is performed by this probe.
     static func checkInspectionLifetimes() async -> [String] {
@@ -761,6 +794,7 @@ private final class ExplorationMarkerView: NSView {
         if stops != 1 || session.isActive || session.automaticEnabled || session.discovery != nil {
             failures.append("closing before the first scan must disarm the menu and Escape")
         }
+        failures += session.checkVisibleOrder()
         session.isActive = true; session.automaticEnabled = true
         let frame = NuncidWindowPlacement.probeScreen?.frame ?? NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1000, height: 800)
         // Both synthetic displays stay inside the chosen probe screen. Offset and
