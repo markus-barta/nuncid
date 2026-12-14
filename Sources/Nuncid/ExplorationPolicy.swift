@@ -92,6 +92,42 @@ struct ExplorationTile: Equatable {
     let bounds: CGRect
 }
 
+/// One serial OCR queue. Pointer movement can reorder pending tiles, never
+/// interrupt a recognition pass or displace a targeted context reread.
+struct ExplorationScanQueue {
+    private var pending: [ExplorationTile] = []
+    private var context: [ExplorationTile] = []
+    private var lastPointer: CGPoint?
+
+    var count: Int { pending.count + context.count }
+    var isEmpty: Bool { pending.isEmpty && context.isEmpty }
+
+    mutating func reset(displays: [ExplorationDisplay], focus: CGPoint, pointer: CGPoint?) {
+        let origin = pointer ?? focus
+        lastPointer = origin
+        pending = ExplorationPolicy.scanTiles(on: displays, around: origin)
+        context.removeAll()
+    }
+
+    mutating func requestContext(_ tile: ExplorationTile) {
+        context.append(tile)
+    }
+
+    mutating func follow(_ point: CGPoint) {
+        guard point != lastPointer else { return }
+        lastPointer = point
+        guard pending.count > 1, !pending[0].bounds.contains(point),
+              pending.contains(where: { $0.bounds.contains(point) }) else { return }
+        pending = ExplorationPolicy.reprioritize(pending, around: point)
+    }
+
+    mutating func next(near pointer: CGPoint?) -> ExplorationTile? {
+        if let tile = context.popLast() { return tile }
+        if let pointer { follow(pointer) }
+        return pending.isEmpty ? nil : pending.removeFirst()
+    }
+}
+
 enum ExplorationPolicy {
     static let settleDuration: TimeInterval = 0.3
     static let maximumCandidates = 512
@@ -115,8 +151,7 @@ enum ExplorationPolicy {
         }
     }
 
-    /// Finish one display before moving to the next; never interleave their
-    /// tiles or launch a separate OCR task for every attached screen.
+    /// Keep each display's tiles together until a pointer move changes priority.
     static func scanTiles(on displays: [ExplorationDisplay], around point: CGPoint) -> [ExplorationTile] {
         orderedDisplays(displays, around: point).flatMap { display in
             tiles(in: display.content, around: point).map { ExplorationTile(display: display, bounds: $0) }
@@ -126,6 +161,8 @@ enum ExplorationPolicy {
     static func reprioritize(_ tiles: [ExplorationTile], around point: CGPoint) -> [ExplorationTile] {
         orderedDisplays(tiles.map(\.display), around: point).flatMap { display in
             tiles.filter { $0.display.id == display.id }.sorted {
+                let leftContains = $0.bounds.contains(point), rightContains = $1.bounds.contains(point)
+                if leftContains != rightContains { return leftContains }
                 let lhs = distance($0.bounds, to: point), rhs = distance($1.bounds, to: point)
                 if lhs != rhs { return lhs < rhs }
                 if $0.bounds.minY != $1.bounds.minY { return $0.bounds.minY > $1.bounds.minY }
