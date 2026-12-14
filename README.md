@@ -34,7 +34,7 @@ Click Nuncid or use the activation shortcut to toggle **detection ON/OFF**. ON i
 
 | Invoke anywhere | Keep context nearby | Navigate without friction |
 | --- | --- | --- |
-| The **activation shortcut** and menu icon toggle detection. A menu invocation waits for content, without a timeout. | ON always keeps the window visible. OFF closes an unpinned window but preserves a pinned one, including cached navigation and manual entry. Unpinning while OFF closes it. | Normal scrolling includes matches and pending IDs. **Option + scroll** includes misses and deliberately retries them. Magnified overflow scrolls natively; use header arrows or the global scroll modifier to browse results. |
+| The **activation shortcut** and menu icon toggle detection. A menu invocation waits for content, without a timeout. | ON always keeps the window visible. OFF closes an unpinned window but preserves a pinned one, including cached navigation and manual entry. Unpinning while OFF closes it. | Normal scrolling includes matches and pending IDs. **Option + scroll** includes misses and deliberately retries them. You can also browse with the header arrows or the global scroll modifier. |
 
 All visible candidates use three quiet frame styles—no status badges:
 
@@ -78,11 +78,13 @@ Detection settings expose the shortcut, **hover delay (default 100 ms, 0–500 m
   <img src="docs/screenshots/settings-showcase-261011185725.0.0.png" alt="Nuncid activation and spatial card appearance settings" width="100%">
 </p>
 
-Nuncid can show zero to six neighboring destinations and offers four text sizes, three presets plus a remembered Custom size, three content densities, and system or solid surfaces. These appearance settings define the **100% baseline**. The header’s **− / percentage / +** controls independently remember **30–300% zoom**, in 10-percentage-point steps; click the percentage to reset to 100%. Content, icons and spacing magnify together. The header stays at native size so controls remain usable at 30%. The window cannot exceed its current display’s usable area; oversized content scrolls horizontally and vertically using native macOS behavior. Dragging/resizing and changing displays do not bake zoom into the saved baseline.
+The card keeps the adjacent ticket IDs visible when available, even in a short window. Choose a text size, density and surface in **Settings → Appearance**. These preferences define the **100% baseline**.
+
+Move the pointer into the window to reveal the top grip and zoom controls. Drag the grip to move the window. The **−** and **+** controls change zoom in 10-point steps from **30% to 300%**. The top-right corner stays in place when space permits, so you can click again without chasing the button. The card scales to fit the available space without scrollbars. Click the percentage to reset to 100%.
 
 <p align="center">
   <img src="docs/screenshots/inspection-zoom30-261011185725.0.0.png" alt="30% magnified content with a comfortably usable native-size header" width="28%">
-  <img src="docs/screenshots/inspection-zoom300-261011185725.0.0.png" alt="300% content magnification constrained to the screen, with native scrolling" width="68%">
+  <img src="docs/screenshots/inspection-zoom300-261011185725.0.0.png" alt="300% zoom with the card scaled to fit the display" width="68%">
 </p>
 
 ## Screen Recording setup
@@ -107,13 +109,9 @@ preparation leaves the current app open with an explanation.
 
 ## Quiet updates
 
-Open **Settings → Updates** to enable or disable **Download updates automatically**
-(default on), see the installed/latest version, or check manually. Checks run daily.
-The right-click menu shows **Downloading Update…**, then **Restart to Update** only
-once Sparkle has verified and staged the update. Click it to apply and relaunch;
-Nuncid never restarts automatically. A ready update can also install when you quit.
-While an update is ready, a small up-arrow appears at the top right of the menu-bar icon.
-Settings and shortcuts stay intact. Failed downloads can be retried from the same menu.
+In **Settings → Updates**, choose daily or weekly checks, check manually, or turn off **Download updates automatically**. Automatic downloads are on by default. **Settings → Developer** adds hourly and five-minute checks for testing. Turning Developer mode off resets either testing interval to daily.
+
+Right-click the menu icon to see the installed version and update status. While Nuncid downloads and verifies an update, the status line shows the new version when known. Once it’s ready, an up-arrow appears on the icon. Choose **Restart to Update** to install it now, or quit normally to let it install on exit. Nuncid won’t interrupt your work with an automatic restart. You can retry failed checks and downloads from the same menu.
 
 The feed and archives require Ed25519 signatures. Update requests contact GitHub;
 no screenshots, OCR, ticket content, or system profiles are sent. Source builds,
@@ -177,6 +175,7 @@ Nuncid launches only local, read-only commands:
 paimos --instance <configured-name> --json project list --all
 paimos --instance <configured-name> --json issue get <key>
 gh pr view … --json …
+gh run view … --json …
 ```
 
 Those tools may contact their configured services using your existing credentials. Nuncid never writes to either service. Scan and lookup-marker panels opt out of screen capture, and the only learned hint is a bounded, decaying project association keyed by application bundle identifier. Settings can clear it together with cached titles.
