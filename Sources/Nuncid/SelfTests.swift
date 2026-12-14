@@ -1582,6 +1582,7 @@ private actor ResolverConcurrencyProbe {
         let processResult = SelfTestAsyncResult()
         Task.detached {
             defer { processFinished.signal() }
+            guard TicketResolver.checkPipeCompletion() else { return }
             let printf = URL(fileURLWithPath: "/usr/bin/printf")
             for _ in 0..<8 {
                 guard await TicketResolver.runProcessForTesting(printf, ["quick"]) == Data("quick".utf8) else { return }
