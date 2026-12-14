@@ -92,10 +92,7 @@ import SwiftUI
     }
     @Published var presentationPreferences: PresentationPreferences { didSet { presentationPreferences.persist() } }
     @Published var popupInteractionPreferences: PopupInteractionPreferences {
-        didSet {
-            popupInteractionPreferences.persist()
-            coordinator?.popupInteractionPreferencesDidChange()
-        }
+        didSet { popupInteractionPreferences.persist() }
     }
     @Published var inspectHotKey: HotKey? { didSet { NuncidPreferences.save(inspectHotKey, key: "inspectHotKey"); configureHotKeys() } }
     @Published var pinHotKey: HotKey? { didSet { NuncidPreferences.save(pinHotKey, key: "pinHotKey"); configureHotKeys(); coordinator?.refreshPinShortcutLabel() } }

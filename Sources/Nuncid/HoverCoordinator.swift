@@ -2,43 +2,6 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-enum QueuedScanLifecyclePolicy {
-    static func shouldLaunch(
-        queuedGeneration: Int,
-        currentGeneration: Int,
-        completedGeneration: Int
-    ) -> Bool {
-        queuedGeneration == currentGeneration && queuedGeneration != completedGeneration
-    }
-
-    static func shouldRetargetAfterPointerMovement(source: ScanInvocationSource) -> Bool {
-        source == .explicitCommand
-    }
-}
-
-enum ScanInvocationSource: Equatable {
-    case explicitCommand
-    case menuTarget
-    case automaticHover
-}
-
-enum ScanCuePolicy {
-    static func showsInvoked(for source: ScanInvocationSource) -> Bool {
-        source != .automaticHover
-    }
-
-    static func terminal(
-        for source: ScanInvocationSource,
-        hasResolvedResult: Bool
-    ) -> ScanTerminalFeedback {
-        // Successful scans transition directly from recognized candidates to
-        // the persistent lock-on. A second terminal panel would be replaced
-        // in the same run-loop turn and never become visible.
-        if hasResolvedResult { return .none }
-        return source != .automaticHover ? .noMatch : .none
-    }
-}
-
 enum DirectEntryResolutionPlanner {
     static func plan(project: String, key: String, trackers: [Tracker]) -> ResolutionPlan {
         ResolutionPlan(proposals: trackers.enumerated().map { index, tracker in
@@ -56,25 +19,6 @@ enum DirectEntryResolutionPlanner {
                 learningEligibility: .userConfirmation
             )
         })
-    }
-}
-
-enum PinnedScanOwnershipPolicy {
-    static func shouldInvalidateForInput(alreadyClaimed: Bool) -> Bool {
-        !alreadyClaimed
-    }
-
-    static func permitsCompletion(
-        startedScanGeneration: Int,
-        currentScanGeneration: Int,
-        startedDirectGeneration: Int,
-        currentDirectGeneration: Int,
-        startedEditGeneration: Int,
-        currentEditGeneration: Int
-    ) -> Bool {
-        startedScanGeneration == currentScanGeneration &&
-            startedDirectGeneration == currentDirectGeneration &&
-            startedEditGeneration == currentEditGeneration
     }
 }
 
@@ -123,20 +67,6 @@ struct LookupSourceSnapshot: Equatable {
 
 enum LookupSourceLifecyclePolicy {
     static let validationInterval: TimeInterval = 0.25
-
-    static func remainsValid(
-        scanned: LookupSourceSnapshot?,
-        current: LookupSourceSnapshot?
-    ) -> Bool {
-        guard let scanned else { return false }
-        return scanned == current
-    }
-}
-
-enum LookupHighlightVisibilityPolicy {
-    static func shouldShow(popupVisible: Bool, mappedAnchorAvailable: Bool) -> Bool {
-        popupVisible && mappedAnchorAvailable
-    }
 }
 
 /// Permission changes must still reach Settings while detection is off.
@@ -171,55 +101,24 @@ enum LookupHighlightVisibilityPolicy {
 }
 
 @MainActor final class HoverCoordinator {
-    private enum Presentation { case temporary, pinned }
-
     private weak var appState: AppState?
     private let ocr = ScreenOCR()
     private let resolver = TicketResolver()
     private let evidencePlanner = TicketEvidencePlanner()
-    private let scanFeedback = ScanFeedbackController()
     private let overlay: OverlayController
     private lazy var exploration = ExplorationSession(ocr: ocr, resolver: resolver, planner: evidencePlanner, overlay: overlay)
     private var detection = DetectionMode()
     private var detectionOrigin = NSEvent.mouseLocation
     private let timers = InspectionTimers()
-    private var lastPosition = NSEvent.mouseLocation
-    private var stableSince = Date()
-    private var hoverScannedPosition: CGPoint?
-    private var isScanning = false
-    private var activeScanTask: Task<Void, Never>?
-    private var scanGeneration = 0
-    private var observedActivationPreferences: ActivationPreferences
     private var editState = PinnedEditState()
     private var editTask: Task<Void, Never>?
     private var directGeneration = 0
-    private var pinnedEditGeneration = 0
-    private var pinnedInputClaimedCurrentScan = false
-    private struct PendingManualScan {
-        let position: CGPoint
-        let presentation: Presentation
-        let generation: Int
-        let source: ScanInvocationSource
-        let invokedFeedbackShown: Bool
-    }
-    private var pendingManualScan: PendingManualScan?
+    private var didBeginPinnedEdit = false
     private var menuTargetSelection: MenuBarTargetSelection?
     private var menuTargetClickMonitor: Any?
     private var menuTargetGeneration = 0
-    private struct ManualInspectionState {
-        let anchor: CGPoint
-        let startedAt: Date
-    }
-    private var manualInspection: ManualInspectionState?
-    private var temporaryHideDeadline: Date?
-    private var detectedAnchors: [ScanFeedbackAnchor] = []
-    private var lookupAnchorByLineID: [String: ScanFeedbackAnchor] = [:]
-    private var lookupSourceSnapshot: LookupSourceSnapshot?
-    private var lastLookupSourceValidationAt = Date.distantPast
-
     init(appState: AppState) {
         self.appState = appState
-        observedActivationPreferences = appState.activationPreferences
 #if DEBUG
         overlay = OverlayController(allowsCapture: CommandLine.arguments.contains("--capture-live"))
 #else
@@ -230,12 +129,8 @@ enum LookupHighlightVisibilityPolicy {
         overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
         overlay.onClose = { [weak self] in self?.closePinned() }
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
-        overlay.onSelectionChange = { [weak self] line in
-            self?.syncSelectionContext()
-            self?.refreshLookupHighlight(selecting: line)
-        }
+        overlay.onSelectionChange = { [weak self] _ in self?.syncSelectionContext() }
         overlay.onExternalContentMayMove = { [weak self] in
-            self?.invalidateLookupSource()
             self?.exploration.externalContentMayMove()
         }
         overlay.onExploreNavigation = { [weak self] direction, includeMisses in
@@ -338,7 +233,6 @@ enum LookupHighlightVisibilityPolicy {
     private func stopDetection() {
         defer { updatePointerTimer() }
         detection.stop(); cancelMenuTargetSelection()
-        scanGeneration += 1; activeScanTask?.cancel(); pendingManualScan = nil
         exploration.suspend()
         if !detection.keepsWindow(pinned: overlay.isSticky) {
             directGeneration += 1; resetEditing(); exploration.end(); overlay.hide()
@@ -361,31 +255,12 @@ enum LookupHighlightVisibilityPolicy {
     }
 #endif
 
-    func popupInteractionPreferencesDidChange() {
-        guard overlay.isVisible else { return }
-        refreshLookupHighlight()
-    }
-
-    func setHoverScanningEnabled(_ enabled: Bool) {
-        resetHoverActivation()
-        appState?.activity = enabled ? "Hover on" : "Hover off"
-    }
-
     func resetHoverActivation() {
         defer { updatePointerTimer() }
         detection.stop()
         exploration.end()
         cancelMenuTargetSelection()
-        scanGeneration += 1
-        activeScanTask?.cancel()
-        pendingManualScan = nil
-        clearManualInspection()
-        hoverScannedPosition = nil
-        lastPosition = NSEvent.mouseLocation
-        stableSince = Date()
-        temporaryHideDeadline = nil
         overlay.hide()
-        clearLookupHighlight()
         appState?.setHoverMatchFound(false)
         appState?.activity = "Ready"
     }
@@ -400,9 +275,8 @@ enum LookupHighlightVisibilityPolicy {
         defer { updatePointerTimer() }
         if detection.enabled { stopDetection(); return }
         detection.toggle(); detectionOrigin = point
-        scanGeneration += 1; directGeneration += 1
-        activeScanTask?.cancel(); pendingManualScan = nil
-        resetEditing(); clearManualInspection(); clearLookupHighlight()
+        directGeneration += 1
+        resetEditing()
         overlay.setShortcutLabel(pinShortcutLabel)
         if !overlay.isVisible { overlay.showExploration([], status: "Detection on · Point at an ID", near: point) }
         publishDetectionState(activity: "Detection on · Point at an ID")
@@ -433,8 +307,6 @@ enum LookupHighlightVisibilityPolicy {
         menuTargetGeneration += 1
         if let monitor = menuTargetClickMonitor { NSEvent.removeMonitor(monitor) }
         menuTargetClickMonitor = nil
-        lastPosition = NSEvent.mouseLocation
-        stableSince = Date()
     }
 
     private func eligibleDetectionTarget(_ position: CGPoint) -> Bool {
@@ -486,7 +358,6 @@ enum LookupHighlightVisibilityPolicy {
             ? (overlay.isActive ? .pinnedActive : .pinnedInactive)
             : (overlay.isVisible ? .temporary : .hidden)
         let action = PinCommandPolicy.action(for: state)
-        if PinCommandPolicy.clearsManualInspection(for: action) { clearManualInspection() }
         switch action {
         case .closePinned:
             togglePinFromOverlay(); return
@@ -496,15 +367,14 @@ enum LookupHighlightVisibilityPolicy {
             return
         case .pinTemporary:
             resetEditing()
-            beginPinnedScanOwnership()
+            didBeginPinnedEdit = false
             overlay.pin(shortcutLabel: pinShortcutLabel)
             syncSelectionContext()
-            refreshLookupHighlight()
             appState?.activity = "Pinned"
             return
         case .openPinned:
             resetEditing()
-            beginPinnedScanOwnership()
+            didBeginPinnedEdit = false
         }
         overlay.openPinned(shortcutLabel: pinShortcutLabel)
         guard appState?.canDetect == true else {
@@ -520,8 +390,6 @@ enum LookupHighlightVisibilityPolicy {
         appState?.refreshScreenRecordingAccess()
         if couldDetect, appState?.canDetect != true {
             exploration.suspend(clearAnchors: true)
-            scanGeneration += 1; activeScanTask?.cancel(); pendingManualScan = nil
-            clearLookupHighlight()
             publishDetectionState(activity: appState?.permissionFlow.pausedActivity(detectionEnabled: detection.enabled)
                 ?? "Detection paused · Screen Recording required")
         }
@@ -535,279 +403,8 @@ enum LookupHighlightVisibilityPolicy {
         overlay.updatePointerPresentation()
         if advanceMenuTargetSelection(at: NSEvent.mouseLocation) { return }
         resumeDetectionIfAvailable()
-        if exploration.isActive { exploration.tick(); return }
-        // No unsolicited hover scans after upgrading from any legacy mode.
-        guard overlay.isSticky else { return }
-        validateLookupSourceIfNeeded()
-        if overlay.isSticky {
-            // Sticky presentation owns its own local Escape handling and must
-            // never inherit the temporary card's movement/lifetime state.
-            clearManualInspection()
-            return
-        }
-        let now = Date()
-        let position = NSEvent.mouseLocation
-        let moved = hypot(position.x - lastPosition.x, position.y - lastPosition.y) > 4
-        let manualLifetimeExpired = manualInspection.map { now.timeIntervalSince($0.startedAt) >= ManualInspectionPolicy.lifetime } ?? false
-        if overlay.isVisible {
-            if overlay.containsPointer {
-                temporaryHideDeadline = nil
-                lastPosition = position
-                stableSince = now
-                return
-            }
-            if TemporaryOverlayLifetimePolicy.shouldHide(
-                deadline: temporaryHideDeadline,
-                now: now,
-                pointerInside: false
-            ) {
-                temporaryHideDeadline = nil
-                dismissManualInspection()
-                return
-            }
-            if temporaryHideDeadline != nil { return }
-            if TemporaryOverlayLifetimePolicy.shouldScheduleHide(
-                isVisible: true,
-                isPinned: false,
-                pointerInside: false,
-                movedFromLastPosition: moved,
-                manualLifetimeExpired: manualLifetimeExpired
-            ) {
-                temporaryHideDeadline = now.addingTimeInterval(TemporaryOverlayLifetimePolicy.exitGrace)
-                lastPosition = position
-                stableSince = now
-                return
-            }
-        }
-        if let manualInspection {
-            let distance = hypot(position.x - manualInspection.anchor.x, position.y - manualInspection.anchor.y)
-            if pendingManualScan != nil,
-               hypot(position.x - lastPosition.x, position.y - lastPosition.y) > 4 {
-                invalidateForPointerMovement(at: position)
-                return
-            }
-            if ManualInspectionPolicy.shouldDismiss(
-                distanceFromAnchor: distance,
-                elapsed: now.timeIntervalSince(manualInspection.startedAt)
-            ) {
-                dismissManualInspection()
-            }
-            return
-        }
-        let preferences = appState?.activationPreferences ?? .defaults
-        if preferences != observedActivationPreferences {
-            observedActivationPreferences = preferences
-            scanGeneration += 1
-            activeScanTask?.cancel()
-            pendingManualScan = nil
-            hoverScannedPosition = nil
-            stableSince = now
-            overlay.hide()
-            clearLookupHighlight()
-            appState?.activity = "Ready"
-        }
-        if moved {
-            invalidateForPointerMovement(at: position)
-        }
-#if DEBUG
-        if CommandLine.arguments.contains("--menu-hover-active-probe") ||
-            CommandLine.arguments.contains("--menu-match-probe") { return }
-#endif
-        guard appState?.canDetect == true else { return }
-        guard HoverInvocationPolicy.shouldTrigger(
-            preferences: preferences,
-            hoverEnabled: appState?.hoverScanningEnabled == true,
-            stableDuration: now.timeIntervalSince(stableSince),
-            locationAlreadyScanned: hoverScannedPosition != nil
-        ) else { return }
-        switch preferences.mode {
-        case .off, .pressToScan:
-            return
-        case .toggleHover:
-            if trigger(at: position, presentation: .temporary, source: .automaticHover, requiresStablePointer: true) {
-                hoverScannedPosition = position
-            }
-        }
-    }
-
-    @discardableResult
-    private func trigger(
-        at position: CGPoint,
-        presentation: Presentation,
-        source: ScanInvocationSource,
-        showInvokedCue: Bool = true,
-        requiresStablePointer: Bool
-    ) -> Bool {
-        guard !isScanning, let plan = CapturePlan.around(position) else { return false }
-        appState?.refreshScreenRecordingAccess()
-        guard appState?.canDetect == true else { return false }
-        let generation = scanGeneration
-        let startedDirectGeneration = directGeneration
-        let startedEditGeneration = pinnedEditGeneration
-        if presentation == .pinned { pinnedInputClaimedCurrentScan = false }
-        clearLookupHighlight()
-        // Capture once per accepted scan (never on the 20 Hz pointer timer). Keeping this
-        // uncached preserves the foreground window title that belongs to this invocation.
-        let foreground = ForegroundApplicationContext.capture()
-        let lookupSource = LookupSourceSnapshot.capture()
-        if presentation == .temporary, !requiresStablePointer {
-            manualInspection = ManualInspectionState(anchor: position, startedAt: Date())
-            lastPosition = position
-        }
-        isScanning = true; appState?.activity = "Reading near cursor…"
-        if appState?.activationPreferences.scanFeedbackEnabled == true,
-           showInvokedCue,
-           ScanCuePolicy.showsInvoked(for: source) {
-            scanFeedback.invoked(at: position)
-        }
-        if presentation == .pinned, overlay.isSticky { overlay.showPinnedStatus("Reading near pointer…") }
-        activeScanTask = Task {
-            defer { finishScan(completedGeneration: generation) }
-            let fragments = await ocr.recognizeFragments(plan: plan)
-            guard !Task.isCancelled else { return }
-            let input = Self.contextInput(from: fragments)
-            let tokens = TokenParser.parse(input)
-            let context = ResolutionContext.load()
-            let history = ResolutionHistoryStore.load()
-            let resolutionPlan = await evidencePlanner.plan(
-                input: input,
-                context: context,
-                pinned: PinnedTicketContext.load(fallback: context),
-                foreground: foreground,
-                history: history
-            )
-            guard !Task.isCancelled else { return }
-            let anchorSourceOrders = Set(ScanAnchorPolicy.sourceOrders(tokens: tokens, plan: resolutionPlan))
-            let anchorPairs = tokens.filter { anchorSourceOrders.contains($0.sourceOrder) }.compactMap { token in
-                ScanFeedbackAnchor(token: token, fragments: fragments).map { (token.sourceOrder, $0) }
-            }
-            let anchorsBySourceOrder = anchorPairs.reduce(into: [Int: ScanFeedbackAnchor]()) { result, pair in
-                result[pair.0] = pair.1
-            }
-            let selectedAnchor = resolutionPlan.proposals.first.flatMap { anchorsBySourceOrder[$0.sourceOrder] }
-            guard ScanFeedbackLifecyclePolicy.permits(
-                .recognized,
-                startedGeneration: generation,
-                currentGeneration: scanGeneration
-            ) else { return }
-            if appState?.activationPreferences.scanFeedbackEnabled == true {
-                scanFeedback.recognized(anchors: anchorPairs.map(\.1), selected: selectedAnchor)
-            }
-            let resolved = await resolver.resolve(resolutionPlan)
-            guard !Task.isCancelled else { return }
-            let terminalEvent: ScanFeedbackLifecycleEvent = resolved.isEmpty ? .noMatch : .resolved
-            guard ScanFeedbackLifecyclePolicy.permits(
-                terminalEvent,
-                startedGeneration: generation,
-                currentGeneration: scanGeneration
-            ) else { return }
-            let lines = Self.presentationLines(from: resolved)
-            if let first = resolved.first {
-                recordLearningIfEligible(first, in: resolutionPlan, foreground: foreground)
-            }
-            if appState?.activationPreferences.scanFeedbackEnabled == true {
-                guard ScanFeedbackLifecyclePolicy.permits(
-                    terminalEvent,
-                    startedGeneration: generation,
-                    currentGeneration: scanGeneration
-                ) else { return }
-                switch ScanCuePolicy.terminal(
-                    for: source,
-                    hasResolvedResult: !resolved.isEmpty
-                ) {
-                case .noMatch:
-                    scanFeedback.noMatch()
-                case .none:
-                    scanFeedback.cancel()
-                }
-            }
-            if presentation == .pinned {
-                guard overlay.isSticky,
-                      PinnedScanOwnershipPolicy.permitsCompletion(
-                        startedScanGeneration: generation,
-                        currentScanGeneration: scanGeneration,
-                        startedDirectGeneration: startedDirectGeneration,
-                        currentDirectGeneration: directGeneration,
-                        startedEditGeneration: startedEditGeneration,
-                        currentEditGeneration: pinnedEditGeneration
-                      ) else { return }
-                if lines.isEmpty {
-                    clearLookupHighlight()
-                    overlay.showPinnedStatus(tokens.isEmpty ? "No nearby ticket token" : "No real ticket match")
-                    appState?.activity = tokens.isEmpty ? "No nearby ticket token" : "No match"
-                } else {
-                    overlay.replacePinnedResults(lines); syncSelectionContext()
-                    installLookupAnchors(
-                        resolved: resolved,
-                        allAnchors: anchorPairs.map(\.1),
-                        anchorsBySourceOrder: anchorsBySourceOrder,
-                        fallback: selectedAnchor,
-                        source: lookupSource
-                    )
-                    refreshLookupHighlight(animateFound: true)
-                    appState?.activity = lines.first?.title ?? "Pinned"
-                }
-                return
-            }
-            guard !overlay.isSticky,
-                  (!requiresStablePointer || hypot(NSEvent.mouseLocation.x - position.x, NSEvent.mouseLocation.y - position.y) <= 4) else { return }
-            if lines.isEmpty {
-                clearLookupHighlight()
-                if source == .automaticHover { appState?.setHoverMatchFound(false) }
-                overlay.hide(); clearManualInspection(); appState?.activity = tokens.isEmpty ? "No nearby ticket token" : "No match"
-            } else {
-                if source == .automaticHover { appState?.setHoverMatchFound(true) }
-                overlay.show(lines, near: position, shortcutLabel: pinShortcutLabel)
-                installLookupAnchors(
-                    resolved: resolved,
-                    allAnchors: anchorPairs.map(\.1),
-                    anchorsBySourceOrder: anchorsBySourceOrder,
-                    fallback: selectedAnchor,
-                    source: lookupSource
-                )
-                refreshLookupHighlight(animateFound: true)
-                temporaryHideDeadline = nil
-                appState?.activity = lines.first?.title ?? "Ready"
-            }
-        }
-        return true
-    }
-
-    private func finishScan(completedGeneration: Int) {
-        isScanning = false
-        activeScanTask = nil
-        guard let pending = pendingManualScan else { return }
-        pendingManualScan = nil
-        guard QueuedScanLifecyclePolicy.shouldLaunch(
-            queuedGeneration: pending.generation,
-            currentGeneration: scanGeneration,
-            completedGeneration: completedGeneration
-        ) else {
-            appState?.activity = overlay.isSticky ? "Pinned navigator" : "Ready"
-            return
-        }
-        if !trigger(
-            at: pending.position,
-            presentation: pending.presentation,
-            source: pending.source,
-            showInvokedCue: !pending.invokedFeedbackShown,
-            requiresStablePointer: false
-        ) {
-            appState?.activity = overlay.isSticky ? "Pinned navigator" : "Ready"
-        }
-    }
-
-    private func recordLearningIfEligible(
-        _ resolved: ResolvedCandidate,
-        in plan: ResolutionPlan,
-        foreground: ForegroundApplicationContext?
-    ) {
-        guard let decision = plan.learningDecision(for: resolved.proposal) else { return }
-        ResolutionHistoryStore.record(decision, bundleIdentifier: foreground?.bundleIdentifier)
-        guard let project = resolved.proposal.inferredProject,
-              case let .issue(tracker, _) = resolved.proposal.spec else { return }
-        var context = ResolutionContext.load()
-        context.saw(project: project, on: tracker)
+        // A restored pin accepts typing and navigation without starting OCR.
+        exploration.tick()
     }
 
     private var pinShortcutLabel: String { appState?.pinHotKey?.label ?? "Pin shortcut" }
@@ -817,20 +414,13 @@ enum LookupHighlightVisibilityPolicy {
             resetEditing()
             overlay.unpin()
             if !detection.keepsWindow(pinned: false) { closePinned(); return }
-            refreshLookupHighlight()
-            clearManualInspection()
-            temporaryHideDeadline = nil
-            lastPosition = NSEvent.mouseLocation
-            stableSince = Date()
             appState?.activity = overlay.selectedLine?.title ?? "Ready"
             return
         }
         resetEditing()
-        beginPinnedScanOwnership()
-        temporaryHideDeadline = nil
+        didBeginPinnedEdit = false
         overlay.pin(shortcutLabel: pinShortcutLabel)
         syncSelectionContext()
-        refreshLookupHighlight()
         appState?.activity = "Pinned"
     }
 
@@ -876,9 +466,8 @@ enum LookupHighlightVisibilityPolicy {
     private func handleInput(_ event: PinnedInputEvent) {
         if eventClaimsPinnedResults(event) {
             exploration.holdPresentation()
-            pinnedEditGeneration += 1
             directGeneration += 1
-            claimPinnedInputOwnershipIfNeeded()
+            notePinnedEditing()
         }
         switch event {
         case let .digits(value):
@@ -993,7 +582,7 @@ enum LookupHighlightVisibilityPolicy {
     }
 
     private func resolveDirect(project: ProjectDescriptor, number: Int) {
-        claimPinnedInputOwnershipIfNeeded()
+        notePinnedEditing()
         editTask?.cancel(); directGeneration += 1
         let generation = directGeneration
         let key = "\(project.key)-\(number)"
@@ -1029,19 +618,9 @@ enum LookupHighlightVisibilityPolicy {
         editTask?.cancel(); editTask = nil; editState.clear()
     }
 
-    private func beginPinnedScanOwnership() {
-        pinnedInputClaimedCurrentScan = false
-    }
-
-    private func claimPinnedInputOwnershipIfNeeded() {
-        guard PinnedScanOwnershipPolicy.shouldInvalidateForInput(
-            alreadyClaimed: pinnedInputClaimedCurrentScan
-        ) else { return }
-        pinnedInputClaimedCurrentScan = true
-        scanGeneration += 1
-        activeScanTask?.cancel()
-        pendingManualScan = nil
-        clearLookupHighlight()
+    private func notePinnedEditing() {
+        guard !didBeginPinnedEdit else { return }
+        didBeginPinnedEdit = true
         appState?.activity = "Pinned · editing"
     }
 
@@ -1054,132 +633,12 @@ enum LookupHighlightVisibilityPolicy {
         defer { updatePointerTimer() }
         detection.stop(); cancelMenuTargetSelection()
         exploration.end()
-        clearManualInspection()
-        pendingManualScan = nil
-        scanGeneration += 1; activeScanTask?.cancel(); directGeneration += 1; resetEditing(); overlay.closePinned(); overlay.hide(); clearLookupHighlight()
-        lastPosition = NSEvent.mouseLocation; stableSince = Date(); hoverScannedPosition = nil; appState?.setHoverMatchFound(false); appState?.activity = "Ready"
-    }
-
-    private func clearManualInspection() {
-        manualInspection = nil
-    }
-
-    private func dismissManualInspection() {
-        clearManualInspection()
-        scanGeneration += 1
-        activeScanTask?.cancel()
-        pendingManualScan = nil
+        directGeneration += 1
+        resetEditing()
+        overlay.closePinned()
         overlay.hide()
-        temporaryHideDeadline = nil
-        clearLookupHighlight()
-        appState?.activity = "Ready"
-        lastPosition = NSEvent.mouseLocation
-        stableSince = Date()
-        hoverScannedPosition = nil
         appState?.setHoverMatchFound(false)
-    }
-
-    private func invalidateForPointerMovement(at position: CGPoint) {
-        scanGeneration += 1
-        activeScanTask?.cancel()
-        clearLookupHighlight()
-        if let pending = pendingManualScan,
-           QueuedScanLifecyclePolicy.shouldRetargetAfterPointerMovement(source: pending.source) {
-            let showsFeedback = appState?.activationPreferences.scanFeedbackEnabled == true
-            if showsFeedback { scanFeedback.invoked(at: position) }
-            pendingManualScan = PendingManualScan(
-                position: position,
-                presentation: pending.presentation,
-                generation: scanGeneration,
-                source: pending.source,
-                invokedFeedbackShown: showsFeedback
-            )
-        } else {
-            pendingManualScan = nil
-        }
-        clearManualInspection()
-        lastPosition = position
-        stableSince = Date()
-        hoverScannedPosition = nil
-        appState?.setHoverMatchFound(false)
-        overlay.hide()
-        temporaryHideDeadline = nil
         appState?.activity = "Ready"
-    }
-
-    private func installLookupAnchors(
-        resolved: [ResolvedCandidate],
-        allAnchors: [ScanFeedbackAnchor],
-        anchorsBySourceOrder: [Int: ScanFeedbackAnchor],
-        fallback: ScanFeedbackAnchor?,
-        source: LookupSourceSnapshot?
-    ) {
-        guard LookupSourceLifecyclePolicy.remainsValid(
-            scanned: source,
-            current: LookupSourceSnapshot.capture()
-        ) else {
-            clearLookupHighlight()
-            return
-        }
-        detectedAnchors = allAnchors
-        lookupSourceSnapshot = source
-        lastLookupSourceValidationAt = Date()
-        lookupAnchorByLineID = resolved.reduce(into: [:]) { result, candidate in
-            guard result[candidate.line.id] == nil,
-                  let anchor = anchorsBySourceOrder[candidate.proposal.sourceOrder] else { return }
-            result[candidate.line.id] = anchor
-        }
-        if let first = resolved.first, lookupAnchorByLineID[first.line.id] == nil, let fallback {
-            lookupAnchorByLineID[first.line.id] = fallback
-        }
-    }
-
-    private func refreshLookupHighlight(
-        selecting line: TicketLine? = nil,
-        animateFound: Bool = false
-    ) {
-        let selectedLine = line ?? overlay.selectedLine
-        let selectedAnchor = selectedLine.flatMap { lookupAnchorByLineID[$0.id] }
-        guard LookupHighlightVisibilityPolicy.shouldShow(
-            popupVisible: overlay.isVisible,
-            mappedAnchorAvailable: selectedAnchor != nil
-        ), let selectedAnchor else {
-            scanFeedback.cancel()
-            return
-        }
-        let showAll = overlay.isSticky && (appState?.popupInteractionPreferences.showAllDetectedIDsWhenPinned == true)
-        scanFeedback.highlight(
-            anchors: detectedAnchors,
-            selected: selectedAnchor,
-            showAll: showAll,
-            animateFound: animateFound
-        )
-    }
-
-    private func clearLookupHighlight() {
-        detectedAnchors = []
-        lookupAnchorByLineID = [:]
-        lookupSourceSnapshot = nil
-        scanFeedback.cancel()
-    }
-
-    private func invalidateLookupSource() {
-        guard lookupSourceSnapshot != nil else { return }
-        clearLookupHighlight()
-    }
-
-    private func validateLookupSourceIfNeeded() {
-        guard let lookupSourceSnapshot,
-              Date().timeIntervalSince(lastLookupSourceValidationAt)
-                >= LookupSourceLifecyclePolicy.validationInterval else { return }
-        lastLookupSourceValidationAt = Date()
-        guard LookupSourceLifecyclePolicy.remainsValid(
-            scanned: lookupSourceSnapshot,
-            current: LookupSourceSnapshot.capture()
-        ) else {
-            invalidateLookupSource()
-            return
-        }
     }
 
     private static func projectAndNumber(from key: String) -> (String, Int)? {
@@ -1187,41 +646,4 @@ enum LookupHighlightVisibilityPolicy {
               case let .issueKey(project, number) = token.kind else { return nil }
         return (project, number)
     }
-
-    private static func contextInput(from fragments: [RecognizedTextFragment]) -> OCRContextInput {
-        OCRContextInput(fragments: fragments.enumerated().map { index, fragment in
-            OCRContextFragment(
-                text: fragment.text,
-                lineIndex: index,
-                order: index,
-                confidence: Double(fragment.confidence),
-                region: OCRNormalizedRegion(
-                    x: fragment.normalizedBounds.minX,
-                    y: fragment.normalizedBounds.minY,
-                    width: fragment.normalizedBounds.width,
-                    height: fragment.normalizedBounds.height
-                )
-            )
-        })
-    }
-
-    private static func presentationLines(from resolved: [ResolvedCandidate]) -> [TicketLine] {
-        HoverResultPolicy.visible(from: resolved.map { result in
-            let provenance = result.proposal.provenanceSummary
-            let metadata = [result.line.metadata, provenance.isEmpty ? nil : "Matched: \(provenance)"]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-                .joined(separator: " · ")
-            return TicketLine(
-                key: result.line.key,
-                state: result.line.state,
-                title: result.line.title,
-                source: result.line.source,
-                metadata: metadata,
-                detail: result.line.detail,
-                destination: result.line.destination
-            )
-        })
-    }
-
 }

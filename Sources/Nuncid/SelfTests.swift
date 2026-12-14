@@ -1023,11 +1023,7 @@ private actor ResolverConcurrencyProbe {
         guard PinCommandPolicy.action(for: .hidden) == .openPinned,
               PinCommandPolicy.action(for: .temporary) == .pinTemporary,
               PinCommandPolicy.action(for: .pinnedInactive) == .focusPinned,
-              PinCommandPolicy.action(for: .pinnedActive) == .closePinned,
-              PinCommandPolicy.clearsManualInspection(for: .openPinned),
-              PinCommandPolicy.clearsManualInspection(for: .pinTemporary),
-              !PinCommandPolicy.clearsManualInspection(for: .focusPinned),
-              !PinCommandPolicy.clearsManualInspection(for: .closePinned) else {
+              PinCommandPolicy.action(for: .pinnedActive) == .closePinned else {
             fputs("self-test failed: pin command state transitions\n", stderr)
             exit(1)
         }
@@ -1114,85 +1110,6 @@ private actor ResolverConcurrencyProbe {
         }
         corruptDefaults.removePersistentDomain(forName: corruptSuite)
         corruptDefaults.synchronize()
-        guard !HoverInvocationPolicy.shouldTrigger(
-            preferences: .init(mode: .off, scanFeedbackEnabled: true),
-            hoverEnabled: true, stableDuration: 10, locationAlreadyScanned: false
-        ), !HoverInvocationPolicy.shouldTrigger(
-            preferences: activation,
-            hoverEnabled: false, stableDuration: 10, locationAlreadyScanned: false
-        ), !HoverInvocationPolicy.shouldTrigger(
-            preferences: activation,
-            hoverEnabled: true, stableDuration: ActivationPreferences.hoverSettleDuration - 0.001, locationAlreadyScanned: false
-        ), HoverInvocationPolicy.shouldTrigger(
-            preferences: activation,
-            hoverEnabled: true, stableDuration: ActivationPreferences.hoverSettleDuration, locationAlreadyScanned: false
-        ), !HoverInvocationPolicy.shouldTrigger(
-            preferences: activation,
-            hoverEnabled: true, stableDuration: 10, locationAlreadyScanned: true
-        ) else {
-            fputs("self-test failed: one-scan-per-location hover policy\n", stderr)
-            exit(1)
-        }
-        guard ScanFeedbackLifecycleEvent.allCases.allSatisfy({
-            ScanFeedbackLifecyclePolicy.permits($0, startedGeneration: 7, currentGeneration: 7)
-        }), ScanFeedbackLifecycleEvent.allCases.allSatisfy({
-            !ScanFeedbackLifecyclePolicy.permits($0, startedGeneration: 7, currentGeneration: 8)
-        }) else {
-            fputs("self-test failed: stale scan feedback lifecycle gate\n", stderr)
-            exit(1)
-        }
-        guard QueuedScanLifecyclePolicy.shouldLaunch(
-            queuedGeneration: 8, currentGeneration: 8, completedGeneration: 7
-        ), !QueuedScanLifecyclePolicy.shouldLaunch(
-            queuedGeneration: 8, currentGeneration: 9, completedGeneration: 7
-        ), !QueuedScanLifecyclePolicy.shouldLaunch(
-            queuedGeneration: 8, currentGeneration: 8, completedGeneration: 8
-        ), QueuedScanLifecyclePolicy.shouldRetargetAfterPointerMovement(source: .explicitCommand),
-           !QueuedScanLifecyclePolicy.shouldRetargetAfterPointerMovement(source: .menuTarget),
-           !QueuedScanLifecyclePolicy.shouldRetargetAfterPointerMovement(source: .automaticHover) else {
-            fputs("self-test failed: queued scan generation lifecycle\n", stderr); exit(1)
-        }
-        let normalPinnedCompletion = PinnedScanOwnershipPolicy.permitsCompletion(
-            startedScanGeneration: 40,
-            currentScanGeneration: 40,
-            startedDirectGeneration: 7,
-            currentDirectGeneration: 7,
-            startedEditGeneration: 3,
-            currentEditGeneration: 3
-        )
-        let lateResolvedCompletion = PinnedScanOwnershipPolicy.permitsCompletion(
-            startedScanGeneration: 40,
-            currentScanGeneration: 41,
-            startedDirectGeneration: 7,
-            currentDirectGeneration: 9,
-            startedEditGeneration: 3,
-            currentEditGeneration: 4
-        )
-        let lateNoMatchCompletion = PinnedScanOwnershipPolicy.permitsCompletion(
-            startedScanGeneration: 40,
-            currentScanGeneration: 41,
-            startedDirectGeneration: 7,
-            currentDirectGeneration: 8,
-            startedEditGeneration: 3,
-            currentEditGeneration: 4
-        )
-        guard PinnedScanOwnershipPolicy.shouldInvalidateForInput(alreadyClaimed: false),
-              !PinnedScanOwnershipPolicy.shouldInvalidateForInput(alreadyClaimed: true),
-              normalPinnedCompletion,
-              !lateResolvedCompletion,
-              !lateNoMatchCompletion else {
-            fputs("self-test failed: pinned input owns late scan results/no-match\n", stderr); exit(1)
-        }
-        guard ScanCuePolicy.showsInvoked(for: .menuTarget),
-              ScanCuePolicy.terminal(for: .menuTarget, hasResolvedResult: false) == .noMatch,
-              ScanCuePolicy.showsInvoked(for: .explicitCommand),
-              !ScanCuePolicy.showsInvoked(for: .automaticHover),
-              ScanCuePolicy.terminal(for: .explicitCommand, hasResolvedResult: false) == .noMatch,
-              ScanCuePolicy.terminal(for: .automaticHover, hasResolvedResult: false) == .none,
-              ScanCuePolicy.terminal(for: .automaticHover, hasResolvedResult: true) == .none,
-              ScanCuePolicy.terminal(for: .explicitCommand, hasResolvedResult: true) == .none else {
-            fputs("self-test failed: explicit-versus-automatic scan cues\n", stderr); exit(1)
-        }
         guard ScanFeedbackDisappearancePolicy.shouldExpire(scheduledGeneration: 12, currentGeneration: 12),
               !ScanFeedbackDisappearancePolicy.shouldExpire(scheduledGeneration: 11, currentGeneration: 12),
               ScanFeedbackTiming.recognizedLifetime <= 2.5,
@@ -1285,22 +1202,7 @@ private actor ResolverConcurrencyProbe {
               stableAnchor.id != changedAnchor.id,
               activeOnly == [secondaryAnchor],
               allLookupAnchors == [stableAnchor, secondaryAnchor],
-              LookupHighlightVisibilityPolicy.shouldShow(
-                popupVisible: true,
-                mappedAnchorAvailable: true
-              ),
-              !LookupHighlightVisibilityPolicy.shouldShow(
-                popupVisible: false,
-                mappedAnchorAvailable: true
-              ),
-              LookupSourceLifecyclePolicy.remainsValid(
-                scanned: scannedSource,
-                current: scannedSource
-              ),
-              !LookupSourceLifecyclePolicy.remainsValid(
-                scanned: scannedSource,
-                current: movedSource
-              ),
+              scannedSource != movedSource,
               midLockOn.sweepOpacity > 0,
               midLockOn.particleOpacity > 0,
               settledLockOn.sweep == 1,
@@ -1322,41 +1224,6 @@ private actor ResolverConcurrencyProbe {
                 currentGeneration: resolvedDecision.generation
               ) else {
             fputs("self-test failed: idempotent scan feedback presentation\n", stderr); exit(1)
-        }
-        guard !ManualInspectionPolicy.shouldDismiss(distanceFromAnchor: 35, elapsed: 7.9),
-              ManualInspectionPolicy.shouldDismiss(distanceFromAnchor: 37, elapsed: 1),
-              ManualInspectionPolicy.shouldDismiss(distanceFromAnchor: 0, elapsed: 8) else {
-            fputs("self-test failed: manual inspection lifetime policy\n", stderr); exit(1)
-        }
-        let hideNow = Date(timeIntervalSinceReferenceDate: 100)
-        guard TemporaryOverlayLifetimePolicy.shouldScheduleHide(
-            isVisible: true,
-            isPinned: false,
-            pointerInside: false,
-            movedFromLastPosition: true,
-            manualLifetimeExpired: false
-        ), !TemporaryOverlayLifetimePolicy.shouldScheduleHide(
-            isVisible: true,
-            isPinned: false,
-            pointerInside: true,
-            movedFromLastPosition: true,
-            manualLifetimeExpired: true
-        ), !TemporaryOverlayLifetimePolicy.shouldScheduleHide(
-            isVisible: true,
-            isPinned: true,
-            pointerInside: false,
-            movedFromLastPosition: true,
-            manualLifetimeExpired: true
-        ), TemporaryOverlayLifetimePolicy.shouldHide(
-            deadline: hideNow,
-            now: hideNow.addingTimeInterval(TemporaryOverlayLifetimePolicy.exitGrace),
-            pointerInside: false
-        ), !TemporaryOverlayLifetimePolicy.shouldHide(
-            deadline: hideNow,
-            now: hideNow.addingTimeInterval(TemporaryOverlayLifetimePolicy.exitGrace),
-            pointerInside: true
-        ) else {
-            fputs("self-test failed: pointer-safe temporary popup lifetime\n", stderr); exit(1)
         }
         guard ResolutionLookupPolicy.initialCount(total: 16) == 4,
               ResolutionLookupPolicy.initialCount(total: 2) == 2,
@@ -1674,17 +1541,12 @@ private actor ResolverConcurrencyProbe {
         let denseInput = OCRContextInput(lines: [
             "Release 0.3.0 build 2026 08 29 GLINT-19 #184 PAI-843 999 1000"
         ])
-        let denseTokens = TokenParser.parse(denseInput)
-        let densePlan = EvidenceCandidatePlanner.plan(input: denseInput, context: context)
-        let denseOrders = ScanAnchorPolicy.sourceOrders(tokens: denseTokens, plan: densePlan)
-        let versionOrders = Set(denseTokens.compactMap { token -> Int? in
-            if case .version = token.kind { return token.sourceOrder }
-            return nil
-        })
-        guard denseOrders.count <= ScanAnchorPolicy.maximumAnchors,
-              denseOrders.allSatisfy({ !versionOrders.contains($0) }),
-              denseOrders.allSatisfy({ order in densePlan.proposals.contains(where: { $0.sourceOrder == order }) }) else {
-            fputs("self-test failed: proposal-backed capped scan anchors\n", stderr); exit(1)
+        let denseReferences = ScreenReferenceClassifier.classify(denseInput)
+        guard !denseReferences.contains(where: {
+            if case .version = $0.token.kind { return $0.isVisibleCandidate || !$0.lookupSpecs.isEmpty }
+            return false
+        }), denseReferences.contains(where: { $0.token.raw == "GLINT-19" }) else {
+            fputs("self-test failed: version text must not become a visible ticket\n", stderr); exit(1)
         }
         let historyProposal = CandidateProposal(
             spec: .issue(tracker: .ppm, key: "GLINT-24"), score: 100,
