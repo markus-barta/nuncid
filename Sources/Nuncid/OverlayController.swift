@@ -760,7 +760,70 @@ private struct TrackerChoiceView: View {
 
 enum LiteralKeyHint: Equatable { case incomplete, submit }
 
-struct OverlayContent: View {
+/// Only the context row subscribes to draft changes. Measuring result
+/// titles and rebuilding the rest of the panel are independent of typing.
+@MainActor private final class OverlayEntry: ObservableObject {
+    struct Draft: Equatable {
+        var text: String?
+        var preview: String?
+        var hint: LiteralKeyHint?
+        var active: Bool { text != nil || preview != nil }
+    }
+
+    @Published var draft = Draft()
+}
+
+private struct PinnedContext: View {
+    @ObservedObject var entry: OverlayEntry
+    let width: CGFloat
+    private var keyHint: LiteralKeyHint? { entry.draft.hint }
+
+    private var pinnedContextWidth: CGFloat {
+        let available = max(0, width - 180)
+        if keyHint != nil { return available }
+        return min(PinnedHeaderLayoutPolicy.contextWidth(totalWidth: width), available)
+    }
+
+    var body: some View {
+        let inputText = entry.draft.text
+        let projectPreview = entry.draft.preview
+        if (inputText?.isEmpty == false) || projectPreview != nil {
+            HStack(spacing: 5) {
+                if let inputText, !inputText.isEmpty {
+                    Text(inputText)
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .lineLimit(1)
+                        .minimumScaleFactor(keyHint == nil ? 1 : 0.75)
+                        .truncationMode(keyHint == nil ? .tail : .middle)
+                        .layoutPriority(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .measureForCardProbe("chip")
+                }
+                if let keyHint {
+                    Image(systemName: "return")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 22, height: 17)
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
+                        .opacity(keyHint == .submit ? 1 : 0.4)
+                        .layoutPriority(2)
+                        .accessibilityLabel(keyHint == .submit ? "Press Return to look up this ticket" : "Enter a full ticket key")
+                } else if let projectPreview {
+                    Text("→ \(projectPreview)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: pinnedContextWidth, alignment: .leading)
+            .clipped()
+        }
+    }
+}
+
+private struct OverlayContent: View {
     let lines: [TicketLine]
     let selectedIndex: Int
     let navigationGeneration: Int
@@ -768,8 +831,7 @@ struct OverlayContent: View {
     let sticky: Bool
     let shortcutLabel: String?
     let statusText: String?
-    let inputText: String?
-    let projectPreview: String?
+    let entry: OverlayEntry?
     let preferences: PresentationPreferences
     let constrainedSize: CGSize
     let scrollModifier: PopupScrollModifier
@@ -779,7 +841,6 @@ struct OverlayContent: View {
     let onCycleProject: (Int) -> Void
     var guidance: EntryGuidance? = nil
     var onDismissGuidance: () -> Void = {}
-    var keyHint: LiteralKeyHint? = nil
     var trackerChoice: TrackerChoice? = nil
     var liveResize = false
     var zoomPercent: Int = 100
@@ -1075,7 +1136,7 @@ struct OverlayContent: View {
                     .measureForCardProbe("pin")
             }.frame(height: 24)
             HStack(spacing: 6) {
-                pinnedContext
+                if let entry { PinnedContext(entry: entry, width: constrainedSize.width) }
                 Spacer(minLength: 0)
                 HStack(spacing: 6) {
                     Text("Zoom").font(.caption2).foregroundStyle(.secondary)
@@ -1093,48 +1154,6 @@ struct OverlayContent: View {
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: chromeVisible)
             }.frame(height: 24)
         }.contentShape(Rectangle())
-    }
-
-    private var pinnedContextWidth: CGFloat {
-        let available = max(0, constrainedSize.width - 180)
-        if keyHint != nil { return available }
-        return min(PinnedHeaderLayoutPolicy.contextWidth(totalWidth: constrainedSize.width), available)
-    }
-
-    @ViewBuilder private var pinnedContext: some View {
-        if (inputText?.isEmpty == false) || projectPreview != nil {
-            HStack(spacing: 5) {
-                if let inputText, !inputText.isEmpty {
-                    Text(inputText)
-                        .font(.caption.monospaced().weight(.semibold))
-                        .foregroundStyle(.tint)
-                        .lineLimit(1)
-                        .minimumScaleFactor(keyHint == nil ? 1 : 0.75)
-                        .truncationMode(keyHint == nil ? .tail : .middle)
-                        .layoutPriority(1)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
-                        .measureForCardProbe("chip")
-                }
-                if let keyHint {
-                    Image(systemName: "return")
-                        .font(.caption.weight(.semibold))
-                        .frame(width: 22, height: 17)
-                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
-                        .opacity(keyHint == .submit ? 1 : 0.4)
-                        .layoutPriority(2)
-                        .accessibilityLabel(keyHint == .submit ? "Press Return to look up this ticket" : "Enter a full ticket key")
-                } else if let projectPreview {
-                    Text("→ \(projectPreview)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                }
-            }
-            .frame(width: pinnedContextWidth, alignment: .leading)
-            .clipped()
-        }
     }
 
     @ViewBuilder private func neighborResults(indices: [Int], title: String) -> some View {
@@ -1311,7 +1330,7 @@ struct AppearanceCardPreview: View {
             )
             let baseline = OverlayMetrics.inspectionLayout(requested: CGSize(width: actualWidth, height: height),
                                                             lines: sampleLines, preferences: preferences)
-            OverlayContent(lines: sampleLines, selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1, sticky: true, shortcutLabel: shortcutLabel, statusText: nil, inputText: nil, projectPreview: nil, preferences: preferences, constrainedSize: CGSize(width: actualWidth, height: height), scrollModifier: scrollModifier, onClose: {}, onTogglePin: {}, onCycleResult: { _ in }, onCycleProject: { _ in }, baseline: baseline)
+            OverlayContent(lines: sampleLines, selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1, sticky: true, shortcutLabel: shortcutLabel, statusText: nil, entry: nil, preferences: preferences, constrainedSize: CGSize(width: actualWidth, height: height), scrollModifier: scrollModifier, onClose: {}, onTogglePin: {}, onCycleResult: { _ in }, onCycleProject: { _ in }, baseline: baseline)
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: actualWidth * scale, height: height * scale, alignment: .topLeading)
                 .accessibilityLabel("Live ticket card preview")
@@ -1335,18 +1354,26 @@ struct AppearanceCardPreview: View {
     @Published var statusText: String?
     @Published var readStatus: String?
 
-    var visibleStatus: String? {
+    let entry = OverlayEntry()
+    var visibleStatus: String? { status(for: entry.draft) }
+
+    private func status(for draft: OverlayEntry.Draft) -> String? {
         guard detectionEnabled, !sticky, !permissionRequired, lines.isEmpty,
-              inputText == nil, projectPreview == nil, statusText?.hasPrefix("Detection on") == true
+              !draft.active, statusText?.hasPrefix("Detection on") == true
         else { return statusText }
         return readStatus ?? statusText
     }
 
-    @Published var keyHint: LiteralKeyHint?
+    func updateEntry(_ draft: OverlayEntry.Draft = .init()) {
+        guard entry.draft != draft else { return }
+        // An empty, unpinned panel can swap between a slow-read notice
+        // and its original prompt at the beginning or end of entry.
+        if visibleStatus != status(for: draft) { objectWillChange.send() }
+        entry.draft = draft
+    }
+
     @Published var trackerChoice: TrackerChoice?
     @Published var guidance: EntryGuidance?
-    @Published var inputText: String?
-    @Published var projectPreview: String?
     @Published var preferences = PresentationPreferences.load()
     @Published var scrollModifier = PopupInteractionPreferences.load().scrollModifier
     @Published var liveResize = false
@@ -1377,8 +1404,7 @@ private struct OverlayRootView: View {
                 sticky: state.sticky,
                 shortcutLabel: state.shortcutLabel,
                 statusText: state.visibleStatus,
-                inputText: state.inputText,
-                projectPreview: state.projectPreview,
+                entry: state.entry,
                 preferences: state.preferences,
                 constrainedSize: proxy.size,
                 scrollModifier: state.scrollModifier,
@@ -1388,7 +1414,6 @@ private struct OverlayRootView: View {
                 onCycleProject: onCycleProject,
                 guidance: state.guidance,
                 onDismissGuidance: { state.guidance = nil },
-                keyHint: state.inputText == nil ? nil : state.keyHint,
                 trackerChoice: state.trackerChoice,
                 liveResize: state.liveResize,
                 zoomPercent: state.zoomPercent,
@@ -1443,8 +1468,6 @@ private struct OverlayRootView: View {
     private var resultNavigationScheduled = false
     private var anchorMouse = CGPoint.zero
     private var statusText: String?
-    private var inputText: String?
-    private var projectPreview: String?
     private var eventMonitor: Any?
     private var globalScrollMonitor: Any?
     private var preferenceObserver: NSObjectProtocol?
@@ -1473,8 +1496,8 @@ private struct OverlayRootView: View {
         guard let target = NuncidWindowPlacement.probeScreen else { return true }
         return panel.isVisible && panel.screen.map(screenID) == screenID(target) && target.frame.contains(panel.frame)
     }
-    var debugKeyHint: LiteralKeyHint? { viewState.keyHint }
-    var debugInput: String? { viewState.inputText }
+    var debugKeyHint: LiteralKeyHint? { viewState.entry.draft.hint }
+    var debugInput: String? { viewState.entry.draft.text }
     var debugGuidance: EntryGuidance? { viewState.guidance }
     var debugChoice: TrackerChoice? { viewState.trackerChoice }
     func debugChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> Bool {
@@ -1505,11 +1528,32 @@ private struct OverlayRootView: View {
         showExploration([], status: "Checking", near: point, refreshing: true)
         showExploration([], status: "Not found", near: point, refreshing: true)
         guard viewState.statusText == "Not found" else { return ["a changed status must render"] }
+        showExploration([updated, neighbor], status: nil, near: point)
+        let entryFrame = panel.frame
+        let baseline = viewState.baseline
+        var rows = 0, layouts = 0
+        let row = viewState.entry.objectWillChange.sink { _ in rows += 1 }
+        let layout = viewState.$baseline.dropFirst().sink { _ in layouts += 1 }
+        defer { row.cancel(); layout.cancel() }
+        changes = 0
+        for n in 0..<200 { setInput("FIX-\(n)", keyHint: .submit) }
+        for _ in 0..<200 { setInput("FIX-199", keyHint: .submit) }
+        guard changes == 0, rows == 200, layouts == 0, baseline == viewState.baseline,
+              panel.frame == entryFrame, selectedLine == updated, debugInput == "FIX-199",
+              debugKeyHint == .submit else { return ["typing republished or resized the result card"] }
+        setInput("FIX-199", keyHint: .incomplete)
+        guard rows == 201, debugKeyHint == .incomplete else { return ["missing Return hint change"] }
+        setInput("12", projectPreview: "FIX")
+        setInput("12", projectPreview: "OTHER")
+        guard rows == 203, debugKeyHint == nil, viewState.entry.draft.preview == "OTHER",
+              changes == 0, layouts == 0 else { return ["project preview must update only the input row"] }
         setInput("12", projectPreview: "FIX")
         showExploration([first], status: nil, near: point, refreshing: true)
-        guard viewState.inputText == "12", viewState.projectPreview == "FIX" else { return ["completion interrupted editing"] }
+        guard viewState.entry.draft.text == "12", viewState.entry.draft.preview == "FIX" else { return ["completion interrupted editing"] }
+        setInput("FIX-", keyHint: .incomplete)
         let prompt = "Detection on · Point at an ID"
         showExploration([], status: prompt, near: point)
+        guard viewState.entry.draft == .init() else { return ["new results retained input or Return hint"] }
         setDetectionEnabled(true)
         let frame = panel.frame
         let key = panel.isKeyWindow
@@ -1517,13 +1561,21 @@ private struct OverlayRootView: View {
         for _ in 0..<120 { setReadStatus("Reading text…") }
         guard changes == 1, panel.frame == frame, panel.isKeyWindow == key, debugOnProbeDisplay,
               viewState.visibleStatus == "Reading text…" else { return ["read feedback must update once in place"] }
+        changes = 0
+        setInput("F", projectPreview: "FIX")
+        setInput("FI", projectPreview: "FIX")
+        guard changes == 1, viewState.visibleStatus == prompt else { return ["entry must hide progress once"] }
+        setInput(nil)
+        guard changes == 2, viewState.visibleStatus == "Reading text…" else { return ["missing restored read progress"] }
         viewState.sticky = true
         guard viewState.visibleStatus == prompt else { return ["slow reads must leave pinned content alone"] }
         viewState.sticky = false
         showExploration([first], status: nil, near: point, refreshing: true)
         guard viewState.visibleStatus == nil, viewState.lines == [first] else { return ["progress covered a result"] }
         setDetectionEnabled(false)
+        setInput("FIX-2", keyHint: .submit)
         hide()
+        guard viewState.entry.draft == .init() else { return ["hidden panel retained a draft"] }
         showExploration([first], status: nil, near: point, refreshing: true)
         guard !isVisible else { return ["completion reopened a hidden panel"] }
         showExploration([first], status: nil, near: point)
@@ -1739,7 +1791,7 @@ private struct OverlayRootView: View {
             // A lookup finishing is not a request to bring the panel forward.
             // Compare complete lines so a state, link or neighbor change renders.
             guard isVisible, viewState.trackerChoice == nil, viewState.guidance == nil,
-                  inputText == nil, projectPreview == nil else { return }
+                  !viewState.entry.draft.active else { return }
             if index == selectedIndex, status == statusText, visible == displayedLines { return }
         }
         resetResultInteraction()
@@ -1748,7 +1800,7 @@ private struct OverlayRootView: View {
         if !isVisible { anchorMouse = point }
         displayedLines = visible
         selectedIndex = index
-        statusText = status; inputText = nil; projectPreview = nil
+        statusText = status; viewState.updateEntry()
         if previousID != selectedLine?.id { navigationGeneration = TicketTitleSettlePolicy.nextGeneration(after: navigationGeneration) }
         if isSticky { renderPinned(useSavedPosition: false) } else { renderTemporary() }
         if !refreshing { panel.orderFrontRegardless() }
@@ -1759,7 +1811,7 @@ private struct OverlayRootView: View {
         resetResultInteraction()
         isSticky = true; displayedLines = []; selectedIndex = 0; statusText = status
         anchorMouse = NSEvent.mouseLocation
-        inputText = nil; projectPreview = nil
+        viewState.updateEntry()
         renderPinned(useSavedPosition: true)
         onPinStateChange?(true)
         panel.makeKeyAndOrderFront(nil)
@@ -1780,7 +1832,7 @@ private struct OverlayRootView: View {
     func unpin() {
         guard panel.isVisible, isSticky else { return }
         isSticky = false
-        inputText = nil; projectPreview = nil
+        viewState.updateEntry()
         syncViewState()
         onPinStateChange?(false)
         panel.orderFrontRegardless()
@@ -1847,7 +1899,8 @@ private struct OverlayRootView: View {
     func showGuidance(_ guidance: EntryGuidance) {
         guard isVisible, !requiresPermissionGuide else { return }
         resetResultInteraction()
-        setInput(inputText == selectedLine?.key ? inputText : nil)
+        let text = viewState.entry.draft.text
+        setInput(text == selectedLine?.key ? text : nil)
         viewState.guidance = guidance
     }
 
@@ -1859,17 +1912,16 @@ private struct OverlayRootView: View {
     }
 
     func clearUnconfirmedInput() {
-        guard inputText != nil || projectPreview != nil else { return }
-        if inputText != selectedLine?.key || projectPreview != nil || viewState.keyHint != nil { setInput(nil) }
+        let draft = viewState.entry.draft
+        guard draft.active else { return }
+        if draft.text != selectedLine?.key || draft.preview != nil || draft.hint != nil { setInput(nil) }
     }
 
     func setInput(_ value: String?, projectPreview: String? = nil, keyHint: LiteralKeyHint? = nil) {
         // An older queued arrow must not clear a newer draft or pending key.
         if value != nil { resetResultInteraction() } else { dismissGuidance() }
         cancelTrackerChoice()
-        if viewState.keyHint != keyHint { viewState.keyHint = keyHint }
-        inputText = value; self.projectPreview = projectPreview
-        if isVisible { syncViewState() }
+        viewState.updateEntry(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint))
     }
 
     func showPinnedStatus(_ status: String) {
@@ -1882,6 +1934,7 @@ private struct OverlayRootView: View {
     /// the hidden card's copy of the results and any lookup status.
     func forgetResults() {
         dismissGuidance()
+        viewState.updateEntry()
         displayedLines = []
         selectedIndex = 0
         statusText = nil
@@ -1898,7 +1951,7 @@ private struct OverlayRootView: View {
         resetResultInteraction()
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
         setScrollOpacity(1, animated: false)
-        panel.orderOut(nil); isSticky = false; inputText = nil; projectPreview = nil
+        panel.orderOut(nil); isSticky = false; viewState.updateEntry()
         setReadStatus(nil)
         syncViewState()
     }
@@ -2005,7 +2058,7 @@ private struct OverlayRootView: View {
         if handleChoiceKey(event.keyCode, modifiers: event.modifierFlags) { return nil }
         switch event.keyCode {
         case 36, 76:
-            if viewState.keyHint != nil,
+            if viewState.entry.draft.hint != nil,
                !event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty { return nil }
             onInput?(.submit); return nil
         case 51, 117: onInput?(.backspace); return nil
@@ -2068,7 +2121,7 @@ private struct OverlayRootView: View {
         }
         navigationGeneration = TicketTitleSettlePolicy.nextGeneration(after: navigationGeneration)
         selectedIndex = CircularNavigation.advancedIndex(current: selectedIndex, direction: direction, count: displayedLines.count)
-        inputText = nil; projectPreview = nil; syncViewState()
+        viewState.updateEntry(); syncViewState()
         if let selectedLine { onSelectionChange?(selectedLine) }
         scheduleNextResultNavigation()
     }
@@ -2145,8 +2198,6 @@ private struct OverlayRootView: View {
         viewState.navigationDirection = navigationDirection
         viewState.sticky = isSticky
         viewState.statusText = statusText
-        viewState.inputText = inputText
-        viewState.projectPreview = projectPreview
         viewState.preferences = presentationPreferences
         viewState.scrollModifier = interactionPreferences.scrollModifier
         viewState.zoomPercent = zoom.percent
