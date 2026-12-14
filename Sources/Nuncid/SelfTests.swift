@@ -707,18 +707,35 @@ private actor ResolverConcurrencyProbe {
             exit(1)
         }
         let newer = "260928130837.0.0"
-        let ready = MenuUpdateHeaderPolicy.production(state: .ready, latestVersion: newer, unavailableDetail: "")
-        let downloading = MenuUpdateHeaderPolicy.production(state: .downloading, latestVersion: newer, unavailableDetail: "")
-        let verifying = MenuUpdateHeaderPolicy.production(state: .verifying, latestVersion: nil, unavailableDetail: "")
-        let current = MenuUpdateHeaderPolicy.production(state: .current, latestVersion: nil, unavailableDetail: "")
-        let unavailable = MenuUpdateHeaderPolicy.production(state: .unavailable, latestVersion: nil, unavailableDetail: "Install the packaged app to enable updates.")
-        guard ready.status == "Ready to install \(newer)", ready.action == "Restart to Update",
-              downloading.status == "Downloading \(newer)", downloading.action == nil,
-              verifying.status == "Verifying", verifying.action == nil,
-              current.status == "Nuncid is up to date", current.action == "Check for Updates…",
-              unavailable.status == "Install the packaged app to enable updates.", unavailable.action == nil else {
-            fputs("self-test failed: menu update status keeps the newer version beside the action\n", stderr)
-            exit(1)
+        let attempt = Date(timeIntervalSinceReferenceDate: 750_000_000)
+        let recorded = "Last check attempt · " + attempt.formatted(date: .abbreviated, time: .shortened)
+        let rows: [(DownloadUpdateState, String, String?)] = [
+            (.idle, recorded, "Check for Updates…"),
+            (.checking, "Checking for updates…", nil),
+            (.downloading, "Downloading \(newer)", nil),
+            (.verifying, "Verifying \(newer)", nil),
+            (.ready, "Ready to install \(newer)", "Restart to Update"),
+            (.installing, "Restarting to install \(newer)", nil),
+            (.current, "Nuncid is up to date", "Check for Updates…"),
+            (.checkFailed, "Update check failed", "Retry Update Check"),
+            (.failed, "Update failed \(newer)", "Retry Update"),
+            (.unavailable, "Install the packaged app to enable updates.", nil)
+        ]
+        for (state, title, action) in rows {
+            let row = UpdatePresentation(state, latestVersion: newer, lastCheck: attempt,
+                                         unavailableDetail: "Install the packaged app to enable updates.")
+            guard row.menuTitle == title, row.lastAttempt == recorded, row.action == action,
+                  row.action != row.status, !state.busy || row.detail == nil else {
+                fputs("self-test failed: update status or action for \(state)\n", stderr); exit(1)
+            }
+        }
+        guard UpdatePresentation(.idle).menuTitle == "No update check recorded",
+              UpdatePresentation(.verifying).menuTitle == "Verifying",
+              UpdatePresentation(.unavailable).menuTitle == "Updates unavailable",
+              UpdatePresentation.schedule(available: false, automatic: true, cadence: .weekly) == nil,
+              UpdatePresentation.schedule(available: true, automatic: false, cadence: .daily) == "Automatic update checks off",
+              UpdatePresentation.schedule(available: true, automatic: true, cadence: .weekly) == "Update checks · Every week" else {
+            fputs("self-test failed: update history or schedule availability\n", stderr); exit(1)
         }
         var knownLengthBody = BoundedResponseAccumulator(maximumBytes: 4)
         var unknownLengthBody = BoundedResponseAccumulator(maximumBytes: 4)

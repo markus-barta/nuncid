@@ -89,41 +89,6 @@ enum MenuUpdateHeaderPolicy {
     static func titles(installedVersion: String, updateState: AppUpdateState) -> [String] {
         ["Nuncid version \(installedVersion)", updateState.menuTitle]
     }
-
-    /// The menu always shows the installed version, then this status line.
-    /// The action, when present, is the Sparkle check or restart and does not
-    /// replace the status.
-    static func production(state: DownloadUpdateState, latestVersion: String?, unavailableDetail: String) -> (status: String, action: String?) {
-        let status: String
-        switch state {
-        case .idle: status = "Update not checked yet"
-        case .checking: status = "Checking for updates…"
-        case .downloading: status = labeled("Downloading", latestVersion)
-        case .verifying: status = labeled("Verifying", latestVersion)
-        case .ready: status = labeled("Ready to install", latestVersion)
-        case .installing: status = labeled("Restarting to install", latestVersion)
-        case .current: status = "Nuncid is up to date"
-        case .checkFailed: status = "Update check failed"
-        case .failed: status = labeled("Update failed", latestVersion)
-        case .unavailable:
-            let detail = unavailableDetail.trimmingCharacters(in: .whitespacesAndNewlines)
-            status = detail.isEmpty ? "Updates unavailable" : detail
-        }
-        let action: String?
-        switch state {
-        case .ready: action = "Restart to Update"
-        case .idle, .current: action = "Check for Updates…"
-        case .checkFailed: action = "Retry Update Check"
-        case .failed: action = "Retry Update"
-        case .checking, .downloading, .verifying, .installing, .unavailable: action = nil
-        }
-        return (status, action)
-    }
-
-    private static func labeled(_ label: String, _ version: String?) -> String {
-        guard let version, !version.isEmpty else { return label }
-        return "\(label) \(version)"
-    }
 }
 
 private struct GitHubReleasePayload: Decodable {
@@ -461,12 +426,11 @@ enum CanonicalReleaseChecker {
         menu.delegate = self
         addVersionItem(NuncidBrand.version, scheme: NuncidBrand.versionScheme, prefix: "Nuncid version ", to: menu)
         let update = state.updater
-        let updateRow = MenuUpdateHeaderPolicy.production(state: update.state, latestVersion: update.latestVersion, unavailableDetail: update.detail)
-        if let latest = update.latestVersion, let scheme = update.latestScheme,
-           updateRow.status.hasSuffix(" " + latest) {
-            addVersionItem(latest, scheme: scheme, prefix: String(updateRow.status.dropLast(latest.count)), to: menu)
+        let updateRow = update.presentation
+        if let version = updateRow.version, let scheme = update.latestScheme {
+            addVersionItem(version, scheme: scheme, prefix: updateRow.status + " ", to: menu)
         } else {
-            addDisabledItem(updateRow.status, to: menu)
+            addDisabledItem(updateRow.menuTitle, to: menu)
         }
         if let action = updateRow.action, update.canAct {
             addActionItem(action, to: menu) { [weak update] in update?.performAction() }
@@ -475,7 +439,10 @@ enum CanonicalReleaseChecker {
 
         addDisabledItem(state.canDetect ? state.activity : state.permissionFlow.blockedStatus, to: menu)
         addDisabledItem(state.hoverScanningEnabled ? "Detection on" : "Detection off", image: state.hoverScanningEnabled ? "circle.inset.filled" : "circle", to: menu)
-        addDisabledItem("Update checks: \(state.updater.cadence.title)", image: "arrow.clockwise", to: menu)
+        if let schedule = UpdatePresentation.schedule(available: update.available, automatic: update.automaticallyDownloads,
+                                                       cadence: update.cadence) {
+            addDisabledItem(schedule, image: "arrow.clockwise", to: menu)
+        }
         if let hotKeyError = state.hotKeyError {
             addDisabledItem(hotKeyError, image: "exclamationmark.triangle.fill", to: menu)
         } else {
