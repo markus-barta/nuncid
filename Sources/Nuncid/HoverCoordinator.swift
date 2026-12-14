@@ -1177,22 +1177,26 @@ enum LookupSourceLifecyclePolicy {
     }
 
 #if DEBUG
+    func checkPinnedReset(_ reset: () -> Void) -> Bool {
+        guard let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main else { return false }
+        let ticket = TicketLine(key: "SAMPLE-42", state: "open", title: "Synthetic", source: Tracker.ppm.rawValue)
+        overlay.show([ticket], near: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
+        overlay.pin()
+        defer { detection.stop(); overlay.hide() }
+        // No real shortcut, pointer scanning, permission request or lookup.
+        detection.toggle()
+        editState.appendLetters("sample")
+        handleInput(.hyphen)
+        let generation = directGeneration
+        reset()
+        return detection.enabled && overlay.isVisible && overlay.isSticky && overlay.selectedLine == ticket
+            && overlay.debugInput == "SAMPLE-" && editState.hasInput && directGeneration == generation
+    }
+
     func debugPinFooterProbe(near: CGPoint) -> String {
         overlay.debugPinFooterProbe(near: near)
     }
 #endif
-
-    func resetHoverActivation() {
-        defer { updatePointerTimer() }
-        directGeneration += 1
-        resetEditing()
-        detection.stop()
-        exploration.end()
-        cancelMenuTargetSelection()
-        overlay.hide()
-        appState?.setHoverMatchFound(false)
-        activity.status("Ready")
-    }
 
     /// Both invocation paths toggle persistent intent; never capture menu numbers.
     func toggleMenuTargetSelection() -> Bool {

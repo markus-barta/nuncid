@@ -18,7 +18,7 @@ struct ExplorationPreferences: Equatable {
     static func migrateShortcutIfNeeded(defaults: UserDefaults = .standard) {
         guard !defaults.bool(forKey: "exploration.shortcutsMigrated") else { return }
         let raw = defaults.string(forKey: "activation.mode") ?? defaults.string(forKey: "triggerMode")
-        if ActivationPreferences.migratedMode(from: raw) == .off {
+        if raw == "off" {
             NuncidPreferences.save(nil, key: "inspectHotKey", defaults: defaults)
         }
         defaults.set(true, forKey: "exploration.shortcutsMigrated")

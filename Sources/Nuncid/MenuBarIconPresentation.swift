@@ -5,9 +5,9 @@ import AppKit
 /// (for example, a light app over a dark wallpaper). Let AppKit render the
 /// template, including highlighted, inactive-display and accessibility states.
 @MainActor enum MenuBarIconPresentation {
-    static func apply(to button: NSStatusBarButton, mode: HoverActivationMode,
+    static func apply(to button: NSStatusBarButton,
                       hoverEnabled: Bool, matchFound: Bool, updateReady: Bool = false) {
-        let state = HoverMenuBarState.resolve(mode: mode, hoverEnabled: hoverEnabled, matchFound: matchFound)
+        let state = HoverMenuBarState.resolve(hoverEnabled: hoverEnabled, matchFound: matchFound)
         button.image = image(for: state, updateReady: updateReady)
         switch state {
         case .matchFound:
