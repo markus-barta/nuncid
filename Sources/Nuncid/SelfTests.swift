@@ -1371,12 +1371,31 @@ private actor ResolverConcurrencyProbe {
         let naturalBody = CGSize(width: shortLayout.size.width, height: bodyHeight)
         func summaryAt(_ height: CGFloat, previously: Bool) -> Bool {
             OverlayMetrics.needsSummary(natural: CGSize(width: 420, height: 300),
-                available: CGSize(width: 420, height: height), idSize: 12.5, wasSummary: previously)
+                available: CGSize(width: 420, height: height), idSize: 12.5, wasSummary: previously, liveResize: true)
         }
         guard summaryAt(239, previously: false), summaryAt(241, previously: true),
               !summaryAt(241, previously: false), !summaryAt(242, previously: true) else {
             fputs("self-test failed: compact threshold and resize hysteresis\n", stderr)
             exit(1)
+        }
+        // Zoom steps (including a re-open) must give the same answer from
+        // either direction, on fractional and pixel-rounded result heights.
+        for start in [70, 90] {
+            for height in 210...600 {
+                let body = CGSize(width: CardWidth.standard.points, height: CGFloat(height))
+                var previous = false
+                for percent in [start, 80] {
+                    let frame = InspectionZoom(percent).requestedSize(
+                        baseline: CGSize(width: body.width, height: body.height + InspectionZoom.headerHeight))
+                    let space = CGSize(width: frame.width, height: frame.height.rounded() - InspectionZoom.headerHeight)
+                    previous = OverlayMetrics.needsSummary(natural: body, available: space, idSize: 12.5,
+                                                           wasSummary: previous)
+                    guard previous == (percent < 80) else {
+                        fputs("self-test failed: zoom step depended on history or window rounding\n", stderr)
+                        exit(1)
+                    }
+                }
+            }
         }
         var summaries = 0
         for percent in stride(from: 30, through: 300, by: 10) {
