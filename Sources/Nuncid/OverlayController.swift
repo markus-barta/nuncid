@@ -546,7 +546,7 @@ private struct CardLayoutProbe: NSViewRepresentable {
 }
 #endif
 
-private extension View {
+extension View {
     @ViewBuilder func measureForCardProbe(_ name: String) -> some View {
 #if DEBUG
         if CardLayoutProbe.enabled {
@@ -601,40 +601,6 @@ struct PrimaryResultCard: View {
         .overlay(alignment: .leading) {
             RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color.accentColor).frame(width: 4).padding(.vertical, 10)
         }
-    }
-}
-
-private struct SourceDestinationLink: View {
-    let line: TicketLine
-    @State private var hovering = false
-
-    var body: some View {
-        if let destination = line.destinationURL {
-            Link(destination: destination) { linkedLabel }
-                .buttonStyle(.plain)
-                .help("Open \(line.source.uppercased()) record")
-                .accessibilityLabel("Open \(line.key) in \(line.source.uppercased())")
-                .onHover { hovering = $0 }
-        } else {
-            Text(line.source.uppercased())
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
-        }
-    }
-
-    private var linkedLabel: some View {
-        HStack(spacing: 3) {
-            Text(line.source.uppercased())
-            Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .bold))
-        }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(hovering ? Color.accentColor : Color.secondary)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 3)
-        .background(Color.accentColor.opacity(hovering ? 0.12 : 0.001), in: Capsule())
-        .contentShape(Capsule())
     }
 }
 
@@ -1500,6 +1466,7 @@ struct AppearanceCardPreview: View {
     @Published var readStatus: String?
 
     let entry = OverlayEntry()
+    let referenceCopy = ReferenceCopy()
     var visibleStatus: String? { status(for: entry.draft) }
 
     private func status(for draft: OverlayEntry.Draft) -> String? {
@@ -1511,6 +1478,7 @@ struct AppearanceCardPreview: View {
     }
 
     func updateEntry(_ draft: OverlayEntry.Draft = .init()) {
+        referenceCopy.setEditing(draft.active)
         guard entry.draft != draft else { return }
         // An empty, unpinned panel can swap between a slow-read notice
         // and its original prompt at the beginning or end of entry.
@@ -1571,6 +1539,8 @@ private struct OverlayRootView: View {
                 chromeVisible: state.pointerInside,
                 onZoom: onZoom
             )
+            .environment(\.referenceCopy, state.visibleStatus == nil && state.guidance == nil && state.retry == nil
+                ? state.referenceCopy : nil)
             }
         }
     }
@@ -1819,6 +1789,8 @@ private struct OverlayRootView: View {
               localEvent(paste) === paste, reads == 6, entries == expected else {
             return ["hidden card intercepted an event"]
         }
+        let copyFailures = checkReferenceCopy(near: point)
+        if !copyFailures.isEmpty { return copyFailures }
         configurePermissionGuide(ScreenRecordingPermissionFlow(granted: false, appURL: nil))
         showExploration([], status: "Ready", near: point)
         panel.makeKeyAndOrderFront(nil)
@@ -1826,6 +1798,75 @@ private struct OverlayRootView: View {
             return ["zoom intercepted a key in the permission guide"]
         }
         return []
+    }
+
+    private func checkReferenceCopy(near point: CGPoint) -> [String] {
+        let board = NSPasteboard.withUniqueName()
+        let directory = TrackerDirectory.shared
+        let saved = (directory.connections, directory.projects)
+        defer {
+            hide()
+            directory.replace(connections: saved.0, projects: saved.1, persist: false)
+            board.releaseGlobally()
+        }
+        func configure(_ urls: [String]) {
+            directory.replace(connections: [.init(tracker: .ppm, endpoints: urls)], projects: [], persist: false)
+        }
+        let copy = viewState.referenceCopy
+        var writes = 0
+        func perform(_ action: SourceReference.Action, _ target: SourceReference) -> String? {
+            copy.perform(action, on: target) { text in
+                writes += 1
+                return ReferenceCopy.write(text, to: board)
+            }
+        }
+        configure(["https://example.invalid/team"])
+        let line = TicketLine(key: "SAMPLE-73", state: "open", title: "Not copied", source: "ppm",
+                              detail: "Not copied", destination: "https://example.invalid/stale")
+        let updated = TicketLine(key: line.key, state: "done", title: "Changed", source: line.source)
+        let before = board.changeCount
+        showExploration([line], status: nil, near: point)
+        guard let ticket = SourceReference(line), EnvironmentValues().referenceCopy == nil, debugOnProbeDisplay,
+              SourceReference(TicketLine(key: "SAMPLE-73\nExtra", state: "", title: "", source: "ppm")) == nil,
+              SourceReference(TicketLine(key: line.key, state: "", title: "", source: "pma")) == nil,
+              SourceReference(TicketLine(key: "#42", state: "", title: "", source: "gh",
+                  metadata: "example/project", destination: "https://github.com/example/project/pull/41")) == nil,
+              board.changeCount == before, perform(.key, ticket) == "Copied",
+              board.string(forType: .string) == line.key, board.string(forType: .html) == nil,
+              perform(.link, ticket) == "Copied", board.string(forType: .string) == "https://example.invalid/team/p/SAMPLE/SAMPLE-73"
+        else { return ["reference copy did not isolate the validated key and current primary link"] }
+        let previous = board.changeCount
+        setInput(line.key)
+        guard perform(.key, ticket) == nil else { return ["copy allowed a pending lookup of the same key"] }
+        replacePinnedResults([line], selecting: line.key)
+        guard copy.perform(.key, on: ticket, write: { _ in false }) == "Copy failed" else {
+            return ["a confirmed lookup lost copy or reported false success"]
+        }
+        showGuidance(.number)
+        guard perform(.key, ticket) == nil else { return ["a prompt allowed copy"] }
+        dismissGuidance()
+        guard chooseTracker(for: line.key, options: [.ppm, .pma], verified: true, completion: { _ in }),
+              perform(.link, ticket) == nil, cancelTrackerChoice() else { return ["choice allowed copy"] }
+        replacePinnedResults([updated])
+        guard perform(.key, ticket) == nil else { return ["copy accepted a stale menu after refresh"] }
+        replacePinnedResults([line])
+        configure([])
+        guard perform(.link, ticket) == nil, perform(.key, ticket) == nil,
+              let offline = SourceReference(line), perform(.link, offline) == nil, writes == 2,
+              board.changeCount == previous, perform(.key, offline) == "Copied",
+              board.string(forType: .string) == line.key else { return ["copy ignored a removed endpoint"] }
+        for (key, identity, path) in [("#42", "pr:example/project:42", "pull/42"),
+                                     ("Run 42", "run:example/project:42", "actions/runs/42")] {
+            let url = "https://github.com/example/project/\(path)"
+            let result = TicketLine(key: key, state: "open", title: "Not copied", source: "gh",
+                                    metadata: "example/project · extra", destination: url, identity: identity)
+            showExploration([result], status: nil, near: point)
+            guard let target = SourceReference(result), perform(.key, target) == nil, perform(.link, target) == "Copied",
+                  board.string(forType: .string) == url else { return ["GitHub copy must keep the validated repository"] }
+            hide()
+            guard perform(.link, target) == nil else { return ["hidden result still allowed copy"] }
+        }
+        return writes == 5 ? [] : ["unexpected pasteboard write count"]
     }
 
     func checkBackgroundRefresh(near point: CGPoint) -> [String] {
@@ -2014,6 +2055,11 @@ private struct OverlayRootView: View {
             )
         }
 #endif
+        viewState.referenceCopy.isCurrent = { [weak self] line in
+            guard let self else { return false }
+            return isVisible && !requiresPermissionGuide && viewState.trackerChoice == nil &&
+                viewState.guidance == nil && viewState.retry == nil && statusText == nil && selectedLine == line
+        }
         panel.delegate = self
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -2217,6 +2263,8 @@ private struct OverlayRootView: View {
         displayedLines = Array(lines.prefix(HoverResultPolicy.maximumResults))
         if let key, let index = displayedLines.firstIndex(where: { $0.key == key }) { selectedIndex = index }
         else { selectedIndex = min(selectedIndex, max(0, displayedLines.count - 1)) }
+        // A verified manual result can keep its key in the header.
+        viewState.referenceCopy.setEditing(false)
         statusText = status; renderPinned(useSavedPosition: false)
     }
 
@@ -2268,6 +2316,7 @@ private struct OverlayRootView: View {
         resetResultInteraction()
         let text = viewState.entry.draft.text
         setInput(text == selectedLine?.key ? text : nil)
+        viewState.referenceCopy.setEditing(false)
         viewState.guidance = guidance
     }
 

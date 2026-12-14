@@ -208,6 +208,12 @@ jobs:
               for other in (one, three):
                   compare(empty, other, ("close", "navigation", "pin", "zoom"))
               compare(one, three, ("primary", "source"))
+              for result in ("success", "failure"):
+                  args = ["--overlay-layout-dark-probe"] if result == "failure" else []
+                  receipt = layout(f"copy-{result}-{zoom}", zoom, f"--overlay-copy-{result}-probe", *args)
+                  compare(three, receipt, ("primary", "source", "close", "navigation", "pin", "zoom"))
+                  if "copyNotice" not in receipt:
+                      raise SystemExit(f"Missing copy feedback at {zoom}%")
               if not three["PREVIOUS"][1] < three["primary"][1] < three["NEXT"][1]:
                   raise SystemExit(f"Neighbor order at {zoom}%: {three}")
               print(f"Stable controls at {zoom}% with zero, one and three results: {three}")

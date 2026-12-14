@@ -236,6 +236,10 @@ Both shortcuts are fully configurable. F1 through F20 work without modifiers; re
 | Return | Apply the previewed input. |
 | Escape | Cancel a tracker choice or clear active input first. Otherwise turn detection OFF and keep a pinned window. |
 
+Control-click the source label on the current result or use its VoiceOver actions. **Copy Ticket Key** copies a confirmed Paimos key even without a browser endpoint. **Copy Link** uses the configured primary ticket address or a verified GitHub pull request or run URL. The label briefly confirms the copy or reports a failure. Clicking a link normally still opens it.
+
+Only an explicit Copy action puts the reference on this Mac’s clipboard. Nuncid writes plain text, excludes titles and descriptions, and requests local-only storage. Other apps on this Mac can read the clipboard.
+
 The focused card reads the clipboard once per press of ⌘V, ⇧⌘V or ⌥⇧⌘V. Other Command-V combinations pass through.
 
 Typing is captured only while the inspection window is focused. Global wheel navigation is passive: Nuncid responds to the configured modifier without consuming the active app’s scroll event. While you scroll outside the card, it fades to 50% opacity; it returns when scrolling settles or the pointer re-enters. Reduce Transparency keeps it opaque.
