@@ -64,7 +64,7 @@ jobs:
           output.mkdir()
           home = tempfile.mkdtemp(prefix="settings-home-")
           isolated = {"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"}
-          for pane in ("detection", "markers", "pinned", "appearance", "trackers", "updates"):
+          for pane in ("detection", "markers", "pinned", "appearance", "trackers", "updates", "privacy"):
               for mode in ("light", "dark"):
                   target = output / f"{pane}-{mode}.png"
                   args = [] if pane == "detection" else [f"--settings-{pane}-probe"]

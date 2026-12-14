@@ -167,7 +167,15 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
+#if DEBUG
+    var hasActiveTimers: Bool { timers.permission != nil || timers.pointer != nil }
+#endif
+
     func start() {
+#if DEBUG
+        // Do not start profile discovery, permission polling, or pin restoration.
+        guard !AutomatedWindowProbe.active else { return }
+#endif
         Task { await TrackerDiscovery.shared.refresh() }
         timers.startPermissionChecks { [weak self] in self?.checkPermission() }
         DispatchQueue.main.async { [weak self] in

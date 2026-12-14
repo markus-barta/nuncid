@@ -73,6 +73,17 @@ import SwiftUI
     }
 }
 
+#if DEBUG
+/// Noninteractive captures render real views without starting live services.
+/// Interactive probes (e.g. testing the registered pin shortcut) stay live.
+enum AutomatedWindowProbe {
+    static let active = CommandLine.arguments.contains { argument in
+        ["--settings-window-self-test", "--settings-capture-probe", "--overlay-capture-probe",
+         "--about-capture-probe", "--version-history-capture-probe"].contains(argument)
+    }
+}
+#endif
+
 @MainActor final class AppState: ObservableObject {
     @Published var activationPreferences: ActivationPreferences {
         didSet {
@@ -160,9 +171,9 @@ import SwiftUI
         configureHotKeys()
         coordinator.start()
 #if DEBUG
-        if CommandLine.arguments.contains("--settings-toggle-hover-probe") ||
+        if !AutomatedWindowProbe.active && (CommandLine.arguments.contains("--settings-toggle-hover-probe") ||
             CommandLine.arguments.contains("--menu-hover-active-probe") ||
-            CommandLine.arguments.contains("--menu-match-probe") {
+            CommandLine.arguments.contains("--menu-match-probe")) {
             performActivationCommand()
             if CommandLine.arguments.contains("--menu-match-probe") {
                 setHoverMatchFound(true)
@@ -250,6 +261,15 @@ import SwiftUI
     func resetAppearance() { presentationPreferences = .defaults }
 
 #if DEBUG
+    func checkProbeIsolation() {
+        guard !coordinator.hasActiveTimers,
+              !GlobalHotKeyMonitor.Command.allCases.contains(where: hotKeyMonitor.isRegistered),
+              hotKeyMonitor.errors.isEmpty else {
+            fputs("Automated preview started background services or registered shortcuts.\n", stderr)
+            Darwin.exit(1)
+        }
+    }
+
     func explorationDebugSnapshot() -> [String: Any] { coordinator.explorationDebugSnapshot() }
     func performExplorationProbe(at point: CGPoint) { coordinator.performInspectCommand(at: point) }
     func debugPinFooterProbe(near: CGPoint) -> String { coordinator.debugPinFooterProbe(near: near) }
@@ -282,6 +302,9 @@ import SwiftUI
     }
 
     private func configureHotKeys() {
+#if DEBUG
+        guard !AutomatedWindowProbe.active else { return }
+#endif
         guard coordinator != nil else { return }
         defer {
             hotKeyMonitor.configureCancellation(enabled: hoverScanningEnabled)
@@ -564,6 +587,11 @@ import SwiftUI
         }
         let state = AppState()
         self.state = state
+#if DEBUG
+        if AutomatedWindowProbe.active {
+            state.checkProbeIsolation()
+        }
+#endif
         installApplicationMenu()
         let statusItemController = NuncidStatusItemController(state: state)
         self.statusItemController = statusItemController

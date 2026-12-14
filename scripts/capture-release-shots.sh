@@ -20,7 +20,12 @@ capture_probe() {
   local stem=$1
   shift
   local output="$capture_dir/$stem-$version.png"
-  "$binary" "$@" "$output" >/dev/null 2>&1 &
+  # Never read a developer's saved profiles, pin, or shortcut choices for a
+  # public image. Retain the caller's display selection on local runs.
+  local probe_home="$capture_dir/home-$stem"
+  mkdir -p "$probe_home/Library/Preferences"
+  HOME="$probe_home" CFFIXED_USER_HOME="$probe_home" PATH="/usr/bin:/bin" \
+    "$binary" "$@" "$output" >/dev/null 2>&1 &
   local probe_pid=$!
   local probe_try
   for probe_try in {1..100}; do
