@@ -171,6 +171,19 @@ jobs:
                       flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
                       sample = layout(f"project-{query}-{mode}-{zoom}", zoom, f"--overlay-header-{query}-probe", *flags)
                       compare(three, sample, ("close", "navigation", "pin", "zoom", "primary", "source"))
+                      x, y, w, h = sample["match"]
+                      letters = {"typo": 12, "alias": 12, "context": 8, "prefix": 5}[query]
+                      if (x < 9.5 or x + w > sample["zoom"][0] - 5 or y < 29 or y + h > 55 or
+                              w < letters * 6.5 + 9 or h < 17):
+                          raise SystemExit(f"Clipped project match in {query} at {zoom}%: {sample}")
+                      if query == "context":
+                          if "chip" in sample:
+                              raise SystemExit("Exact project repeated")
+                      else:
+                          left, top, width, height = sample["chip"]
+                          floor = 12 if query == "prefix" else 28
+                          if left < 9.5 or width < floor or left + width > x - 10 or height < 11:
+                              raise SystemExit(f"Unreadable project input in {query} at {zoom}%: {sample}")
                   flags = ["--overlay-guidance-probe"]
                   if mode == "dark":
                       flags.append("--overlay-layout-dark-probe")

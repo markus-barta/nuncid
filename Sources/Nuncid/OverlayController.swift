@@ -408,9 +408,18 @@ enum SpatialRailTransitionPolicy {
     }
 }
 
-enum PinnedHeaderLayoutPolicy {
-    static func contextWidth(totalWidth: CGFloat) -> CGFloat {
-        min(176, max(72, totalWidth / 2 - 110))
+struct ProjectMatchLabel {
+    let query: String?
+    let key: String
+
+    init(input: String?, key: String) {
+        self.key = key
+        query = input.flatMap { $0.isEmpty || $0.lowercased() == key.lowercased() ? nil : $0 }
+    }
+
+    var description: String {
+        if let query { return "Typed \(query). Matched project \(key)." }
+        return "Project \(key)"
     }
 }
 
@@ -776,21 +785,39 @@ enum LiteralKeyHint: Equatable { case incomplete, submit }
 
 private struct PinnedContext: View {
     @ObservedObject var entry: OverlayEntry
-    let width: CGFloat
     private var keyHint: LiteralKeyHint? { entry.draft.hint }
 
-    private var pinnedContextWidth: CGFloat {
-        let available = max(0, width - 180)
-        if keyHint != nil { return available }
-        return min(PinnedHeaderLayoutPolicy.contextWidth(totalWidth: width), available)
+    /// The project is the destination of the upcoming lookup. Keep all
+    /// twelve possible characters visible, even for the widest letters.
+    private func match(_ label: ProjectMatchLabel) -> some View {
+        HStack(spacing: 4) {
+            if let query = label.query {
+                Text(query)
+                    .font(.caption.monospaced())
+                    .lineLimit(1).truncationMode(.head)
+                    .measureForCardProbe("chip")
+                Image(systemName: "arrow.right")
+                    .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            Text(label.key)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .lineLimit(1).fixedSize()
+                .padding(.horizontal, 5).padding(.vertical, 3)
+                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                .measureForCardProbe("match")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label.description)
+        .help(label.description)
     }
 
     var body: some View {
         let inputText = entry.draft.text
         let projectPreview = entry.draft.preview
-        if (inputText?.isEmpty == false) || projectPreview != nil {
+        if entry.draft.active {
             HStack(spacing: 5) {
-                if let inputText, !inputText.isEmpty {
+                if let inputText, !inputText.isEmpty, projectPreview == nil {
                     Text(inputText)
                         .font(.caption.monospaced().weight(.semibold))
                         .foregroundStyle(.tint)
@@ -812,15 +839,9 @@ private struct PinnedContext: View {
                         .layoutPriority(2)
                         .accessibilityLabel(keyHint == .submit ? "Press Return to look up this ticket" : "Enter a full ticket key")
                 } else if let projectPreview {
-                    Text("→ \(projectPreview)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                        .measureForCardProbe("match")
+                    match(ProjectMatchLabel(input: inputText, key: projectPreview))
                 }
             }
-            .frame(width: pinnedContextWidth, alignment: .leading)
-            .clipped()
         }
     }
 }
@@ -1199,8 +1220,11 @@ private struct OverlayContent: View {
                     .measureForCardProbe("pin")
             }.frame(height: 24)
             HStack(spacing: 6) {
-                if let entry { PinnedContext(entry: entry, width: constrainedSize.width) }
-                Spacer(minLength: 0)
+                if let entry {
+                    PinnedContext(entry: entry)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .clipped()
+                } else { Spacer(minLength: 0) }
                 HStack(spacing: 6) {
                     Text("Zoom").font(.caption2).foregroundStyle(.secondary)
                     GhostNavigationButton(systemName: "minus", label: "Zoom out", enabled: zoomPercent > 30) { onZoom(-1) }
@@ -1211,6 +1235,7 @@ private struct OverlayContent: View {
                         .accessibilityLabel("Zoom \(zoomPercent) percent; reset to 100 percent")
                     GhostNavigationButton(systemName: "plus", label: "Zoom in", enabled: zoomPercent < 300) { onZoom(1) }
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .measureForCardProbe("zoom")
                 .opacity(chromeVisible ? 1 : 0)
                 .allowsHitTesting(chromeVisible)
