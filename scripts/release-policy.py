@@ -160,6 +160,21 @@ def reserve(summary, root=ROOT, now=None):
     return version
 
 
+def metadata(record):
+    fields = ("version_scheme", "version", "release_channel", "release_sequence")
+    lines = [f"{key.replace('_', '-')}: {record[key]}" for key in fields]
+    return "\n".join(["<!-- nuncid-release-metadata", *lines, "-->"]) + "\n"
+
+
+def check_notes(body, record):
+    """The public notes must end with the same single block as the signed feed."""
+    text = body.replace("\r\n", "\n").rstrip("\n")
+    block = metadata(record).rstrip("\n")
+    if (text.count("nuncid-release-metadata") != 1
+            or not text.endswith("\n\n" + block) or not text[:-len(block)].strip()):
+        raise ValueError("Expected release notes followed by one matching metadata block")
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -195,7 +210,7 @@ def create_manifest(root=ROOT):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate", "reserve", "field", "manifest", "metadata"])
+    parser.add_argument("command", choices=["validate", "reserve", "field", "manifest", "metadata", "check-notes"])
     parser.add_argument("value", nargs="?")
     args = parser.parse_args()
     try:
@@ -210,10 +225,11 @@ if __name__ == "__main__":
             if args.command == "field":
                 print(record[args.value])
             elif args.command == "metadata":
-                print("<!-- nuncid-release-metadata")
-                for field in ["version_scheme", "version", "release_channel", "release_sequence"]:
-                    print(f"{field.replace('_', '-')}: {record[field]}")
-                print("-->")
+                print(metadata(record), end="")
+            elif args.command == "check-notes":
+                if not args.value:
+                    raise ValueError("Supply the GitHub release notes file")
+                check_notes(Path(args.value).read_text(encoding="utf-8"), record)
             else:
                 print(record["version"])
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:

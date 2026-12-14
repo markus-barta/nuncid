@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [261214224722.0.0] - 2026-12-14
+
+- If several trackers could handle a key you type, Nuncid asks which one to use. It also checks the destination again if a tracker changes while you type (NUNCID-158, NUNCID-159, NUNCID-161, NUNCID-169, NUNCID-174, NUNCID-177).
+- Review the full suggested key, even on a small card. Retry a failed lookup without retyping the key or leaving the card (NUNCID-163, NUNCID-170, NUNCID-171, NUNCID-175).
+- Suggestions appear faster in large project lists. Scans spend less time waiting between lookups and avoid redrawing unchanged cards (NUNCID-132, NUNCID-137, NUNCID-144, NUNCID-145, NUNCID-164, NUNCID-168, NUNCID-176).
+- Follow links near scan boundaries more reliably and see progress when the first scan takes longer (NUNCID-146, NUNCID-148, NUNCID-152).
+- Manual entry no longer collects the foreground app or window title. Developer notes stay in memory only while enabled, and clearing them discards pending notes too (NUNCID-155, NUNCID-181).
+- Reopen a running Nuncid from Spotlight or Finder to reach Settings. Manage tracker addresses, spot shortcut conflicts and see when the updater last checked (NUNCID-128, NUNCID-131, NUNCID-134, NUNCID-180).
+- Restoring detection defaults preserves whether detection is on or off (NUNCID-178).
+
 ## [261214165723.0.0] - 2026-12-14
 
 - Nuncid starts looking up familiar ticket keys while it checks which tracker knows a new project (NUNCID-117).
