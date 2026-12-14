@@ -40,8 +40,16 @@ enum TrackerDirectoryChecks {
         check(ProjectMatcher.cycle(1, projects: collision, current: "HNET", tracker: .ppm)?.key == "FRESH", "cycle leaves duplicate namespace and wraps")
         directory.replace(connections: TrackerConnection.defaults + [connection], projects: collision, persist: false)
         check(directory.routes(for: "HNET") == [.ppm, extra], "duplicate project keys retain separate namespaces")
+        check(directory.routes(for: "hnet", preferred: extra) == [extra, .ppm], "preference reorders known owners")
+        let reordered = [connection] + TrackerConnection.defaults
+        directory.replace(connections: reordered, projects: collision + collision, persist: false)
+        check(directory.routes(for: "HNET") == [extra, .ppm], "configuration order beats discovery order and duplicate projects")
         directory.replace(connections: TrackerConnection.defaults, projects: found, persist: false)
         check(!directory.projects.contains { $0.tracker == extra }, "removed instances stop participating")
+        check(!directory.commit(projects: collision, ifConnections: reordered) && directory.routes(for: "HNET").isEmpty,
+              "an obsolete refresh cannot restore removed routes")
+        check(directory.routes(for: "HNET", preferred: extra, allowUndiscovered: true) == [.ppm, .pma],
+              "an intentional fallback cannot re-enable a removed tracker")
         check(TrackerConnection.validated(name: "--bad", endpoints: []) == nil, "option-like profile rejected")
         check(TrackerConnection.validated(name: "Gh", endpoints: []) == nil, "GitHub provider name is reserved")
         check(Tracker(rawValue: "ppm\n") == nil, "newline profile rejected")
@@ -133,6 +141,13 @@ enum TrackerDirectoryChecks {
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
         let fresh = TrackerDirectory(projects: [], defaults: defaults)
+        let current = ProjectDescriptor(key: "NUNCID", name: "Synthetic fixture", aliases: [], tracker: .ppm)
+        check(fresh.commit(projects: [current], ifConnections: fresh.connections), "commit discovered projects")
+        let reloaded = TrackerDirectory(defaults: defaults)
+        check(reloaded.routes(for: "glint") == [.ppm] && reloaded.projects == [current],
+              "reloading restores the route index and historical alias")
+        check(reloaded.commit(projects: [], ifConnections: reloaded.connections) && reloaded.routes(for: "NUNCID").isEmpty,
+              "a successful empty catalog removes earlier verified routes")
         check(fresh.connections == TrackerConnection.defaults, "fresh install has both new primaries and legacy aliases")
         check(fresh.connections.map { $0.destination(key: "NUNCID-111") } == [
             "https://aeon.barta.cm/p/NUNCID/NUNCID-111", "https://pm.augmentoring.com/p/NUNCID/NUNCID-111"
