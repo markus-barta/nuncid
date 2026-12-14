@@ -760,7 +760,8 @@ struct OverlayContent: View {
 
     private func fittedChoice(_ choice: TrackerChoice) -> some View {
         // A very tall ticket can shrink the body even at normal zoom.
-        // Keep controls legible down to the actual minimum window, 300 × 130.
+        // Below the 420 pt preset use the compact layout, down to
+        // InspectionZoom.minimumWindow. Taller wide cards can scale up.
         let available = CGSize(width: constrainedSize.width, height: max(1, constrainedSize.height - InspectionZoom.headerHeight))
         let minimum = OverlaySizePolicy.minimum
         let scale = max(1, min(bodyScale, available.width / minimum.width,
@@ -1203,6 +1204,7 @@ private struct OverlayRootView: View {
     private var interactionPreferences = PopupInteractionPreferences.load()
     private(set) var isSticky = false
 
+    var isChoosingTracker: Bool { viewState.trackerChoice != nil }
     var isVisible: Bool { panel.isVisible }
     var isActive: Bool { panel.isKeyWindow }
     var selectedLine: TicketLine? { displayedLines.indices.contains(selectedIndex) ? displayedLines[selectedIndex] : displayedLines.first }
@@ -1544,8 +1546,7 @@ private struct OverlayRootView: View {
         viewState.trackerChoice = TrackerChoice(key: key, options: options, verified: verified) { [weak self] id, tracker in
             guard let self, viewState.trackerChoice?.id == id else { return }
             viewState.trackerChoice = nil
-            guard isVisible, !requiresPermissionGuide else { return }
-            completion(tracker)
+            completion(isVisible && !requiresPermissionGuide ? tracker : nil)
         }
         return true
     }

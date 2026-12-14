@@ -289,6 +289,14 @@ enum LookupSourceLifecyclePolicy {
         }
         coordinator.applyPaste("SHARED-82", defaults: defaults)
         choice.answer(choice.id, .ppm)
+        let generation = coordinator.directGeneration
+        coordinator.handleInput(.letters("pma"))
+        coordinator.handleInput(.digits("2"))
+        guard coordinator.directGeneration == generation, coordinator.editTask == nil, !coordinator.editState.hasInput,
+              overlay.isChoosingTracker, await requests.sent == expected else {
+            coordinator.resetEditing()
+            return ["typing within a tracker choice must not launch a different project lookup"]
+        }
         guard overlay.debugChoiceKey(126), overlay.debugChoice?.highlighted == 1,
               overlay.debugChoiceKey(36, modifiers: .command), overlay.debugChoiceKey(76, modifiers: .control),
               overlay.debugChoiceKey(51, modifiers: .option), overlay.debugChoiceKey(117, modifiers: .command),
@@ -630,6 +638,14 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func handleInput(_ event: PinnedInputEvent) {
+        // While choosing a tracker, typing its name or number must never
+        // start a fuzzy project search with the previous ticket number.
+        if overlay.isChoosingTracker {
+            switch event {
+            case .letters, .digits, .submit, .backspace: return
+            default: break
+            }
+        }
         if eventClaimsPinnedResults(event) {
             exploration.holdPresentation()
             directGeneration += 1
@@ -743,15 +759,21 @@ enum LookupSourceLifecyclePolicy {
         switch route {
         case .unavailable:
             overlay.setInput(nil)
-            overlay.showPinnedStatus("Add a tracker in Settings to look up \(key)")
+            let status = "Add a tracker in Settings to look up \(key)"
+            overlay.showPinnedStatus(status)
+            appState?.activity = status
         case let .choose(options, verified):
             let connections = directory.connections
+            let prompt = "Choose a tracker for \(key)"
             let presented = overlay.chooseTracker(for: key, options: options, verified: verified) { [weak self] tracker in
-                guard let self, generation == directGeneration else { return }
+                guard let self else { return }
                 guard let tracker else {
-                    appState?.activity = overlay.selectedLine?.title ?? "Ready"
+                    if appState?.activity == prompt {
+                        appState?.activity = overlay.selectedLine?.title ?? "Ready"
+                    }
                     return
                 }
+                guard generation == directGeneration else { return }
                 guard options.contains(tracker), connections == directory.connections, directory.manualRoute(for: project) == route else {
                     let status = "Trackers changed. Enter \(key) again."
                     overlay.showPinnedStatus(status)
@@ -760,7 +782,7 @@ enum LookupSourceLifecyclePolicy {
                 }
                 resolveDirect(project: project, number: number, explicitTracker: tracker, directory: directory, defaults: defaults)
             }
-            appState?.activity = presented ? "Choose a tracker for \(key)" : "Ready"
+            appState?.activity = presented ? prompt : "Ready"
         case let .direct(tracker):
             PinnedTicketContext(project: project, number: number).persist(defaults: defaults)
             overlay.setInput(key)
