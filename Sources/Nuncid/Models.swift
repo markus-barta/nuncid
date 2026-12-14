@@ -382,9 +382,9 @@ struct PinnedEditState: Equatable {
 
     mutating func didVerifyProject() { appliedProject = nil }
 
-    mutating func endContinuation() {
+    mutating func endContinuation(lookupPending: Bool = false) {
         appliedPrefix = ""
-        if numberBuffer?.isEmpty != false { appliedProject = nil }
+        if !lookupPending, numberBuffer?.isEmpty != false { appliedProject = nil }
     }
 
     mutating func appendHyphen() {

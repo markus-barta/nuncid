@@ -440,18 +440,22 @@ enum LookupSourceLifecyclePolicy {
         }
         // Do not yield MainActor between applying a project and typing a
         // number. The old ticket is still selected during that interval.
-        for (prefix, project, number, tracker, automatic) in [
-            ("sam", "SAMPLE", "45", Tracker.ppm, true), ("other", "OTHER", "46", Tracker.pma, false)
+        for (prefix, project, number, tracker, automatic, blur, pasteNumber) in [
+            ("sam", "SAMPLE", "45", Tracker.ppm, true, false, false),
+            ("other", "OTHER", "46", Tracker.pma, false, false, false),
+            ("sam", "SAMPLE", "49", Tracker.ppm, true, true, false),
+            ("other", "OTHER", "50", Tracker.pma, true, true, true)
         ] {
             coordinator.handleInput(.letters(prefix))
             coordinator.commitEditing(automatic: automatic)
             guard let obsolete = coordinator.editTask else { return ["missing project lookup"] }
-            coordinator.handleInput(.digits(number))
+            if blur { coordinator.leaveInput() }
+            coordinator.handleInput(pasteNumber ? .paste(number) : .digits(number))
             let key = project + "-" + number
             guard obsolete.isCancelled, overlay.debugInput == key else {
                 return ["number preview must follow the project that was just applied"]
             }
-            coordinator.handleInput(.submit)
+            if !pasteNumber { coordinator.handleInput(.submit) }
             await obsolete.value
             await coordinator.editTask?.value
             expected.append(.issue(tracker: tracker, key: key))
@@ -500,12 +504,13 @@ enum LookupSourceLifecyclePolicy {
         sharedTicket.answer(sharedTicket.id, .ppm)
         await coordinator.editTask?.value
         expected.append(.issue(tracker: .ppm, key: "SHARED-92"))
-        for pasteNumber in [false, true] {
+        for (pasteNumber, blur) in [(false, false), (true, false), (false, true), (true, true)] {
             coordinator.handleInput(.letters("shared"))
             coordinator.commitEditing(automatic: true)
             guard let switchTracker = overlay.debugChoice else { return ["missing tracker switch"] }
             switchTracker.answer(switchTracker.id, .pma)
             guard let pending = coordinator.editTask else { return ["missing pending tracker lookup"] }
+            if blur { coordinator.leaveInput() }
             if pasteNumber { coordinator.handleInput(.paste("5")) }
             else { coordinator.handleInput(.digits("5")); coordinator.handleInput(.submit) }
             await pending.value
@@ -812,7 +817,9 @@ enum LookupSourceLifecyclePolicy {
             editTask?.cancel()
             editTask = nil
         }
-        editState.endContinuation()
+        // Focus ends prefix entry, not an already submitted lookup. Keep its
+        // destination until the new ticket is visible or the lookup is reset.
+        editState.endContinuation(lookupPending: editTask != nil)
     }
 
     private func handleInput(_ event: PinnedInputEvent) {
@@ -827,7 +834,12 @@ enum LookupSourceLifecyclePolicy {
             default: break
             }
         }
-        if case .backspace = event, !editState.hasInput { return }
+        if !editState.hasInput {
+            switch event {
+            case .backspace, .submit: return
+            default: break
+            }
+        }
         if eventClaimsPinnedResults(event) {
             exploration.holdPresentation()
             directGeneration += 1
