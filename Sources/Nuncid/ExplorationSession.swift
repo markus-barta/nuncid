@@ -90,7 +90,7 @@ private final class ExplorationMarkerView: NSView {
     private var previousNavigationIDs: [String] = []
     private var workers: [String: Task<Void, Never>] = [:]
     private var discovery: Task<Void, Never>?
-    private var tiles: [ExplorationTile] = []
+    private var tiles = ExplorationScanQueue()
     private var focus = CGPoint.zero
     private var displays: [ExplorationDisplay] = []
     private var source: LookupSourceSnapshot?
@@ -118,7 +118,7 @@ private final class ExplorationMarkerView: NSView {
         let point = current.contains(where: { $0.frame.contains(point) }) ? point : CGPoint(x: first.content.midX, y: first.content.midY)
         focus = point
         if isActive, automaticEnabled, current == displays, refreshAfter == nil {
-            tiles = ExplorationPolicy.reprioritize(tiles, around: point)
+            tiles.follow(point)
             promoted = occurrence(at: point)?.jobID
             if let promoted { select(promoted, retry: false, near: point) }
             pump()
@@ -130,7 +130,7 @@ private final class ExplorationMarkerView: NSView {
             installObservers()
         }
         automaticEnabled = true
-        refresh()
+        refresh(useCurrentPointer: false)
     }
 
     /// Cancel automatic reads, retaining cached/manual navigation. Generation
@@ -138,7 +138,7 @@ private final class ExplorationMarkerView: NSView {
     func suspend(clearAnchors: Bool = false) {
         automaticEnabled = false
         sessionGeneration += 1; geometryGeneration += 1
-        discovery?.cancel(); discovery = nil; tiles.removeAll(); refreshAfter = nil
+        discovery?.cancel(); discovery = nil; tiles = ExplorationScanQueue(); refreshAfter = nil
         workers.values.forEach { $0.cancel() }; workers.removeAll(); manualRequests.removeAll()
         for id in jobs.keys where jobs[id]?.outcome == .resolving { jobs[id]?.outcome = .queued }
         hover = ExplorationHover(); hoveredAnchor = nil
@@ -160,7 +160,7 @@ private final class ExplorationMarkerView: NSView {
         sessionGeneration += 1; geometryGeneration += 1
         discovery?.cancel(); discovery = nil
         workers.values.forEach { $0.cancel() }; workers.removeAll()
-        jobs.removeAll(); occurrences.removeAll(); previousNavigationIDs.removeAll(); tiles.removeAll()
+        jobs.removeAll(); occurrences.removeAll(); previousNavigationIDs.removeAll(); tiles = ExplorationScanQueue()
         refreshAfter = nil; selected = nil; selectedBounds = nil; promoted = nil
         hover = ExplorationHover(); hoveredAnchor = nil
         hideMarkers()
@@ -185,7 +185,7 @@ private final class ExplorationMarkerView: NSView {
         geometryGeneration += 1
         discovery?.cancel(); discovery = nil
         if !occurrences.isEmpty { previousNavigationIDs = visibleJobIDs() }
-        occurrences.removeAll(); tiles.removeAll(); hover = ExplorationHover(); hoveredAnchor = nil
+        occurrences.removeAll(); tiles = ExplorationScanQueue(); hover = ExplorationHover(); hoveredAnchor = nil
         hideMarkers()
         refreshAfter = automaticEnabled ? Date().addingTimeInterval(ExplorationPolicy.settleDuration) : nil
     }
@@ -210,7 +210,7 @@ private final class ExplorationMarkerView: NSView {
         }
         guard automaticEnabled else { renderMarkers(); return }
         if let deadline = refreshAfter {
-            if now >= deadline { refresh() }
+            if now >= deadline { refresh(useCurrentPointer: true) }
             return
         }
         let point = NSEvent.mouseLocation
@@ -373,7 +373,16 @@ private final class ExplorationMarkerView: NSView {
         }
     }
 
-    private func refresh() {
+    /// Scan priority follows the pointer independently of card placement.
+    /// Keep the last useful focus when the pointer is over our UI or a menu.
+    private func scanPointer() -> CGPoint? {
+        let point = NSEvent.mouseLocation
+        guard displays.contains(where: { $0.content.contains(point) }),
+              !overOwnWindow(CGRect(origin: point, size: CGSize(width: 1, height: 1))) else { return nil }
+        return point
+    }
+
+    private func refresh(useCurrentPointer: Bool) {
         guard isActive, automaticEnabled else { return }
         displays = Self.currentDisplays()
         guard !displays.isEmpty else {
@@ -393,7 +402,7 @@ private final class ExplorationMarkerView: NSView {
         }
         let current = LookupSourceSnapshot.capture()
         if current?.processIdentifier != ProcessInfo.processInfo.processIdentifier, sourceIsOnDisplay(current) { source = current }
-        tiles = ExplorationPolicy.scanTiles(on: displays, around: focus)
+        tiles.reset(displays: displays, focus: focus, pointer: useCurrentPointer ? scanPointer() : nil)
         let generation = geometryGeneration
         onStateChange?(true, selected.flatMap { jobs[$0]?.outcome } == .matched, "Exploring outward from pointer…")
         discovery = Task { [weak self] in
@@ -403,7 +412,7 @@ private final class ExplorationMarkerView: NSView {
             var contextReads = Set<String>()
             while !tiles.isEmpty {
                 guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
-                let tile = tiles.removeFirst()
+                guard let tile = tiles.next(near: scanPointer()) else { break }
                 guard let capture = tile.display.capturePlan(for: tile.bounds) else { continue }
                 let content = tile.display.content
                 let windows = ScreenContextGeometry.windows(for: capture)
@@ -454,7 +463,7 @@ private final class ExplorationMarkerView: NSView {
                             // number. A cropped repository is never guessed.
                             let wider = ExplorationPolicy.contextRead(around: anchor.bounds, category: reference.category, owner: owner?.bounds, content: content)
                             if wider.width > 20, wider.height > 20, !captureBounds.contains(wider) {
-                                tiles.insert(ExplorationTile(display: tile.display, bounds: wider), at: 0)
+                                tiles.requestContext(ExplorationTile(display: tile.display, bounds: wider))
                             }
                         }
                     }

@@ -70,6 +70,50 @@ enum ExplorationDisplayChecks {
                 failures.append("each occurrence draws only on its owning display")
             }
         }
+        failures += checkPointerPriority()
+        return failures
+    }
+
+    private static func checkPointerPriority() -> [String] {
+        var failures: [String] = []
+        let frame = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let left = frame.offsetBy(dx: -frame.width, dy: -140)
+        let displays = [ExplorationDisplay(id: 1, frame: frame, content: frame, quartzBounds: frame),
+                        ExplorationDisplay(id: 2, frame: left, content: left, quartzBounds: left)]
+        let origin = CGPoint(x: 60, y: 50)
+        let far = CGPoint(x: 2480, y: 1380)
+        let otherScreen = CGPoint(x: -2470, y: 1230)
+        let original = ExplorationPolicy.scanTiles(on: displays, around: origin)
+        var queue = ExplorationScanQueue()
+        queue.reset(displays: displays, focus: origin, pointer: nil)
+        guard let first = queue.next(near: nil), first == original.first else {
+            return ["an ineligible pointer leaves the requested scan origin alone"]
+        }
+        let context = ExplorationTile(display: displays[0], bounds: frame)
+        queue.requestContext(context)
+        if queue.next(near: otherScreen) != context { failures.append("a scoped reread still runs first") }
+        guard let moved = queue.next(near: far), moved.bounds.contains(far),
+              let crossed = queue.next(near: otherScreen), crossed.bounds.contains(otherScreen) else {
+            return failures + ["the very next pending tile covers a distant pointer on either display"]
+        }
+        var remaining = original
+        for tile in [first, moved, crossed] {
+            guard let index = remaining.firstIndex(of: tile) else { return failures + ["scan repeated work"] }
+            remaining.remove(at: index)
+        }
+        let ordered = ExplorationPolicy.reprioritize(remaining, around: otherScreen)
+        for expected in ordered {
+            if queue.next(near: otherScreen) != expected {
+                failures.append("a stationary pointer preserves the remaining scan order")
+                break
+            }
+        }
+        if !queue.isEmpty || queue.next(near: origin) != nil { failures.append("movement cannot restart finished work") }
+        queue.requestContext(context)
+        queue.reset(displays: displays, focus: origin, pointer: otherScreen)
+        if queue.next(near: nil)?.bounds.contains(otherScreen) != true {
+            failures.append("refresh drops stale context and uses the pointer instead of the old card focus")
+        }
         return failures
     }
 }
