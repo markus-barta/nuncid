@@ -169,7 +169,7 @@ enum MenuBarClickRouter {
         }
         menu.addItem(.separator())
 
-        addDisabledItem(state.canDetect ? state.activity : state.permissionFlow.blockedStatus, to: menu)
+        addDisabledItem(state.canDetect ? state.menuActivity.text : state.permissionFlow.blockedStatus, to: menu)
         addDisabledItem(state.hoverScanningEnabled ? "Detection on" : "Detection off", image: state.hoverScanningEnabled ? "circle.inset.filled" : "circle", to: menu)
         if let schedule = UpdatePresentation.schedule(available: update.available, automatic: update.automaticallyDownloads,
                                                        cadence: update.cadence) {

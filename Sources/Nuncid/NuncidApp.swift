@@ -114,7 +114,7 @@ enum AutomatedWindowProbe {
     @Published var screenRecordingGranted: Bool {
         didSet { permissionFlow.update(granted: screenRecordingGranted) }
     }
-    @Published var activity = "Ready"
+    let menuActivity = InspectionActivity()
     @Published private(set) var hoverScanningEnabled = false
     @Published private(set) var hoverMatchFound = false
 
@@ -194,7 +194,7 @@ enum AutomatedWindowProbe {
 
     func clearCache() {
         coordinator.clearCache()
-        activity = "Titles and learned context cleared"
+        menuActivity.status("Titles and learned context cleared")
     }
     func requestScreenRecording() {
         permissionFlow.openSystemSettings()
@@ -290,7 +290,7 @@ enum AutomatedWindowProbe {
         hotKeyMonitor.configureCancellation(enabled: active)
         if hoverScanningEnabled != active { hoverScanningEnabled = active }
         if hoverMatchFound != (active && found) { hoverMatchFound = active && found }
-        if self.activity != activity { self.activity = activity }
+        menuActivity.status(activity)
     }
 
     func setHoverMatchFound(_ found: Bool) {
