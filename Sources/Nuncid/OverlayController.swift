@@ -278,12 +278,11 @@ struct InspectionWindowDragArea: NSViewRepresentable {
         }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     }
-    func makeNSView(context: Context) -> DragView {
-        let view = DragView()
-        view.toolTip = "Drag to move the inspection window"
-        return view
+    var toolTip = "Drag to move the inspection window"
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ nsView: DragView, context: Context) {
+        if nsView.toolTip != toolTip { nsView.toolTip = toolTip }
     }
-    func updateNSView(_ nsView: DragView, context: Context) { }
 }
 
 struct StatusPill: View {
@@ -860,10 +859,16 @@ struct OverlayContent: View {
         VStack(spacing: 2) {
             HStack(spacing: 6) {
                 GhostNavigationButton(systemName: "xmark", label: "Close inspection and stop detection", action: onClose)
-                Text(detectionEnabled ? "Detection on" : "Detection off")
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                    .overlay(InspectionWindowDragArea())
-                InspectionWindowDragArea().frame(maxWidth: .infinity, minHeight: 24)
+                let status = detectionEnabled ? "Detection on" : "Detection off"
+                ViewThatFits(in: .horizontal) {
+                    Text(status).fixedSize()
+                    Text(detectionEnabled ? "Scan on" : "Scan off").fixedSize()
+                }
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                .layoutPriority(1)
+                .overlay(InspectionWindowDragArea(toolTip: "\(status) · Drag to move the inspection window"))
+                .accessibilityElement(children: .ignore).accessibilityLabel(status)
+                InspectionWindowDragArea().frame(minWidth: 8, maxWidth: .infinity, minHeight: 24)
                 PinnedNavigationButtons(resultNavigationEnabled: true, onCycleResult: onCycleResult, onCycleProject: onCycleProject)
                     .disabled(trackerChoice != nil).opacity(trackerChoice == nil ? 1 : 0.4)
                 PinToggleButton(isPinned: sticky, action: onTogglePin)

@@ -702,7 +702,7 @@ enum AutomatedWindowProbe {
                 TicketLine(key: "NUNCID-33", state: "done", title: "Pin without racing the popup", source: "ppm", metadata: "ticket · high priority", detail: "Move into the card and pin it directly.")
             ]
             let point = NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation
-            overlay.setDetectionEnabled(true)
+            overlay.setDetectionEnabled(!CommandLine.arguments.contains("--overlay-detection-off-probe"))
             overlay.setShortcutLabel("⌥⇧Space")
             overlay.show(lines, near: point)
             if !CommandLine.arguments.contains("--overlay-temporary-probe") {
