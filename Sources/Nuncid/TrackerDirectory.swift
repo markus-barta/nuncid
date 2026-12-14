@@ -111,6 +111,8 @@ final class TrackerDirectory: @unchecked Sendable {
         let projects: [ProjectDescriptor]
         let routes: [String: [Tracker]]
         var projectIndex: ProjectMatcher.Index?
+        // Set only for bytes known to represent this entire active list.
+        var savedProjects: Data?
 
         init(connections: [TrackerConnection], projects: [ProjectDescriptor]) {
             self.connections = connections
@@ -128,6 +130,7 @@ final class TrackerDirectory: @unchecked Sendable {
     private let persists: Bool
     private let defaults: UserDefaults
     private static let connectionsKey = "trackerConnectionsV2"
+    private static let projectsKey = "trackerProjectsV1"
     private static let migrationKey = "trackerEndpointsMigratedV1"
 
     init(connections: [TrackerConnection]? = nil, projects: [ProjectDescriptor]? = nil, persists: Bool = true,
@@ -135,9 +138,13 @@ final class TrackerDirectory: @unchecked Sendable {
         self.persists = persists
         self.defaults = defaults
         let connections = connections ?? Self.loadConnections(defaults: defaults, persist: persists)
-        let projects = projects ?? defaults.data(forKey: "trackerProjectsV1")
-            .flatMap { try? JSONDecoder().decode([ProjectDescriptor].self, from: $0) } ?? []
-        catalog = Catalog(connections: connections, projects: projects)
+        if projects == nil, let saved = defaults.data(forKey: Self.projectsKey),
+           let decoded = try? JSONDecoder().decode([ProjectDescriptor].self, from: saved) {
+            catalog = Catalog(connections: connections, projects: decoded)
+            if persists, catalog.projects.count == decoded.count { catalog.savedProjects = saved }
+        } else {
+            catalog = Catalog(connections: connections, projects: projects ?? [])
+        }
     }
 
     private static func loadConnections(defaults: UserDefaults, persist: Bool) -> [TrackerConnection] {
@@ -204,7 +211,7 @@ final class TrackerDirectory: @unchecked Sendable {
         catalog = replacement
         if persist && persists {
             defaults.set(try? JSONEncoder().encode(connections), forKey: Self.connectionsKey)
-            defaults.set(try? JSONEncoder().encode(projects), forKey: "trackerProjectsV1")
+            saveProjects()
         }
     }
 
@@ -240,13 +247,29 @@ final class TrackerDirectory: @unchecked Sendable {
     }
 
     func commit(projects: [ProjectDescriptor], ifConnections connections: [TrackerConnection]) -> Bool {
-        let replacement = Catalog(connections: connections, projects: projects)
+        let previous = lock.withLock { catalog }
+        guard previous.connections == connections else { return false }
+        let next = previous.projects == projects ? previous : Catalog(connections: connections, projects: projects)
         lock.lock(); defer { lock.unlock() }
         guard catalog.connections == connections else { return false }
-        catalog = replacement
-        if persists { defaults.set(try? JSONEncoder().encode(projects), forKey: "trackerProjectsV1") }
+        // Keep any index prepared while we were comparing the incoming list.
+        if catalog.projects != next.projects { catalog = next }
+        if persists { saveProjects() }
         return true
     }
+
+    /// Called under the catalog lock. Even an identical refresh must repair
+    /// absent or damaged storage, and must not keep rows from removed profiles.
+    private func saveProjects() {
+        if let saved = catalog.savedProjects, defaults.data(forKey: Self.projectsKey) == saved { return }
+        guard let data = try? JSONEncoder().encode(catalog.projects) else { return }
+        defaults.set(data, forKey: Self.projectsKey)
+        catalog.savedProjects = data
+    }
+
+#if DEBUG
+    var hasPreparedProjectIndex: Bool { lock.withLock { catalog.projectIndex != nil } }
+#endif
 
     func tracker(forHost host: String) -> Tracker? {
         tracker(forBaseURL: "https://" + host)
