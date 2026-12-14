@@ -214,6 +214,10 @@ jobs:
               layout(f"long-dark-{zoom}", zoom, "--overlay-layout-dark-probe", "--overlay-long-keys-probe")
               for mode in ("light", "dark"):
                   flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
+                  github = layout(f"github-guidance-{mode}-{zoom}", zoom, "--overlay-github-guidance-probe", *flags)
+                  compare(three, github, ("close", "navigation", "pin", "zoom"))
+                  if github["guidance"][1] < github["source"][1] + github["source"][3] - 0.5:
+                      raise SystemExit("GitHub guidance covers the source")
                   pending = layout(f"project-review-{mode}-{zoom}", zoom, "--overlay-header-review-probe", *flags)
                   compare(three, pending, ("close", "navigation", "pin", "zoom", "primary", "source"))
                   q, _, qw, _ = pending["chip"]

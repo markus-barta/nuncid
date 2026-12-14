@@ -289,6 +289,7 @@ enum EntryGuidance: String {
     case pullRequest = "Paste the full GitHub pull request link."
     case project = "Include the project, like ABC-42."
     case workflow = "Paste the full GitHub workflow run link."
+    case gitHub = "Type ABC-42 or paste a GitHub link."
     case number = "Enter a ticket number first."
     case noProjects = "Refresh projects in Settings → Trackers."
 }
