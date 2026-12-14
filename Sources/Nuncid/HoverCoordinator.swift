@@ -284,6 +284,36 @@ enum LookupSourceLifecyclePolicy {
         let previous = overlay.selectedLine
         let frame = overlay.debugTrackerFrame
         let pinned = PinnedTicketContext.load(defaults: defaults)
+        coordinator.detection.toggle()
+        for (invalid, notice) in [
+            ("gh pr view 91", EntryGuidance.repository),
+            ("https://unknown.example/issues/SHARED-93?view=sample", .ambiguousLink),
+            ("not a ticket", .incomplete)
+        ] {
+            coordinator.handleInput(.paste(invalid))
+            guard overlay.debugGuidance == notice, overlay.debugInput == nil, !overlay.isChoosingTracker,
+                  overlay.debugTrackerFrame == frame, overlay.selectedLine == previous,
+                  coordinator.editTask == nil, await requests.sent == expected else {
+                return ["rejected paste must give fixed guidance without replacing the ticket or making a request"]
+            }
+            coordinator.handleInput(.escape)
+            guard overlay.debugGuidance == nil, overlay.isVisible, coordinator.detection.enabled,
+                  overlay.selectedLine == previous, overlay.debugTrackerFrame == frame,
+                  PinnedTicketContext.load(defaults: defaults) == pinned else {
+                return ["Escape must dismiss only the input guidance"]
+            }
+        }
+        coordinator.detection.stop()
+        coordinator.handleInput(.paste("invalid input"))
+        coordinator.handleInput(.backspace)
+        guard overlay.debugGuidance == nil else { return ["Delete must clear the guidance"] }
+        coordinator.handleInput(.paste("invalid input"))
+        coordinator.handleInput(.digits("37"))
+        guard overlay.debugGuidance == nil, let pendingNumber = coordinator.editTask else {
+            return ["new entry must replace the guidance"]
+        }
+        coordinator.handleInput(.escape)
+        await pendingNumber.value
         coordinator.applyPaste("SHARED-81", defaults: defaults)
         guard let choice = overlay.debugChoice, choice.options == [.ppm, .pma], choice.highlighted == nil,
               overlay.debugTrackerFrame == frame, overlay.debugChoiceKey(36), coordinator.editTask == nil,
@@ -520,6 +550,12 @@ enum LookupSourceLifecyclePolicy {
             }
             coordinator.handleInput(.escape)
         }
+        overlay.showGuidance(.workflow)
+        overlay.forgetResults()
+        guard overlay.debugGuidance == nil, overlay.selectedLine == nil else { return ["forget left input guidance visible"] }
+        overlay.showGuidance(.noProjects)
+        overlay.hide()
+        guard overlay.debugGuidance == nil, await requests.sent == expected else { return ["close left input guidance visible"] }
         return []
     }
 
@@ -567,7 +603,7 @@ enum LookupSourceLifecyclePolicy {
     func endExploration() { closePinned() }
 
     func escapeInspection() {
-        if overlay.cancelTrackerChoice() { return }
+        if overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
         if editState.hasInput {
             if let project = editState.projectBeforeQuery { currentProject = project }
             directGeneration += 1; resetEditing(); overlay.setInput(nil)
@@ -772,20 +808,20 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func cycleProject(_ direction: Int) {
-        if overlay.selectedLine?.id.hasPrefix("run:") == true {
-            overlay.setInput("Workflow runs keep their GitHub repository; paste a scoped reference to switch")
-            return
-        }
         exploration.holdPresentation()
         directGeneration += 1; resetEditing()
+        if overlay.selectedLine?.id.hasPrefix("run:") == true {
+            overlay.showGuidance(.workflow)
+            return
+        }
         syncSelectionContext()
         guard let number = currentNumber else {
-            overlay.setInput("Type a ticket number first"); return
+            overlay.showGuidance(.number); return
         }
         let projects = ProjectDescriptor.selectable
         let tracker = overlay.selectedLine.flatMap { Tracker(rawValue: $0.source) }
         guard let next = ProjectMatcher.cycle(direction, projects: projects, current: currentProject, tracker: tracker) else {
-            overlay.setInput("No projects available. Refresh projects in Trackers settings."); return
+            overlay.showGuidance(.noProjects); return
         }
         resolveDirect(project: next.key, number: number)
     }
@@ -836,7 +872,8 @@ enum LookupSourceLifecyclePolicy {
         }
         if !editState.hasInput {
             switch event {
-            case .backspace, .submit: return
+            case .backspace: overlay.dismissGuidance(); return
+            case .submit: return
             default: break
             }
         }
@@ -920,8 +957,9 @@ enum LookupSourceLifecyclePolicy {
         let pendingProject = editState.appliedProject
         resetEditing()
         switch ScreenReferenceClassifier.paste(raw) {
-        case let .rejected(message):
-            overlay.setInput(message)
+        case let .rejected(guidance):
+            overlay.showGuidance(guidance)
+            appState?.activity = overlay.selectedLine?.title ?? "Ready"
         case let .issue(project, number, tracker):
             resolveDirect(project: project ?? pendingProject ?? currentProject, number: number, explicitTracker: tracker,
                           continuingNumber: project == nil && pendingProject == nil, defaults: defaults)

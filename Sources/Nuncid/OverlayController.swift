@@ -1112,6 +1112,7 @@ struct AppearanceCardPreview: View {
 
     @Published var keyHint: LiteralKeyHint?
     @Published var trackerChoice: TrackerChoice?
+    @Published var guidance: EntryGuidance?
     @Published var inputText: String?
     @Published var projectPreview: String?
     @Published var preferences = PresentationPreferences.load()
@@ -1161,6 +1162,25 @@ private struct OverlayRootView: View {
                 chromeVisible: state.pointerInside,
                 onZoom: onZoom
             )
+            .overlay(alignment: .bottom) {
+                if let guidance = state.guidance {
+                    HStack(spacing: 8) {
+                        Text(guidance.rawValue).font(.callout).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { state.guidance = nil } label: {
+                            Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss guidance")
+                        .help("Dismiss (Esc)")
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .overlay(alignment: .top) { Divider() }
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(2)
+                }
+            }
             }
         }
     }
@@ -1190,7 +1210,10 @@ private struct OverlayRootView: View {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.viewState.permissionRequired = flow.needsGuidance
-                if flow.needsGuidance { self.setScrollOpacity(1, animated: false) }
+                if flow.needsGuidance {
+                    self.dismissGuidance()
+                    self.setScrollOpacity(1, animated: false)
+                }
                 if self.panel.isVisible { self.renderInspection() }
             }
         }
@@ -1235,6 +1258,7 @@ private struct OverlayRootView: View {
     }
     var debugKeyHint: LiteralKeyHint? { viewState.keyHint }
     var debugInput: String? { viewState.inputText }
+    var debugGuidance: EntryGuidance? { viewState.guidance }
     var debugChoice: TrackerChoice? { viewState.trackerChoice }
     func debugChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> Bool {
         handleChoiceKey(code, modifiers: modifiers)
@@ -1437,7 +1461,7 @@ private struct OverlayRootView: View {
     func show(_ lines: [TicketLine], near mouse: CGPoint) {
         guard !lines.isEmpty else { hide(); return }
         if isSticky { replacePinnedResults(lines); return }
-        cancelQueuedResultNavigation()
+        resetResultInteraction()
         displayedLines = Array(lines.prefix(HoverResultPolicy.maximumResults)); selectedIndex = 0
         anchorMouse = mouse; statusText = nil
         renderTemporary(); panel.orderFrontRegardless()
@@ -1489,10 +1513,11 @@ private struct OverlayRootView: View {
         if refreshing {
             // A lookup finishing is not a request to bring the panel forward.
             // Compare complete lines so a state, link or neighbor change renders.
-            guard isVisible, viewState.trackerChoice == nil, inputText == nil, projectPreview == nil else { return }
+            guard isVisible, viewState.trackerChoice == nil, viewState.guidance == nil,
+                  inputText == nil, projectPreview == nil else { return }
             if index == selectedIndex, status == statusText, visible == displayedLines { return }
         }
-        cancelQueuedResultNavigation()
+        resetResultInteraction()
         cancelTrackerChoice()
         let previousID = selectedLine?.id
         if !isVisible { anchorMouse = point }
@@ -1506,7 +1531,7 @@ private struct OverlayRootView: View {
     }
 
     func openPinned(status: String = "Reading near pointer…") {
-        cancelQueuedResultNavigation()
+        resetResultInteraction()
         isSticky = true; displayedLines = []; selectedIndex = 0; statusText = status
         anchorMouse = NSEvent.mouseLocation
         inputText = nil; projectPreview = nil
@@ -1538,7 +1563,7 @@ private struct OverlayRootView: View {
 
     func restorePinnedIfNeeded() {
         guard interactionPreferences.restorePinned, !panel.isVisible else { return }
-        cancelQueuedResultNavigation()
+        resetResultInteraction()
         isSticky = true; displayedLines = []; selectedIndex = 0
         statusText = "Ready for a ticket number"
         anchorMouse = NSEvent.mouseLocation
@@ -1550,7 +1575,7 @@ private struct OverlayRootView: View {
 
     func replacePinnedResults(_ lines: [TicketLine], selecting key: String? = nil, status: String? = nil) {
         guard isVisible else { return }
-        cancelQueuedResultNavigation()
+        resetResultInteraction()
         displayedLines = Array(lines.prefix(HoverResultPolicy.maximumResults))
         if let key, let index = displayedLines.firstIndex(where: { $0.key == key }) { selectedIndex = index }
         else { selectedIndex = min(selectedIndex, max(0, displayedLines.count - 1)) }
@@ -1561,7 +1586,7 @@ private struct OverlayRootView: View {
     func chooseTracker(for key: String, options: [Tracker], verified: Bool,
                        completion: @escaping (Tracker?) -> Void) -> Bool {
         guard isVisible, !requiresPermissionGuide, !options.isEmpty else { return false }
-        cancelQueuedResultNavigation()
+        resetResultInteraction()
         setInput(nil)
         viewState.trackerChoice = TrackerChoice(key: key, options: options, verified: verified) { [weak self] id, tracker in
             guard let self, viewState.trackerChoice?.id == id else { return }
@@ -1594,7 +1619,22 @@ private struct OverlayRootView: View {
         return true
     }
 
+    func showGuidance(_ guidance: EntryGuidance) {
+        guard isVisible, !requiresPermissionGuide else { return }
+        resetResultInteraction()
+        setInput(inputText == selectedLine?.key ? inputText : nil)
+        viewState.guidance = guidance
+    }
+
+    @discardableResult
+    func dismissGuidance() -> Bool {
+        guard viewState.guidance != nil else { return false }
+        viewState.guidance = nil
+        return true
+    }
+
     func setInput(_ value: String?, projectPreview: String? = nil, keyHint: LiteralKeyHint? = nil) {
+        dismissGuidance()
         cancelTrackerChoice()
         if viewState.keyHint != keyHint { viewState.keyHint = keyHint }
         inputText = value; self.projectPreview = projectPreview
@@ -1603,13 +1643,14 @@ private struct OverlayRootView: View {
 
     func showPinnedStatus(_ status: String) {
         guard isVisible else { return }
-        cancelQueuedResultNavigation()
+        resetResultInteraction()
         displayedLines = []; selectedIndex = 0; statusText = status; renderPinned(useSavedPosition: false)
     }
 
     /// Closing normally preserves the current selection. Forget also releases
     /// the hidden card's copy of the results and any lookup status.
     func forgetResults() {
+        dismissGuidance()
         displayedLines = []
         selectedIndex = 0
         statusText = nil
@@ -1623,7 +1664,7 @@ private struct OverlayRootView: View {
     }
     func hide() {
         cancelTrackerChoice()
-        cancelQueuedResultNavigation()
+        resetResultInteraction()
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
         setScrollOpacity(1, animated: false)
         panel.orderOut(nil); isSticky = false; inputText = nil; projectPreview = nil
@@ -1757,12 +1798,14 @@ private struct OverlayRootView: View {
         guard let move = interactionPreferences.scrollModifier.navigation(for: event, pointerInside: pointerInside),
               abs(move.delta) > 0.1, Date().timeIntervalSince(lastScrollAt) > 0.10 else { return }
         lastScrollAt = Date()
+        dismissGuidance()
         let direction = move.delta > 0 ? -1 : 1
         if move.shiftingProject { cycleProject(direction) }
         else if onExploreNavigation?(direction, move.includeMisses) != true { cycleResult(direction, explore: false) }
     }
 
     private func cycleResult(_ direction: Int, explore: Bool = true) {
+        dismissGuidance()
         if explore, onExploreNavigation?(direction, false) == true { return }
         guard displayedLines.count > 1 else { return }
         queuedResultDirections.append(direction >= 0 ? 1 : -1)
@@ -1794,13 +1837,14 @@ private struct OverlayRootView: View {
         scheduleNextResultNavigation()
     }
 
-    private func cancelQueuedResultNavigation() {
+    private func resetResultInteraction() {
+        dismissGuidance()
         queuedResultDirections.removeAll()
         resultNavigationScheduled = false
     }
 
     private func cycleProject(_ direction: Int) {
-        cancelQueuedResultNavigation()
+        resetResultInteraction()
         let normalizedDirection = direction >= 0 ? 1 : -1
         navigationDirection = normalizedDirection
         viewState.navigationDirection = normalizedDirection

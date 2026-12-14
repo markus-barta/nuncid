@@ -118,13 +118,13 @@ enum ScreenReferenceClassifier {
     enum Paste: Equatable {
         case issue(project: String?, number: Int, tracker: Tracker?)
         case github(CandidateSpec)
-        case rejected(String)
+        case rejected(EntryGuidance)
     }
 
     /// The clipboard contains one intentional reference. Never reinterpret
     /// part of a URL, a command or a structured field as unscoped input.
     static func paste(_ raw: String) -> Paste {
-        let incomplete = Paste.rejected("Paste one complete key, number, link or scoped GitHub command")
+        let incomplete = Paste.rejected(.incomplete)
         guard raw.utf16.count <= maximumCharactersPerFragment else { return incomplete }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.rangeOfCharacter(from: .newlines) == nil else { return incomplete }
@@ -157,14 +157,14 @@ enum ScreenReferenceClassifier {
                     return incomplete
                 }
             } else if issueURL.firstMatch(in: path, options: .anchored, range: fullRange(path))?.range != fullRange(path) {
-                return .rejected("Unsupported ticket link")
+                return .rejected(.unsupportedLink)
             }
         } else if text.hasPrefix("gh ") || text.hasPrefix("gh\t") {
             let parsed = commands(in: text, startClipped: false, endClipped: false, strict: true)
             guard parsed.count == 1, let command = parsed.first, command.span == fullRange(text),
                   let number = Int(command.number.text), number > 0 else { return incomplete }
             guard !command.invalidScope, Set(command.scope).count == 1, let repo = command.scope.first else {
-                return .rejected("Include one valid repository with --repo")
+                return .rejected(.repository)
             }
             return .github(command.category == .workflowRun
                 ? .workflowRun(id: number, repo: repo) : .pullRequest(number: number, repo: repo))
@@ -174,9 +174,11 @@ enum ScreenReferenceClassifier {
         }
         let candidates = classify(.init(lines: [text])).filter(\.isVisibleCandidate)
         guard candidates.count == 1, let reference = candidates.first, reference.hasExplicitURL == isLink else {
-            return isLink ? .rejected("No unique tracker for this link") : incomplete
+            return isLink ? .rejected(.ambiguousLink) : incomplete
         }
-        guard let spec = reference.spec else { return .rejected(reference.reason) }
+        guard let spec = reference.spec else {
+            return .rejected(reference.category == .issue ? .project : .repository)
+        }
         switch spec {
         case let .issue(tracker, _):
             guard isLink, case let .issueKey(project, number) = reference.token.kind else { return incomplete }
