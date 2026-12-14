@@ -1035,6 +1035,23 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: clearing pinned input\n", stderr)
             exit(1)
         }
+        for bad in ["", "A", "A_LONG_PREFIX", "OVERLONGPROJECT"] {
+            editing.appendLetters(bad, currentProject: "OTHER")
+            editing.appendHyphen()
+            editing.appendDigits("42")
+            guard editing.completeKey == nil else {
+                fputs("self-test failed: an invalid prefix became a ticket\n", stderr); exit(1)
+            }
+            editing.clear()
+        }
+        editing.appendLetters("s", currentProject: "OTHER")
+        editing.appendDigits("2")
+        editing.appendHyphen()
+        editing.appendDigits("012")
+        guard editing.completeKey?.project == "S2", editing.completeKey?.number == 12,
+              editing.backspace() == .literal, editing.completeKey?.number == 1 else {
+            fputs("self-test failed: exact editing with an alphanumeric project\n", stderr); exit(1)
+        }
         let pasteTokens = TokenParser.parse(["PHAROS-203", "#123", "456"])
         guard pasteTokens.map(\.kind) == [.issueKey(project: "PHAROS", number: 203), .hashNumber(123), .bareNumber(456)] else {
             fputs("self-test failed: pasted ticket forms\n", stderr)

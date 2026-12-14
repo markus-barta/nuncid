@@ -656,6 +656,8 @@ private struct TrackerChoiceView: View {
     }
 }
 
+enum LiteralKeyHint: Equatable { case incomplete, submit }
+
 struct OverlayContent: View {
     let lines: [TicketLine]
     let selectedIndex: Int
@@ -673,6 +675,7 @@ struct OverlayContent: View {
     let onTogglePin: () -> Void
     let onCycleResult: (Int) -> Void
     let onCycleProject: (Int) -> Void
+    var keyHint: LiteralKeyHint? = nil
     var trackerChoice: TrackerChoice? = nil
     var zoomPercent: Int = 100
     var detectionEnabled: Bool = false
@@ -886,7 +889,9 @@ struct OverlayContent: View {
     }
 
     private var pinnedContextWidth: CGFloat {
-        min(PinnedHeaderLayoutPolicy.contextWidth(totalWidth: constrainedSize.width), max(0, constrainedSize.width - 180))
+        let available = max(0, constrainedSize.width - 180)
+        if keyHint != nil { return available }
+        return min(PinnedHeaderLayoutPolicy.contextWidth(totalWidth: constrainedSize.width), available)
     }
 
     @ViewBuilder private var pinnedContext: some View {
@@ -897,12 +902,22 @@ struct OverlayContent: View {
                         .font(.caption.monospaced().weight(.semibold))
                         .foregroundStyle(.tint)
                         .lineLimit(1)
+                        .minimumScaleFactor(keyHint == nil ? 1 : 0.75)
+                        .truncationMode(keyHint == nil ? .tail : .middle)
                         .layoutPriority(1)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Color.accentColor.opacity(0.12), in: Capsule())
                 }
-                if let projectPreview {
+                if let keyHint {
+                    Image(systemName: "return")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 22, height: 17)
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
+                        .opacity(keyHint == .submit ? 1 : 0.4)
+                        .layoutPriority(2)
+                        .accessibilityLabel(keyHint == .submit ? "Press Return to look up this ticket" : "Enter a full ticket key")
+                } else if let projectPreview {
                     Text("→ \(projectPreview)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.orange)
@@ -1095,6 +1110,7 @@ struct AppearanceCardPreview: View {
         return readStatus ?? statusText
     }
 
+    @Published var keyHint: LiteralKeyHint?
     @Published var trackerChoice: TrackerChoice?
     @Published var inputText: String?
     @Published var projectPreview: String?
@@ -1136,6 +1152,7 @@ private struct OverlayRootView: View {
                 onTogglePin: onTogglePin,
                 onCycleResult: onCycleResult,
                 onCycleProject: onCycleProject,
+                keyHint: state.inputText == nil ? nil : state.keyHint,
                 trackerChoice: state.trackerChoice,
                 zoomPercent: state.zoomPercent,
                 detectionEnabled: state.detectionEnabled,
@@ -1154,6 +1171,7 @@ private struct OverlayRootView: View {
     var onExploreNavigation: ((Int, Bool) -> Bool)?
     var onClose: (() -> Void)?
     var onInput: ((PinnedInputEvent) -> Void)?
+    var onLeaveInput: (() -> Void)?
     var onSelectionChange: ((TicketLine) -> Void)?
     var onExternalContentMayMove: (() -> Void)?
     var onTogglePin: (() -> Void)?
@@ -1215,6 +1233,8 @@ private struct OverlayRootView: View {
         guard let target = NuncidWindowPlacement.probeScreen else { return true }
         return panel.isVisible && panel.screen.map(screenID) == screenID(target) && target.frame.contains(panel.frame)
     }
+    var debugKeyHint: LiteralKeyHint? { viewState.keyHint }
+    var debugInput: String? { viewState.inputText }
     var debugChoice: TrackerChoice? { viewState.trackerChoice }
     func debugChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> Bool {
         handleChoiceKey(code, modifiers: modifiers)
@@ -1574,8 +1594,9 @@ private struct OverlayRootView: View {
         return true
     }
 
-    func setInput(_ value: String?, projectPreview: String? = nil) {
+    func setInput(_ value: String?, projectPreview: String? = nil, keyHint: LiteralKeyHint? = nil) {
         cancelTrackerChoice()
+        if viewState.keyHint != keyHint { viewState.keyHint = keyHint }
         inputText = value; self.projectPreview = projectPreview
         if isVisible { syncViewState() }
     }
@@ -1611,7 +1632,10 @@ private struct OverlayRootView: View {
     }
 
     func windowDidBecomeKey(_ notification: Notification) { viewState.focused = true }
-    func windowDidResignKey(_ notification: Notification) { viewState.focused = false }
+    func windowDidResignKey(_ notification: Notification) {
+        viewState.focused = false
+        onLeaveInput?()
+    }
 
     func windowDidMove(_ notification: Notification) {
         guard !isPositioningProgrammatically, !requiresPermissionGuide else { return }
@@ -1703,13 +1727,17 @@ private struct OverlayRootView: View {
         }
         if handleChoiceKey(event.keyCode, modifiers: event.modifierFlags) { return nil }
         switch event.keyCode {
-        case 36, 76: onInput?(.submit); return nil
+        case 36, 76:
+            if viewState.keyHint != nil,
+               !event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty { return nil }
+            onInput?(.submit); return nil
         case 51, 117: onInput?(.backspace); return nil
         case 53: onInput?(.escape); return nil
         default: break
         }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let characters = event.charactersIgnoringModifiers else { return event }
+        if characters == "-" { onInput?(.hyphen); return nil }
         let digits = characters.filter(\.isNumber)
         if !digits.isEmpty { onInput?(.digits(digits)); return nil }
         let letters = characters.filter(\.isLetter)
