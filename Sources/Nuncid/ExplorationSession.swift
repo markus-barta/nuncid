@@ -104,6 +104,7 @@ private final class ExplorationMarkerView: NSView {
     private(set) var isActive = false
     private(set) var automaticEnabled = false
     private var presentationHeld = false
+    private var heldPointer: CGPoint?
     private var presentationGeneration = 0
     private var manualRequests = Set<String>()
     private var sessionGeneration = 0
@@ -172,6 +173,7 @@ private final class ExplorationMarkerView: NSView {
     /// Direct entry owns presentation until an explicit source selection.
     func holdPresentation() {
         presentationGeneration += 1
+        heldPointer = NSEvent.mouseLocation
         presentationHeld = true; selected = nil; promoted = nil
         renderMarkers()
     }
@@ -245,6 +247,9 @@ private final class ExplorationMarkerView: NSView {
     }
 
     private func updateHover(at point: CGPoint, now: Date, delay: TimeInterval) {
+        // Discovering an ID under a stationary cursor is not a new gesture.
+        if presentationHeld, heldPointer == point { return }
+        heldPointer = nil
         let candidate = occurrence(at: point)
         if candidate?.anchor.id != hoveredAnchor {
             hoveredAnchor = candidate?.anchor.id
@@ -435,11 +440,20 @@ private final class ExplorationMarkerView: NSView {
             if TrackerDirectory.shared.projects.isEmpty { _ = await TrackerDiscovery.shared.refresh() }
             else { Task { await TrackerDiscovery.shared.refresh() } }
             var contextReads = Set<String>()
-            while !tiles.isEmpty {
+            // At most one mixed tile can wait on catalog I/O while we scan
+            // ahead. Keep the existing single OCR pass per tile.
+            var deferred: Task<Void, Never>?
+            defer { deferred?.cancel() }
+            while !tiles.isEmpty || deferred != nil {
+                if tiles.isEmpty {
+                    await deferred?.value
+                    deferred = nil
+                    guard !Task.isCancelled, generation == geometryGeneration else { return }
+                    continue
+                }
                 guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
                 guard let tile = tiles.next(near: scanPointer()) else { break }
                 guard let capture = tile.display.capturePlan(for: tile.bounds) else { continue }
-                let content = tile.display.content
                 let windows = ScreenContextGeometry.windows(for: capture)
                 let recognized = await ocr.recognizeFragments(plan: capture)
                 guard !Task.isCancelled, generation == geometryGeneration else { return }
@@ -454,70 +468,11 @@ private final class ExplorationMarkerView: NSView {
                         startClipped: fragment.screenBounds.minX - captureBounds.minX < edgeMargin,
                         endClipped: captureBounds.maxX - fragment.screenBounds.maxX < edgeMargin)
                 })
-                var references = await planner.classifyScreen(input)
-                let unknownProjects = Set(references.compactMap { reference -> String? in
-                    guard reference.decision == .unresolved,
-                          case let .issueKey(project, _) = reference.token.kind else { return nil }
-                    return project
-                })
-                if !unknownProjects.isEmpty {
-                    await TrackerDiscovery.shared.refreshUnknownProjects(unknownProjects)
-                    references = await planner.classifyScreen(input)
-                }
+                let references = await planner.classifyScreen(input)
                 guard !Task.isCancelled, generation == geometryGeneration else { return }
-                for reference in references where reference.isVisibleCandidate {
-                    let token = reference.token
-                    guard let anchor = ScanFeedbackAnchor(token: token, fragments: fragments), !overOwnWindow(anchor.bounds),
-                          ScreenContextGeometry.isCompleteIdentifier(anchor.bounds, in: capture.appKitRect(forQuartz: capture.rect)) else { continue }
-                    // Semantic identity, not literal equality: PR42 and run42 in
-                    // different repositories must never share a resolution job.
-                    let primary = reference.lookupSpecs
-                    if primary.isEmpty, reference.category != .unknown, contextReads.count < 8 {
-                        let ownerID = ScreenContextGeometry.owner(of: anchor.bounds, windows: windows)
-                        let owner = ownerID.flatMap { id in windows.first { $0.id == id } }
-                        let contextKey: String
-                        if (reference.category == .pullRequest || reference.category == .workflowRun), let ownerID {
-                            contextKey = "scope:\(ownerID)"
-                        } else {
-                            contextKey = "\(reference.category.rawValue):\(token.raw):\(Int(anchor.bounds.midX / 20)):\(Int(anchor.bounds.midY / 20))"
-                        }
-                        if contextReads.insert(contextKey).inserted {
-                            // A narrow crop recovers a --repo flag cut off the
-                            // same command. A pull or run rereads its window so
-                            // one GitHub URL can scope later mentions of that
-                            // number. A cropped repository is never guessed.
-                            let wider = ExplorationPolicy.contextRead(around: anchor.bounds, category: reference.category, owner: owner?.bounds, content: content)
-                            if wider.width > 20, wider.height > 20, !captureBounds.contains(wider) {
-                                tiles.requestContext(ExplorationTile(display: tile.display, bounds: wider))
-                            }
-                        }
-                    }
-                    let id = reference.spec?.cacheKey ?? "unresolved:\(reference.category.rawValue):\(anchor.id)"
-                    if jobs[id] == nil {
-                        guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
-                        jobs[id] = ExplorationJob(id: id, literal: token.raw, primary: primary, fallback: [], contextReason: reference.reason)
-                        let literal = token.raw
-                        let reason = reference.reason
-                        let used = reference.spec != nil
-                        Task { @MainActor in DeveloperLog.shared.recordDecision(token: literal, reason: reason, used: used) }
-                    }
-                    let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0)
-                    if let index = occurrences.firstIndex(where: { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }) {
-                        // Overlapping tiles may OCR one glyph differently. Keep
-                        // one marker, preferring a verified result then confidence.
-                        let previous = occurrences[index]
-                        let verified = jobs[previous.jobID]?.outcome == .matched
-                        let strongerScope = jobs[previous.jobID]?.primary.isEmpty == true && !primary.isEmpty
-                        if strongerScope || (!verified && candidate.confidence > previous.confidence) {
-                            occurrences[index] = candidate
-                            if selected == previous.jobID { selected = id }
-                        }
-                    } else { occurrences.append(candidate) }
-                }
-                renderMarkers(); pump()
-                if !presentationHeld, selected == nil, let nearest = occurrence(at: focus) ?? occurrences.min(by: { ExplorationPolicy.distance($0.anchor.bounds, to: self.focus) < ExplorationPolicy.distance($1.anchor.bounds, to: self.focus) }) {
-                    selectedBounds = nearest.anchor.bounds
-                    select(nearest.jobID, retry: false, near: focus)
+                deferred = await scheduleReferences(references, input: input, generation: generation, previous: deferred) { [self] ready, phase in
+                    self.publish(ready, phase: phase, fragments: fragments, tile: tile, windows: windows,
+                                 captureBounds: captureBounds, contextReads: &contextReads)
                 }
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
             }
@@ -529,6 +484,109 @@ private final class ExplorationMarkerView: NSView {
                 if !presentationHeld, selected == nil { overlay.showExploration([], status: "Detection on · No visible ticket IDs", near: focus) }
             }
         }
+    }
+
+    private enum TilePhase { case early, complete }
+
+    /// One pending tile overlaps later OCR. Never resolve a provisional ID,
+    /// lose bare labels or retain an unbounded queue of OCR context.
+    private func scheduleReferences(_ references: [ClassifiedScreenReference], input: OCRContextInput,
+                                    generation: Int, previous: Task<Void, Never>?,
+                                    catalog: TrackerDiscovery = .shared,
+                                    publish: @escaping @MainActor ([ClassifiedScreenReference], TilePhase) -> Void) async -> Task<Void, Never>? {
+        let batch = ExplorationReferenceBatch(references)
+        guard previous != nil || !batch.projects.isEmpty else {
+            publish(references, .complete)
+            return nil
+        }
+        if !batch.immediate.isEmpty { publish(batch.immediate, .early) }
+        // Even a tile with no new project key may contain a bare reference
+        // whose scope changes when the preceding tile's catalog arrives.
+        await previous?.value
+        guard !Task.isCancelled, isActive, generation == geometryGeneration else { return nil }
+        if batch.projects.isEmpty {
+            let refreshed = await planner.classifyScreen(input)
+            guard !Task.isCancelled, isActive, generation == geometryGeneration else { return nil }
+            publish(batch.remaining(after: refreshed), .complete)
+            return nil
+        }
+        return Task {
+            guard !Task.isCancelled, generation == geometryGeneration else { return }
+            await catalog.refreshUnknownProjects(batch.projects)
+            guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
+            let refreshed = await planner.classifyScreen(input)
+            guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
+            publish(batch.remaining(after: refreshed), .complete)
+        }
+    }
+
+    private func publish(_ references: [ClassifiedScreenReference], phase: TilePhase,
+                         fragments: [RecognizedTextFragment],
+                         tile: ExplorationTile, windows: [ScreenContextWindow], captureBounds: CGRect,
+                         contextReads: inout Set<String>) {
+        for reference in references where reference.isVisibleCandidate {
+            let token = reference.token
+            // Fragments were checked against our windows before classification.
+            // A card can grow over a valid ID while the catalog is pending.
+            // Filter current occlusion at render and hit-test time only.
+            guard let anchor = ScanFeedbackAnchor(token: token, fragments: fragments),
+                  ScreenContextGeometry.isCompleteIdentifier(anchor.bounds, in: captureBounds) else { continue }
+            // Semantic identity, not literal equality: PR42 and run42 in
+            // different repositories must never share a resolution job.
+            let primary = reference.lookupSpecs
+            if primary.isEmpty, reference.category != .unknown, contextReads.count < 8 {
+                let ownerID = ScreenContextGeometry.owner(of: anchor.bounds, windows: windows)
+                let owner = ownerID.flatMap { id in windows.first { $0.id == id } }
+                let contextKey: String
+                if (reference.category == .pullRequest || reference.category == .workflowRun), let ownerID {
+                    contextKey = "scope:\(ownerID)"
+                } else {
+                    contextKey = "\(reference.category.rawValue):\(token.raw):\(Int(anchor.bounds.midX / 20)):\(Int(anchor.bounds.midY / 20))"
+                }
+                if contextReads.insert(contextKey).inserted {
+                    // A narrow crop recovers a --repo flag cut off the
+                    // same command. A pull or run rereads its window so
+                    // one GitHub URL can scope later mentions of that
+                    // number. A cropped repository is never guessed.
+                    let wider = ExplorationPolicy.contextRead(around: anchor.bounds, category: reference.category, owner: owner?.bounds, content: tile.display.content)
+                    if wider.width > 20, wider.height > 20, !captureBounds.contains(wider) {
+                        tiles.requestContext(ExplorationTile(display: tile.display, bounds: wider))
+                    }
+                }
+            }
+            let id = reference.spec?.cacheKey ?? "unresolved:\(reference.category.rawValue):\(anchor.id)"
+            if jobs[id] == nil {
+                guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
+                jobs[id] = ExplorationJob(id: id, literal: token.raw, primary: primary, fallback: [], contextReason: reference.reason)
+                let literal = token.raw
+                let reason = reference.reason
+                let used = reference.spec != nil
+                Task { @MainActor in DeveloperLog.shared.recordDecision(token: literal, reason: reason, used: used) }
+            }
+            let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0)
+            if let index = occurrences.firstIndex(where: { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }) {
+                // Overlapping tiles may OCR one glyph differently. Keep
+                // one marker, preferring a verified result then confidence.
+                let previous = occurrences[index]
+                let verified = jobs[previous.jobID]?.outcome == .matched
+                let strongerScope = jobs[previous.jobID]?.primary.isEmpty == true && !primary.isEmpty
+                if strongerScope || (!verified && candidate.confidence > previous.confidence) {
+                    occurrences[index] = candidate
+                    if selected == previous.jobID { selected = id }
+                }
+            } else { occurrences.append(candidate) }
+        }
+        renderMarkers(); pump()
+        // A hit can open immediately. The nearest fallback needs the complete
+        // tile, otherwise a distant routed key can preempt the pointed-at ID.
+        guard !presentationHeld, selected == nil else { return }
+        let hit = occurrence(at: focus)
+        guard phase == .complete || hit != nil else { return }
+        guard let nearest = hit ?? occurrences.min(by: {
+            ExplorationPolicy.distance($0.anchor.bounds, to: focus) < ExplorationPolicy.distance($1.anchor.bounds, to: focus)
+        }) else { return }
+        selectedBounds = nearest.anchor.bounds
+        select(nearest.jobID, retry: false, near: focus)
     }
 
     private func occurrence(at point: CGPoint) -> ExplorationOccurrence? {
@@ -595,10 +653,100 @@ private final class ExplorationMarkerView: NSView {
     }
 
 #if DEBUG
+    /// Hold a synthetic directory read open while known keys and the next
+    /// tile are dispatched. No timing assumptions or real tracker calls.
+    private static func checkRouteOrdering() async -> [String] {
+        let directory = TrackerDirectory.shared
+        let connections = directory.connections, projects = directory.projects
+        defer { directory.replace(connections: connections, projects: projects, persist: false) }
+        var failures: [String] = []
+        for cancel in [false, true] {
+            let known = ProjectDescriptor(key: "KNOWN", name: "Known", aliases: [], tracker: .ppm)
+            let connection = TrackerConnection.defaults[0]
+            directory.replace(connections: [connection], projects: [known], persist: false)
+            let isolated = TrackerDirectory(connections: [connection], projects: [], persists: false)
+            var resume: AsyncStream<Void>.Continuation!
+            let gate = AsyncStream<Void> { resume = $0 }
+            let catalog = TrackerDiscovery(directory: isolated) { _ in
+                for await _ in gate {}
+                return nil
+            }
+            let session = ExplorationSession(ocr: ScreenOCR(), resolver: TicketResolver(lookupForTesting: { _ in nil }),
+                                             planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false))
+            session.isActive = true
+            session.automaticEnabled = true
+            if cancel { session.holdPresentation() }
+            guard let frame = (NuncidWindowPlacement.probeScreen ?? NSScreen.main)?.visibleFrame else {
+                resume.finish()
+                return ["missing display for mixed tile probe"]
+            }
+            let display = ExplorationDisplay(id: 1, frame: frame, content: frame, quartzBounds: frame)
+            let tile = ExplorationTile(display: display, bounds: frame)
+            let lines = ["KNOWN-1", "LATER-2", "LATER issue 3", "LATER 4"]
+            let fragments = lines.enumerated().map { index, text in
+                RecognizedTextFragment(text: text, confidence: 1, normalizedBounds: .zero,
+                    screenBounds: CGRect(x: frame.midX, y: frame.midY - CGFloat(index * 36), width: 90, height: 20), spans: [])
+            }
+            let covered = fragments[1].screenBounds
+            // Nearest to LATER-2, but outside every hover target.
+            session.focus = CGPoint(x: covered.maxX + 12, y: covered.midY)
+            let card = NSPanel(contentRect: covered, styleMask: [.nonactivatingPanel, .borderless],
+                               backing: .buffered, defer: false)
+            defer { card.orderOut(nil) }
+            var reads = Set<String>()
+            let mixed = OCRContextInput(lines: lines)
+            let next = OCRContextInput(lines: ["KNOWN-5", "LATER issue 6", "LATER 7"])
+            var seen: [CandidateSpec] = []
+            let generation = session.geometryGeneration
+            let pending = await session.scheduleReferences(ScreenReferenceClassifier.classify(mixed),
+                input: mixed, generation: generation, previous: nil, catalog: catalog) {
+                seen += $0.flatMap(\.lookupSpecs)
+                session.publish($0, phase: $1, fragments: fragments, tile: tile, windows: [ScreenContextWindow(id: 1, bounds: frame)],
+                                captureBounds: frame, contextReads: &reads)
+            }
+            let flight = Task {
+                let last = await session.scheduleReferences(ScreenReferenceClassifier.classify(next),
+                    input: next, generation: generation, previous: pending, catalog: catalog) { ready, _ in
+                    seen += ready.flatMap(\.lookupSpecs)
+                }
+                await last?.value
+            }
+            let early = ["KNOWN-1", "KNOWN-5"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
+            for _ in 0..<100 where seen.count < 2 { try? await Task.sleep(nanoseconds: 10_000_000) }
+            if seen != early || pending == nil { failures.append("known keys must start before catalog completion") }
+            if session.selected != nil { failures.append("a partial tile must not guess the nearest ID") }
+            // The first result can enlarge our card over a pending ID.
+            card.orderFrontRegardless()
+            if !session.overOwnWindow(covered) { failures.append("fixture did not cover deferred anchor") }
+            if cancel { session.invalidateGeometry() }
+            directory.replace(connections: [connection], projects: [known,
+                ProjectDescriptor(key: "LATER", name: "Later", aliases: [], tracker: .ppm)], persist: false)
+            resume.finish()
+            await flight.value
+            // LATER issue 6 borders KNOWN-5. The complete catalog makes the
+            // scope ambiguous. Never dispatch KNOWN-6 (or LATER-6).
+            let late = ["LATER-2", "LATER-3", "LATER-4", "LATER-7"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
+            if seen != early + (cancel ? [] : late) { failures.append("reclassification lost scope, duplicated a key or used stale geometry") }
+            let laterID = late[0].cacheKey
+            if !cancel && session.selected != laterID { failures.append("nearest selection must include deferred IDs") }
+            session.overlay.hide()
+            let point = CGPoint(x: covered.midX, y: covered.midY)
+            if session.occurrence(at: point) != nil { failures.append("covered ID must not take hover") }
+            card.orderOut(nil)
+            if cancel {
+                if !session.occurrences.isEmpty || session.jobs[laterID] != nil { failures.append("cancelled tile republished") }
+            } else if session.occurrence(at: point)?.jobID != laterID || session.jobs[laterID] == nil {
+                failures.append("card growth discarded a valid deferred lookup")
+            }
+            session.end()
+        }
+        return failures
+    }
+
     /// Real queue/lifetime paths with synthetic jobs and an in-process resolver.
     /// No OCR, subprocess or network work is performed by this probe.
     static func checkInspectionLifetimes() async -> [String] {
-        var failures: [String] = []
+        var failures = await checkRouteOrdering()
         let overlay = OverlayController(allowsCapture: true)
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
@@ -631,6 +779,13 @@ private final class ExplorationMarkerView: NSView {
         session.occurrences.append(ExplorationOccurrence(jobID: "fixture-1", anchor: ScanFeedbackAnchor(literal: "fixture-1", bounds: secondBounds), confidence: 1))
         session.selected = "fixture-1"
         session.pump(); session.holdPresentation()
+        let still = CGPoint(x: secondBounds.midX, y: secondBounds.midY)
+        session.heldPointer = still
+        session.updateHover(at: still, now: Date(), delay: 0)
+        if !session.presentationHeld || session.selected != nil {
+            failures.append("a late route under a stationary pointer cannot replace direct entry")
+        }
+        session.heldPointer = nil
         for _ in 0..<100 where !session.workers.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
         if overlay.isVisible || !session.automaticEnabled || session.jobs.values.contains(where: { $0.outcome != .matched }) {
             failures.append("editing must retain automatic discovery without late presentation")
