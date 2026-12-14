@@ -498,7 +498,10 @@ private final class ExplorationMarkerView: NSView {
                          contextReads: inout Set<String>) {
         for reference in references where reference.isVisibleCandidate {
             let token = reference.token
-            guard let anchor = ScanFeedbackAnchor(token: token, fragments: fragments), !overOwnWindow(anchor.bounds),
+            // Fragments were checked against our windows before classification.
+            // A card can grow over a valid ID while the catalog is pending.
+            // Filter current occlusion at render and hit-test time only.
+            guard let anchor = ScanFeedbackAnchor(token: token, fragments: fragments),
                   ScreenContextGeometry.isCompleteIdentifier(anchor.bounds, in: captureBounds) else { continue }
             // Semantic identity, not literal equality: PR42 and run42 in
             // different repositories must never share a resolution job.
@@ -632,13 +635,33 @@ private final class ExplorationMarkerView: NSView {
             let session = ExplorationSession(ocr: ScreenOCR(), resolver: TicketResolver(lookupForTesting: { _ in nil }),
                                              planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false))
             session.isActive = true
-            let mixed = OCRContextInput(lines: ["KNOWN-1", "LATER-2", "LATER issue 3", "LATER 4"])
+            session.automaticEnabled = true
+            session.holdPresentation()
+            guard let frame = (NuncidWindowPlacement.probeScreen ?? NSScreen.main)?.visibleFrame else {
+                resume.finish()
+                return ["missing display for mixed tile probe"]
+            }
+            let display = ExplorationDisplay(id: 1, frame: frame, content: frame, quartzBounds: frame)
+            let tile = ExplorationTile(display: display, bounds: frame)
+            let lines = ["KNOWN-1", "LATER-2", "LATER issue 3", "LATER 4"]
+            let fragments = lines.enumerated().map { index, text in
+                RecognizedTextFragment(text: text, confidence: 1, normalizedBounds: .zero,
+                    screenBounds: CGRect(x: frame.midX, y: frame.midY - CGFloat(index * 36), width: 90, height: 20), spans: [])
+            }
+            let covered = fragments[1].screenBounds
+            let card = NSPanel(contentRect: covered, styleMask: [.nonactivatingPanel, .borderless],
+                               backing: .buffered, defer: false)
+            defer { card.orderOut(nil) }
+            var reads = Set<String>()
+            let mixed = OCRContextInput(lines: lines)
             let next = OCRContextInput(lines: ["KNOWN-5", "LATER issue 6", "LATER 7"])
             var seen: [CandidateSpec] = []
             let generation = session.geometryGeneration
             let pending = await session.scheduleReferences(ScreenReferenceClassifier.classify(mixed),
                 input: mixed, generation: generation, previous: nil, catalog: catalog) {
                 seen += $0.flatMap(\.lookupSpecs)
+                session.publish($0, fragments: fragments, tile: tile, windows: [ScreenContextWindow(id: 1, bounds: frame)],
+                                captureBounds: frame, contextReads: &reads)
             }
             let flight = Task {
                 let last = await session.scheduleReferences(ScreenReferenceClassifier.classify(next),
@@ -650,6 +673,9 @@ private final class ExplorationMarkerView: NSView {
             let early = ["KNOWN-1", "KNOWN-5"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
             for _ in 0..<100 where seen.count < 2 { try? await Task.sleep(nanoseconds: 10_000_000) }
             if seen != early || pending == nil { failures.append("known keys must start before catalog completion") }
+            // The first result can enlarge our card over a pending ID.
+            card.orderFrontRegardless()
+            if !session.overOwnWindow(covered) { failures.append("fixture did not cover deferred anchor") }
             if cancel { session.invalidateGeometry() }
             directory.replace(connections: [connection], projects: [known,
                 ProjectDescriptor(key: "LATER", name: "Later", aliases: [], tracker: .ppm)], persist: false)
@@ -659,6 +685,15 @@ private final class ExplorationMarkerView: NSView {
             // scope ambiguous. Never dispatch KNOWN-6 (or LATER-6).
             let late = ["LATER-2", "LATER-3", "LATER-4", "LATER-7"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
             if seen != early + (cancel ? [] : late) { failures.append("reclassification lost scope, duplicated a key or used stale geometry") }
+            let laterID = late[0].cacheKey
+            let point = CGPoint(x: covered.midX, y: covered.midY)
+            if session.occurrence(at: point) != nil { failures.append("covered ID must not take hover") }
+            card.orderOut(nil)
+            if cancel {
+                if !session.occurrences.isEmpty || session.jobs[laterID] != nil { failures.append("cancelled tile republished") }
+            } else if session.occurrence(at: point)?.jobID != laterID || session.jobs[laterID] == nil {
+                failures.append("card growth discarded a valid deferred lookup")
+            }
             session.end()
         }
         return failures
