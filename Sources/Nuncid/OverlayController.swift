@@ -498,11 +498,31 @@ private struct TicketTitleLabel: View {
 }
 
 #if DEBUG
-private enum CardLayoutProbe {
+private struct CardLayoutProbe: NSViewRepresentable {
     static let enabled = CommandLine.arguments.contains("--overlay-layout-probe")
-    static var frames: [String: [CGFloat]] = [:]
-    static func record(_ name: String, _ rect: CGRect) {
-        frames[name] = [rect.minX, rect.minY, rect.width, rect.height]
+    let name: String
+
+    final class Marker: NSView {
+        var name = ""
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) { view.name = name }
+
+    // Sample the final native hierarchy at bitmap capture. A view can
+    // appear while the hosting panel still has its initial zero frame.
+    static func frames(in root: NSView) -> [String: [CGFloat]] {
+        var result: [String: [CGFloat]] = [:]
+        func visit(_ view: NSView) {
+            if let marker = view as? Marker {
+                let box = marker.convert(marker.bounds, to: root)
+                let y = root.isFlipped ? box.minY : root.bounds.height - box.maxY
+                result[marker.name] = [box.minX, y, box.width, box.height]
+            }
+            view.subviews.forEach(visit)
+        }
+        visit(root)
+        return result
     }
 }
 #endif
@@ -511,12 +531,7 @@ private extension View {
     @ViewBuilder func measureForCardProbe(_ name: String) -> some View {
 #if DEBUG
         if CardLayoutProbe.enabled {
-            background(GeometryReader { geometry in
-                let box = geometry.frame(in: .global)
-                Color.clear
-                    .onAppear { CardLayoutProbe.record(name, box) }
-                    .onChange(of: box) { CardLayoutProbe.record(name, $0) }
-            })
+            background(CardLayoutProbe(name: name).allowsHitTesting(false))
         } else { self }
 #else
         self
@@ -1451,7 +1466,7 @@ private struct OverlayRootView: View {
         guard let data = representation.representation(using: .png, properties: [:]) else { return }
         if CardLayoutProbe.enabled {
             let metrics = url.deletingPathExtension().appendingPathExtension("json")
-            try? JSONEncoder().encode(CardLayoutProbe.frames).write(to: metrics, options: .atomic)
+            try? JSONEncoder().encode(CardLayoutProbe.frames(in: view)).write(to: metrics, options: .atomic)
         }
         try? data.write(to: url, options: .atomic)
     }

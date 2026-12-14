@@ -96,7 +96,9 @@ jobs:
           def layout(name, zoom, *args):
               preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-minimum-stress-probe",
                       "--overlay-zoom-probe", zoom, *args, "--overlay-capture-probe")
-              return json.loads((output / f"{name}.json").read_text())
+              frames = json.loads((output / f"{name}.json").read_text())
+              print(f"Card frames {name} {frames}")
+              return frames
 
           def compare(before, after, controls):
               for name in controls:
@@ -119,7 +121,7 @@ jobs:
           preview("neighbors-normal", "--overlay-probe", "--overlay-layout-probe", "--overlay-capture-probe")
           PY
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && steps.reservation.outputs.changed == 'false'
+        if: "!cancelled() && github.event_name == 'workflow_dispatch' && steps.reservation.outputs.changed == 'false'"
         with:
           name: settings-previews
           path: settings-previews/*.png
