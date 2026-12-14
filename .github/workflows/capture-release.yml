@@ -88,6 +88,10 @@ jobs:
           for zoom in ("30", "100"):
               preview(f"typed-key-{zoom}", "--overlay-probe", "--overlay-typed-key-probe",
                       "--overlay-minimum-stress-probe", "--overlay-zoom-probe", zoom, "--overlay-capture-probe")
+          preview("typed-key-off-30", "--overlay-probe", "--overlay-typed-key-probe", "--overlay-detection-off-probe",
+                  "--overlay-minimum-stress-probe", "--overlay-zoom-probe", "30", "--overlay-capture-probe")
+          preview("tracker-choice-30", "--overlay-probe", "--overlay-tracker-choice-probe",
+                  "--overlay-zoom-probe", "30", "--overlay-capture-probe")
           PY
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && steps.reservation.outputs.changed == 'false'
