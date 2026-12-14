@@ -22,9 +22,11 @@ private struct ExplorationOccurrence {
 #if DEBUG
 private actor ExplorationLookupFixture {
     private(set) var calls = 0
+    private var missing: CandidateSpec? = .issue(tracker: .pma, key: "NUNCID-1")
+    func omit(_ spec: CandidateSpec?) { missing = spec }
     func lookup(_ spec: CandidateSpec) async -> TicketLine? {
         calls += 1
-        if case .issue(.pma, _) = spec { return nil }
+        guard spec != missing else { return nil }
         try? await Task.sleep(nanoseconds: 100_000_000)
         return TicketLine(key: spec.cacheKey, state: "open", title: "Synthetic lifetime fixture", source: "ppm")
     }
@@ -414,7 +416,9 @@ private final class ExplorationMarkerView: NSView {
                 }
                 guard !Task.isCancelled, isActive, generation == sessionGeneration else { return }
                 jobs[id]?.lines = lines
-                jobs[id]?.matches = matches
+                // A temporary failure on one verified route must not remove it
+                // from future revisits. A full miss allows explicit retry of all.
+                if job.matches.isEmpty || lines.isEmpty { jobs[id]?.matches = matches }
                 jobs[id]?.expiresAt = expiry
                 jobs[id]?.outcome = lines.isEmpty ? .missed : .matched
                 workers[id] = nil; manualRequests.remove(id)
@@ -815,8 +819,7 @@ private final class ExplorationMarkerView: NSView {
         session.focus = CGPoint(x: frame.minX + 100, y: frame.maxY - 200)
         for index in 1...2 {
             let id = "fixture-\(index)"
-            var specs: [CandidateSpec] = [.issue(tracker: .ppm, key: "NUNCID-\(index)")]
-            if index == 1 { specs.append(.issue(tracker: .pma, key: "NUNCID-1")) }
+            let specs = [Tracker.ppm, .pma].map { CandidateSpec.issue(tracker: $0, key: "NUNCID-\(index)") }
             session.jobs[id] = ExplorationJob(id: id, literal: id, specs: specs, contextReason: "Synthetic fixture")
             session.occurrences.append(ExplorationOccurrence(jobID: id, anchor: ScanFeedbackAnchor(literal: id, bounds: CGRect(x: session.focus.x, y: session.focus.y + CGFloat(index * 30), width: 80, height: 20)), confidence: 1))
         }
@@ -837,7 +840,7 @@ private final class ExplorationMarkerView: NSView {
         if overlay.isVisible || !session.automaticEnabled || session.jobs.values.contains(where: { $0.outcome != .matched }) {
             failures.append("editing must retain automatic discovery without late presentation")
         }
-        if await fixture.calls != 3 || session.markerSurfaces[1]?.view.markers.count != 2
+        if await fixture.calls != 4 || session.markerSurfaces[1]?.view.markers.count != 2
             || session.markerSurfaces[2]?.view.markers.count != 1 || session.navigationIDs().count != 2 {
             failures.append("multiple displays retain separate markers but share duplicate ticket lookups and navigation")
         }
@@ -902,10 +905,23 @@ private final class ExplorationMarkerView: NSView {
                 failures.append("returning at expiry must replace old lines with checking status")
             }
             for _ in 0..<100 where !session.workers.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
-            if await fixture.calls != 4 || session.jobs["fixture-1"]?.outcome != .matched {
+            if await fixture.calls != 5 || session.jobs["fixture-1"]?.outcome != .matched {
                 failures.append("a revisit must recheck only the previously matched route once")
             }
         } else { failures.append("a confirmed ticket must carry its resolver expiry") }
+        let both = session.jobs["fixture-2"]?.lines
+        for expected in [1, 2] {
+            await resolver.clearCache()
+            await fixture.omit(expected == 1 ? .issue(tracker: .pma, key: "NUNCID-2") : nil)
+            session.select("fixture-2", retry: false, near: firstPoint, revisitAt: .distantFuture)
+            for _ in 0..<100 where !session.workers.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
+            if session.jobs["fixture-2"]?.lines.count != expected {
+                failures.append("a partial outage must hide missing lines and retry verified routes on a later visit")
+            }
+        }
+        if both?.count != 2 || session.jobs["fixture-2"]?.lines != both {
+            failures.append("both original matches must return when the second route recovers")
+        }
         session.holdPresentation(); overlay.hide()
         await resolver.clearCache()
         for id in session.jobs.keys { session.jobs[id]?.outcome = .queued }
