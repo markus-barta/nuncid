@@ -45,6 +45,24 @@ enum TrackerDirectoryChecks {
         let collision = found + [ProjectDescriptor(key: "HNET", name: "Other HNET", aliases: [], tracker: .ppm)]
         check(ProjectMatcher.cycle(1, projects: [], current: "HNET", tracker: .ppm) == nil, "empty catalog cannot crash project cycling")
         check(ProjectMatcher.bestMatch(for: "HNET", projects: []) == nil, "empty catalog has no project match")
+        let first = ProjectDescriptor(key: "TEST", name: "Synthetic", aliases: ["Büro", "workroom"], tracker: .ppm)
+        let second = ProjectDescriptor(key: "TEST2", name: "Synthetic", aliases: [], tracker: .pma)
+        let search = TrackerDirectory(connections: TrackerConnection.defaults, projects: [first, second], persists: false)
+        let terms = search.projectIndex
+        check(terms.bestMatch(for: "synthetic") == first, "matching ties keep the first project")
+        check(terms.bestMatch(for: "synthetic", current: "TEST2") == second, "current project wins a close tie")
+        check(terms.bestMatch(for: "", current: "TEST2") == second, "empty query keeps the current project")
+        check(terms.bestMatch(for: "test2") == second && terms.bestMatch(for: "test3") == nil, "digits require an exact key")
+        check(terms.bestMatch(for: "bu\u{308}ro") == first && terms.bestMatch(for: "wrkrm") == first,
+              "normalized alias and non-contiguous subsequence")
+        check(ProjectMatcher.damerauLevenshtein("A👋🏽é", "Aé👋🏽") == 1 &&
+              ProjectMatcher.damerauLevenshtein("", "👋🏽") == 1, "adjacent transpositions use whole characters")
+        search.replace(connections: TrackerConnection.defaults, projects: [second, first], persist: false)
+        check(search.projectIndex.bestMatch(for: "synthetic") == second, "catalog replacement invalidates ranking order")
+        search.replace(connections: [], projects: [first, second], persist: false)
+        check(search.projectIndex.bestMatch(for: "test2") == nil, "removed owners leave no selectable terms")
+        check(ProjectMatcher.Index(collision).bestMatch(for: "HNET")?.tracker == extra,
+              "a duplicate key retains its first catalog owner")
         check(ProjectMatcher.cycle(1, projects: collision, current: "HNET", tracker: extra)?.tracker == .ppm, "cycle reaches duplicate project on next instance")
         check(ProjectMatcher.cycle(1, projects: collision, current: "HNET", tracker: .ppm)?.key == "FRESH", "cycle leaves duplicate namespace and wraps")
         directory.replace(connections: TrackerConnection.defaults + [connection], projects: collision, persist: false)
