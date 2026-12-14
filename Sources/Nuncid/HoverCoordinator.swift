@@ -139,6 +139,37 @@ enum LookupHighlightVisibilityPolicy {
     }
 }
 
+/// Permission changes must still reach Settings while detection is off.
+/// Pointer polling belongs only to detection or an open pinned card.
+@MainActor private final class InspectionTimers {
+    private(set) var permission: Timer?
+    private(set) var pointer: Timer?
+
+    func startPermissionChecks(_ check: @escaping @MainActor () -> Void) {
+        guard permission == nil else { return }
+        permission = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated { check() }
+        }
+    }
+
+    func updatePointer(detection: DetectionMode, pinned: Bool, tick: @escaping @MainActor () -> Void) {
+        guard detection.keepsWindow(pinned: pinned) else {
+            pointer?.invalidate()
+            pointer = nil
+            return
+        }
+        guard pointer == nil else { return }
+        pointer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated { tick() }
+        }
+    }
+
+    deinit {
+        permission?.invalidate()
+        pointer?.invalidate()
+    }
+}
+
 @MainActor final class HoverCoordinator {
     private enum Presentation { case temporary, pinned }
 
@@ -151,13 +182,12 @@ enum LookupHighlightVisibilityPolicy {
     private lazy var exploration = ExplorationSession(ocr: ocr, resolver: resolver, planner: evidencePlanner, overlay: overlay)
     private var detection = DetectionMode()
     private var detectionOrigin = NSEvent.mouseLocation
-    private var timer: Timer?
+    private let timers = InspectionTimers()
     private var lastPosition = NSEvent.mouseLocation
     private var stableSince = Date()
     private var hoverScannedPosition: CGPoint?
     private var isScanning = false
     private var activeScanTask: Task<Void, Never>?
-    private var lastPermissionPollAt = Date.distantPast
     private var scanGeneration = 0
     private var observedActivationPreferences: ActivationPreferences
     private var editState = PinnedEditState()
@@ -223,7 +253,9 @@ enum LookupHighlightVisibilityPolicy {
         }
         overlay.onTogglePin = { [weak self] in self?.togglePinFromOverlay() }
         overlay.onPinStateChange = { [weak self] pinned in
-            guard let self, var preferences = self.appState?.popupInteractionPreferences,
+            guard let self else { return }
+            self.updatePointerTimer(pinned: pinned)
+            guard var preferences = self.appState?.popupInteractionPreferences,
                   preferences.restorePinned != pinned else { return }
             preferences.restorePinned = pinned
             self.appState?.popupInteractionPreferences = preferences
@@ -236,19 +268,50 @@ enum LookupHighlightVisibilityPolicy {
 
     func start() {
         Task { await TrackerDiscovery.shared.refresh() }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
-        }
+        timers.startPermissionChecks { [weak self] in self?.checkPermission() }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
 #if DEBUG
             if NuncidWindowPlacement.probeScreen != nil { return }
 #endif
             self.overlay.restorePinnedIfNeeded(shortcutLabel: self.pinShortcutLabel)
+            self.updatePointerTimer()
         }
     }
 
 #if DEBUG
+    static func checkTimers() -> [String] {
+        let timers = InspectionTimers()
+        var detection = DetectionMode()
+        var checks = 0, ticks = 0
+        timers.startPermissionChecks { checks += 1 }
+        func update(pinned: Bool) {
+            timers.updatePointer(detection: detection, pinned: pinned) { ticks += 1 }
+        }
+        update(pinned: false)
+        guard let permission = timers.permission, permission.timeInterval == 1, timers.pointer == nil else {
+            return ["idle detection should schedule only the one-second permission timer"]
+        }
+        permission.fire()
+        update(pinned: true)
+        guard let pointer = timers.pointer, pointer.timeInterval == 0.05 else { return ["restored pin needs pointer updates"] }
+        detection.toggle()
+        update(pinned: false)
+        guard pointer === timers.pointer else { return ["unpinning while detecting should keep the existing timer"] }
+        pointer.fire()
+        detection.stop()
+        update(pinned: false)
+        guard !pointer.isValid, timers.pointer == nil, permission.isValid else { return ["idle pointer timer still running"] }
+        detection.toggle()
+        update(pinned: false)
+        timers.pointer?.fire()
+        detection.stop()
+        update(pinned: true)
+        timers.pointer?.fire()
+        update(pinned: false)
+        return checks == 1 && ticks == 3 && timers.pointer == nil ? [] : ["pointer timer failed a detection or pin transition"]
+    }
+
     func explorationDebugSnapshot() -> [String: Any] {
         var snapshot = exploration.debugSnapshot()
         snapshot["detectionEnabled"] = detection.enabled
@@ -273,6 +336,7 @@ enum LookupHighlightVisibilityPolicy {
     }
 
     private func stopDetection() {
+        defer { updatePointerTimer() }
         detection.stop(); cancelMenuTargetSelection()
         scanGeneration += 1; activeScanTask?.cancel(); pendingManualScan = nil
         exploration.suspend()
@@ -308,6 +372,7 @@ enum LookupHighlightVisibilityPolicy {
     }
 
     func resetHoverActivation() {
+        defer { updatePointerTimer() }
         detection.stop()
         exploration.end()
         cancelMenuTargetSelection()
@@ -332,6 +397,7 @@ enum LookupHighlightVisibilityPolicy {
     }
 
     private func toggleDetection(at point: CGPoint, waitForTarget: Bool) {
+        defer { updatePointerTimer() }
         if detection.enabled { stopDetection(); return }
         detection.toggle(); detectionOrigin = point
         scanGeneration += 1; directGeneration += 1
@@ -449,20 +515,24 @@ enum LookupHighlightVisibilityPolicy {
         if !detection.enabled { performInspectCommand() }
     }
 
+    private func checkPermission() {
+        let couldDetect = appState?.canDetect == true
+        appState?.refreshScreenRecordingAccess()
+        if couldDetect, appState?.canDetect != true {
+            exploration.suspend(clearAnchors: true)
+            scanGeneration += 1; activeScanTask?.cancel(); pendingManualScan = nil
+            clearLookupHighlight()
+            publishDetectionState(activity: appState?.permissionFlow.pausedActivity(detectionEnabled: detection.enabled)
+                ?? "Detection paused · Screen Recording required")
+        }
+    }
+
+    private func updatePointerTimer(pinned: Bool? = nil) {
+        timers.updatePointer(detection: detection, pinned: pinned ?? overlay.isSticky) { [weak self] in self?.tick() }
+    }
+
     private func tick() {
         overlay.updatePointerPresentation()
-        if Date().timeIntervalSince(lastPermissionPollAt) >= 1 {
-            let couldDetect = appState?.canDetect == true
-            appState?.refreshScreenRecordingAccess()
-            if couldDetect, appState?.canDetect != true {
-                exploration.suspend(clearAnchors: true)
-                scanGeneration += 1; activeScanTask?.cancel(); pendingManualScan = nil
-                clearLookupHighlight()
-                publishDetectionState(activity: appState?.permissionFlow.pausedActivity(detectionEnabled: detection.enabled)
-                    ?? "Detection paused · Screen Recording required")
-            }
-            lastPermissionPollAt = Date()
-        }
         if advanceMenuTargetSelection(at: NSEvent.mouseLocation) { return }
         resumeDetectionIfAvailable()
         if exploration.isActive { exploration.tick(); return }
@@ -981,6 +1051,7 @@ enum LookupHighlightVisibilityPolicy {
     }
 
     private func closePinned() {
+        defer { updatePointerTimer() }
         detection.stop(); cancelMenuTargetSelection()
         exploration.end()
         clearManualInspection()
