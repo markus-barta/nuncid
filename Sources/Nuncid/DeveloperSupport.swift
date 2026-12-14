@@ -19,15 +19,56 @@ enum DeveloperLogPolicy {
     static func decision(token: String, reason: String, used: Bool) -> String {
         "\(token) · \(used ? "used" : "dropped") · \(reason)"
     }
+}
 
-    static func sanitized(_ raw: String) -> String {
-        let line = raw.split(whereSeparator: \.isNewline).first.map(String.init) ?? raw
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        if trimmed.range(of: #"(?i)\b(gh[pousr]_|github_pat_|bearer\s+|api[_ -]?key|token=)"#, options: .regularExpression) != nil {
-            return "Credential omitted."
-        }
-        return String(trimmed.prefix(180))
+/// Tool output is untrusted. Only a fixed classification and process facts
+/// can cross into the Developer UI, even for an unfamiliar error format.
+struct LookupFailure: Equatable, Sendable {
+    enum Tool: String, Sendable { case paimos, gh }
+    enum Reason: String, Sendable {
+        case timeout = "Lookup timed out. Try again."
+        case signal = "The lookup process stopped unexpectedly."
+        case rateLimit = "Request limit reached. Try again later."
+        case signIn = "Check your local sign-in."
+        case denied = "Check your access to this project or repository."
+        case offline = "Check your network connection."
+        case missing = "Reference unavailable. Check its ID and your access."
+        case other = "Lookup failed. Check the local tool and your access."
+    }
+
+    static let byteLimit = 4_096
+    let tool: Tool
+    let reason: Reason
+    let status: Int32
+    let signalled: Bool
+
+    init(tool: Tool, status: Int32, signalled: Bool, timedOut: Bool, stderr: Data) {
+        self.tool = tool
+        self.status = status
+        self.signalled = signalled
+        if timedOut { reason = .timeout }
+        else if signalled { reason = .signal }
+        else { reason = Self.classify(stderr) }
+    }
+
+    private static func classify(_ data: Data) -> Reason {
+        let text = String(decoding: data.prefix(byteLimit), as: UTF8.self).lowercased()
+        func contains(_ phrases: String...) -> Bool { phrases.contains(where: text.contains) }
+        if contains("rate limit", "http 429", "too many requests") { return .rateLimit }
+        if contains("http 401", "authentication required", "requires authentication", "authentication failed",
+                    "bad credentials", "unauthorized", "auth login", "not logged in") { return .signIn }
+        if contains("http 403", "forbidden", "resource not accessible") { return .denied }
+        // GraphQL "Could not resolve to a Repository" is a resource lookup,
+        // distinct from a network failure such as "Could not resolve host".
+        if contains("could not resolve to ", "http 404", "not found") { return .missing }
+        if contains("timed out", "deadline exceeded", "i/o timeout") { return .timeout }
+        if contains("could not resolve host", "no such host", "network is unreachable", "connection refused",
+                    "connection reset", "error connecting to", "failed to connect", "could not connect") { return .offline }
+        return .other
+    }
+
+    var message: String {
+        "\(tool.rawValue) · \(signalled ? "signal" : "exit") \(status) · \(reason.rawValue)"
     }
 }
 
@@ -44,10 +85,10 @@ enum DeveloperLogPolicy {
         if decisions.count > 24 { decisions.removeFirst(decisions.count - 24) }
     }
 
-    func recordError(_ raw: String) {
+    func recordError(_ failure: LookupFailure) {
         guard DeveloperMode.enabled() else { return }
-        let line = DeveloperLogPolicy.sanitized(raw)
-        guard !line.isEmpty, errors.last != line else { return }
+        let line = failure.message
+        guard errors.last != line else { return }
         errors.append(line)
         if errors.count > 16 { errors.removeFirst(errors.count - 16) }
     }

@@ -415,14 +415,19 @@ actor TicketResolver {
             for name in ["PAIMOS_URL", "PAIMOS_API_KEY", "PPM_URL", "PPMAPIKEY"] { environment.removeValue(forKey: name) }
             process.environment = environment
         }
-        let stderr = Pipe()
+        let diagnostics = DeveloperMode.enabled() ? LookupFailure.Tool(rawValue: executable.lastPathComponent) : nil
+        let stderr = diagnostics.map { _ in Pipe() }
         let errorOutput = ProcessOutputBuffer()
         process.standardOutput = stdout
-        process.standardError = stderr
-        stderr.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
-            errorOutput.appendCapped(chunk, limit: 4_096)
+        if let stderr {
+            process.standardError = stderr
+            stderr.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                guard !chunk.isEmpty else { return }
+                errorOutput.appendCapped(chunk, limit: LookupFailure.byteLimit)
+            }
+        } else {
+            process.standardError = FileHandle.nullDevice
         }
         stdout.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
@@ -431,12 +436,12 @@ actor TicketResolver {
         }
         do { try process.run() } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
-            stderr.fileHandleForReading.readabilityHandler = nil
+            stderr?.fileHandleForReading.readabilityHandler = nil
             return nil
         }
         cancellationHandle.install(process)
         let startedAt = Date()
-        let succeeded = await withTaskCancellationHandler(operation: {
+        let outcome = await withTaskCancellationHandler(operation: {
             while process.isRunning,
                   !ProcessExecutionPolicy.shouldStop(
                     isCancelled: Task.isCancelled,
@@ -444,28 +449,33 @@ actor TicketResolver {
                   ) {
                 try? await Task.sleep(nanoseconds: ProcessExecutionPolicy.pollNanoseconds)
             }
+            let timedOut = process.isRunning && !Task.isCancelled
             if process.isRunning { await terminate(process) }
-            return !Task.isCancelled && !process.isRunning && process.terminationStatus == 0
+            return (succeeded: !timedOut && !Task.isCancelled && !process.isRunning && process.terminationStatus == 0,
+                    timedOut: timedOut)
         }, onCancel: {
             cancellationHandle.requestTermination()
         })
         cancellationHandle.clear()
         stdout.fileHandleForReading.readabilityHandler = nil
-        stderr.fileHandleForReading.readabilityHandler = nil
-        guard succeeded else {
-            if !Task.isCancelled {
-                let errorText = String(data: errorOutput.snapshot(appending: stderr.fileHandleForReading.readDataToEndOfFile()), encoding: .utf8) ?? ""
-                let name = executable.lastPathComponent
-                let status = process.terminationStatus
-                Task { @MainActor in
-                    let detail = DeveloperLogPolicy.sanitized(errorText)
-                    DeveloperLog.shared.recordError(detail.isEmpty ? "\(name) exited \(status)" : "\(name): \(detail)")
+        stderr?.fileHandleForReading.readabilityHandler = nil
+        guard outcome.succeeded else {
+            if !Task.isCancelled, let diagnostics, let stderr {
+                let signalled = process.terminationReason == .uncaughtSignal
+                // A helper can still hold the pipe open after termination. A
+                // timeout or signal already determines the message completely.
+                if !outcome.timedOut, !signalled,
+                   let tail = try? stderr.fileHandleForReading.read(upToCount: LookupFailure.byteLimit) {
+                    errorOutput.appendCapped(tail, limit: LookupFailure.byteLimit)
                 }
+                let failure = LookupFailure(tool: diagnostics, status: process.terminationStatus,
+                                            signalled: signalled,
+                                            timedOut: outcome.timedOut, stderr: errorOutput.snapshot(appending: Data()))
+                Task { @MainActor in DeveloperLog.shared.recordError(failure) }
             }
             try? stdout.fileHandleForReading.close()
             return nil
         }
-        _ = stderr.fileHandleForReading.readDataToEndOfFile()
         let tail = stdout.fileHandleForReading.readDataToEndOfFile()
         let data = output.snapshot(appending: tail)
         return data

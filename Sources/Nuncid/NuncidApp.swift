@@ -1640,7 +1640,7 @@ struct DeveloperSettingsPage: View {
                             Text(line).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    SettingsCardHeader(icon: "exclamationmark.triangle", title: "Recent errors", subtitle: "The last failed paimos or gh lookup. Credentials are omitted.")
+                    SettingsCardHeader(icon: "exclamationmark.triangle", title: "Recent errors", subtitle: "Failed paimos and gh lookups show the exit status and suggested next step. Tool output stays hidden.")
                     if log.errors.isEmpty {
                         Text("None yet.").font(.callout).foregroundStyle(.secondary)
                     } else {

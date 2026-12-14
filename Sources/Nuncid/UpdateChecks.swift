@@ -50,10 +50,28 @@ import Sparkle
         closed.developerMode = false
         expect(closed.cadence == .daily && !DeveloperMode.enabled(defaults: defaults), "turning developer mode off returns to every day")
         expect(DeveloperLogPolicy.decision(token: "722", reason: "Repository needed", used: false) == "722 · dropped · Repository needed", "decision log names the id and reason")
-        expect(!DeveloperLogPolicy.sanitized("see gho_abcdefghijklmnop").contains("gho_"), "tool errors omit credentials")
+        func failure(_ text: String, signalled: Bool = false, timedOut: Bool = false) -> LookupFailure {
+            LookupFailure(tool: .gh, status: 1, signalled: signalled, timedOut: timedOut, stderr: Data(text.utf8))
+        }
+        let marker = "private-fixture-marker"
+        for (text, reason) in [("HTTP 401", LookupFailure.Reason.signIn), ("HTTP 403", .denied),
+                               ("HTTP 404", .missing), ("HTTP 403 rate limit", .rateLimit),
+                               ("GraphQL: Could not resolve to a PullRequest with the number of 1", .missing),
+                               ("GraphQL: Could not resolve to a Repository with the name fixture", .missing),
+                               ("could not resolve host", .offline), ("error connecting to example.invalid", .offline),
+                               ("Bad credentials", .signIn), ("resource not accessible", .denied),
+                               ("no such host", .offline), ("", .other), ("unrecognized", .other)] {
+            let item = failure("\(marker) \(text)\n\(marker)")
+            expect(item.reason == reason && item.message == "gh · exit 1 · \(reason.rawValue)",
+                   "only known process facts and fixed lookup guidance reach the UI")
+        }
+        expect(failure("HTTP 401", signalled: true, timedOut: true).reason == .timeout &&
+               failure("HTTP 401", signalled: true).reason == .signal, "process facts override error text")
+        expect(failure(String(repeating: " ", count: LookupFailure.byteLimit) + "HTTP 401").reason == .other,
+               "error classification reads only the bounded prefix")
+        expect(LookupFailure.Tool(rawValue: marker) == nil, "unknown tool names are not displayed")
         driver.cadence = .weekly
         expect(AppUpdater(startingUpdater: false, defaults: defaults).cadence == .weekly, "chosen cadence survives restart")
-        expect(DeveloperLogPolicy.sanitized("HTTP 401: authentication required") == "HTTP 401: authentication required", "ordinary tool errors stay readable")
         driver.cadence = .weekly
         driver.automaticallyDownloads = false
         expect(!AppUpdater(startingUpdater: false, defaults: defaults).automaticallyDownloads, "setting survives restart")
