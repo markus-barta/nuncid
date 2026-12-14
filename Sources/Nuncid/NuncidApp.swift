@@ -711,6 +711,14 @@ enum AutomatedWindowProbe {
             if CommandLine.arguments.contains("--overlay-header-context-probe") {
                 overlay.setInput("HAUSVERW", projectPreview: "HAUSVERW")
             }
+            if CommandLine.arguments.contains("--overlay-tracker-choice-probe") {
+                if CommandLine.arguments.contains("--overlay-choice-light-probe") {
+                    NSApp.appearance = NSAppearance(named: .aqua)
+                }
+                let options: [Tracker] = minimumStress
+                    ? [Tracker(rawValue: String(repeating: "long-name-", count: 6))!, .pma, .ppm] : [.ppm, .pma]
+                overlay.chooseTracker(for: "SAMPLE-42", options: options, verified: !minimumStress) { _ in }
+            }
             probeOverlay = overlay
             if keyFlight {
                 if CommandLine.arguments.contains("--overlay-key-flight-new-results-probe") {

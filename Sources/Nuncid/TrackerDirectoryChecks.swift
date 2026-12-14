@@ -38,7 +38,8 @@ enum TrackerDirectoryChecks {
         let directory = TrackerDirectory(connections: TrackerConnection.defaults + [connection], projects: found)
         check(directory.routes(for: "HNET", preferred: .pma) == [extra], "discovered owner wins over history")
         check(directory.routes(for: "UNSEEN").isEmpty, "unknown screen keys require catalog refresh")
-        check(directory.routes(for: "UNSEEN", allowUndiscovered: true) == [.ppm, .pma, extra], "intentional entry may try configured instances")
+        check(directory.manualRoute(for: "UNSEEN") == .choose([.ppm, .pma, extra], verified: false),
+              "manual entry should offer enabled profiles before lookup")
         check(directory.tracker(forHost: "tickets.example") == extra, "custom browser URL route")
         check(directory.tracker(forHost: "tickets.example.evil") == nil, "host matching is exact")
         let collision = found + [ProjectDescriptor(key: "HNET", name: "Other HNET", aliases: [], tracker: .ppm)]
@@ -56,8 +57,9 @@ enum TrackerDirectoryChecks {
         check(!directory.projects.contains { $0.tracker == extra }, "removed instances stop participating")
         check(!directory.commit(projects: collision, ifConnections: reordered) && directory.routes(for: "HNET").isEmpty,
               "an obsolete refresh cannot restore removed routes")
-        check(directory.routes(for: "HNET", preferred: extra, allowUndiscovered: true) == [.ppm, .pma],
-              "an intentional fallback cannot re-enable a removed tracker")
+        check(directory.routes(for: "HNET", preferred: extra).isEmpty &&
+              directory.manualRoute(for: "HNET", continuing: extra) == .choose([.ppm, .pma], verified: false),
+              "neither discovery nor manual choice can re-enable a removed tracker")
         check(TrackerConnection.validated(name: "--bad", endpoints: []) == nil, "option-like profile rejected")
         check(TrackerConnection.validated(name: "Gh", endpoints: []) == nil, "GitHub provider name is reserved")
         check(Tracker(rawValue: "ppm\n") == nil, "newline profile rejected")

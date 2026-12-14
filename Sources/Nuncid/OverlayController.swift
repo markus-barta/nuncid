@@ -575,6 +575,77 @@ struct AlternativeResultRow: View {
     }
 }
 
+struct TrackerChoice {
+    let id = UUID()
+    let key: String
+    let options: [Tracker]
+    let verified: Bool
+    var highlighted: Int?
+    let answer: (UUID, Tracker?) -> Void
+
+    mutating func move(_ step: Int) {
+        guard !options.isEmpty else { return }
+        let start = highlighted ?? (step > 0 ? -1 : 0)
+        highlighted = CircularNavigation.advancedIndex(current: start, direction: step, count: options.count)
+    }
+
+    func submit() {
+        guard let highlighted, options.indices.contains(highlighted) else { return }
+        answer(id, options[highlighted])
+    }
+}
+
+/// Occupy the result slot without moving the header, changing the panel
+/// size or discarding the ticket underneath. Nothing starts selected.
+private struct TrackerChoiceView: View {
+    let choice: TrackerChoice
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Choose a tracker for \(choice.key)").font(.headline)
+                Spacer(minLength: 0)
+                Button("Cancel") { choice.answer(choice.id, nil) }.controlSize(.small)
+            }
+            Text(choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?")
+                .font(.callout).foregroundStyle(.secondary)
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(choice.options.indices, id: \.self) { index in
+                            let tracker = choice.options[index]
+                            let active = choice.highlighted == index
+                            Button {
+                                choice.answer(choice.id, tracker)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "tray").foregroundStyle(.secondary)
+                                    Text(tracker.rawValue).font(.body.monospaced().weight(.medium))
+                                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 0)
+                                    Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 10).frame(minHeight: 34)
+                                .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
+                                            in: RoundedRectangle(cornerRadius: 7))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                            .id(index)
+                        }
+                    }
+                }
+                .onChange(of: choice.highlighted) { index in
+                    if let index { reader.scrollTo(index) }
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+}
+
 struct OverlayContent: View {
     let lines: [TicketLine]
     let selectedIndex: Int
@@ -592,6 +663,7 @@ struct OverlayContent: View {
     let onTogglePin: () -> Void
     let onCycleResult: (Int) -> Void
     let onCycleProject: (Int) -> Void
+    var trackerChoice: TrackerChoice? = nil
     var zoomPercent: Int = 100
     var detectionEnabled: Bool = false
     var focused: Bool = false
@@ -615,7 +687,11 @@ struct OverlayContent: View {
             inspectionHeader
                 .frame(height: InspectionZoom.headerHeight)
                 .padding(.horizontal, 10)
-            fittedBody
+            if let trackerChoice {
+                fittedChoice(trackerChoice)
+            } else {
+                fittedBody
+            }
         }
         .overlay(alignment: .top) { windowGrip }
         .frame(width: constrainedSize.width, height: constrainedSize.height, alignment: .top)
@@ -670,6 +746,25 @@ struct OverlayContent: View {
             selectedIndex: selectedIndex,
             visibleCount: NeighborRailPolicy.displayedCount(fitted: visibleCount, lineCount: lines.count)
         )
+    }
+
+    private func fittedChoice(_ choice: TrackerChoice) -> some View {
+        // A very tall ticket can shrink the body even at normal zoom.
+        // Keep the controls legible, with room for at least two destinations.
+        let available = CGSize(width: constrainedSize.width, height: max(1, constrainedSize.height - InspectionZoom.headerHeight))
+        let minimum = OverlaySizePolicy.minimum
+        let scale = max(1, min(bodyScale, available.width / minimum.width,
+                               available.height / (minimum.height - InspectionZoom.headerHeight)))
+        return VStack(alignment: .leading, spacing: 8) {
+            TrackerChoiceView(choice: choice)
+            Text("↑ ↓ Choose   ·   Return to look up   ·   Esc to cancel")
+                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
+        }
+        .padding(10)
+        .frame(width: available.width / scale, height: available.height / scale, alignment: .topLeading)
+        .scaleEffect(scale, anchor: .topLeading)
+        .frame(width: available.width, height: available.height, alignment: .topLeading)
+        .clipped()
     }
 
     private var fittedBody: some View {
@@ -753,6 +848,7 @@ struct OverlayContent: View {
                     .overlay(InspectionWindowDragArea())
                 InspectionWindowDragArea().frame(maxWidth: .infinity, minHeight: 24)
                 PinnedNavigationButtons(resultNavigationEnabled: true, onCycleResult: onCycleResult, onCycleProject: onCycleProject)
+                    .disabled(trackerChoice != nil).opacity(trackerChoice == nil ? 1 : 0.4)
                 PinToggleButton(isPinned: sticky, action: onTogglePin)
             }.frame(height: 24)
             HStack(spacing: 6) {
@@ -985,6 +1081,7 @@ struct AppearanceCardPreview: View {
         return readStatus ?? statusText
     }
 
+    @Published var trackerChoice: TrackerChoice?
     @Published var inputText: String?
     @Published var projectPreview: String?
     @Published var preferences = PresentationPreferences.load()
@@ -1025,6 +1122,7 @@ private struct OverlayRootView: View {
                 onTogglePin: onTogglePin,
                 onCycleResult: onCycleResult,
                 onCycleProject: onCycleProject,
+                trackerChoice: state.trackerChoice,
                 zoomPercent: state.zoomPercent,
                 detectionEnabled: state.detectionEnabled,
                 focused: state.focused,
@@ -1102,6 +1200,9 @@ private struct OverlayRootView: View {
         guard let target = NuncidWindowPlacement.probeScreen else { return true }
         return panel.isVisible && panel.screen.map(screenID) == screenID(target) && target.frame.contains(panel.frame)
     }
+    var debugChoice: TrackerChoice? { viewState.trackerChoice }
+    func debugChoiceKey(_ code: UInt16) -> Bool { handleChoiceKey(code) }
+    var debugTrackerFrame: CGRect { panel.frame }
     var debugVisibleStatus: String? { viewState.visibleStatus }
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
     func checkBackgroundRefresh(near point: CGPoint) -> [String] {
@@ -1351,10 +1452,11 @@ private struct OverlayRootView: View {
         if refreshing {
             // A lookup finishing is not a request to bring the panel forward.
             // Compare complete lines so a state, link or neighbor change renders.
-            guard isVisible, inputText == nil, projectPreview == nil else { return }
+            guard isVisible, viewState.trackerChoice == nil, inputText == nil, projectPreview == nil else { return }
             if index == selectedIndex, status == statusText, visible == displayedLines { return }
         }
         cancelQueuedResultNavigation()
+        cancelTrackerChoice()
         let previousID = selectedLine?.id
         if !isVisible { anchorMouse = point }
         displayedLines = visible
@@ -1418,7 +1520,39 @@ private struct OverlayRootView: View {
         statusText = status; renderPinned(useSavedPosition: false)
     }
 
+    func chooseTracker(for key: String, options: [Tracker], verified: Bool,
+                       completion: @escaping (Tracker?) -> Void) {
+        guard isVisible, !requiresPermissionGuide, !options.isEmpty else { return }
+        cancelQueuedResultNavigation()
+        setInput(nil)
+        viewState.trackerChoice = TrackerChoice(key: key, options: options, verified: verified) { [weak self] id, tracker in
+            guard let self, viewState.trackerChoice?.id == id else { return }
+            viewState.trackerChoice = nil
+            guard isVisible, !requiresPermissionGuide else { return }
+            completion(tracker)
+        }
+    }
+
+    @discardableResult
+    func cancelTrackerChoice() -> Bool {
+        guard let choice = viewState.trackerChoice else { return false }
+        choice.answer(choice.id, nil)
+        return true
+    }
+
+    private func handleChoiceKey(_ code: UInt16) -> Bool {
+        guard let choice = viewState.trackerChoice else { return false }
+        switch code {
+        case 125, 126: viewState.trackerChoice?.move(code == 125 ? 1 : -1)
+        case 36, 76: choice.submit()
+        case 51, 117, 53: cancelTrackerChoice()
+        default: return false
+        }
+        return true
+    }
+
     func setInput(_ value: String?, projectPreview: String? = nil) {
+        cancelTrackerChoice()
         inputText = value; self.projectPreview = projectPreview
         if isVisible { syncViewState() }
     }
@@ -1444,6 +1578,7 @@ private struct OverlayRootView: View {
         hide()
     }
     func hide() {
+        cancelTrackerChoice()
         cancelQueuedResultNavigation()
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
         setScrollOpacity(1, animated: false)
@@ -1531,6 +1666,7 @@ private struct OverlayRootView: View {
             return event
         }
         if event.type == .scrollWheel {
+            if viewState.trackerChoice != nil { return event }
             let pointerInside = event.window === panel || panel.frame.contains(NSEvent.mouseLocation)
             if !pointerInside { noteExternalScroll() }
             navigateScroll(event, pointerInside: pointerInside)
@@ -1542,6 +1678,8 @@ private struct OverlayRootView: View {
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "v" {
             onInput?(.paste(NSPasteboard.general.string(forType: .string) ?? "")); return nil
         }
+        if viewState.trackerChoice != nil, event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           handleChoiceKey(event.keyCode) { return nil }
         switch event.keyCode {
         case 36, 76: onInput?(.submit); return nil
         case 51, 117: onInput?(.backspace); return nil
@@ -1558,7 +1696,7 @@ private struct OverlayRootView: View {
     }
 
     private func handleGlobalScroll(_ event: NSEvent) {
-        guard panel.isVisible, !requiresPermissionGuide,
+        guard panel.isVisible, !requiresPermissionGuide, viewState.trackerChoice == nil,
               !panel.frame.contains(NSEvent.mouseLocation) else { return }
         noteExternalScroll()
         navigateScroll(event, pointerInside: false)

@@ -1123,15 +1123,13 @@ private actor ResolverConcurrencyProbe {
               !ResolutionLookupPolicy.shouldLaunchNext(launched: 16, total: 16, resolvedCount: 0, maximumResults: 12) else {
             fputs("self-test failed: bounded lookup scheduling policy\n", stderr); exit(1)
         }
-        let directPlan = DirectEntryResolutionPlanner.plan(
-            project: "GLINT", key: "GLINT-42", trackers: [.ppm, .pma]
-        )
-        guard directPlan.proposals.map(\.spec) == [
-            .issue(tracker: .ppm, key: "GLINT-42"),
-            .issue(tracker: .pma, key: "GLINT-42")
-        ], directPlan.learningDecision(for: directPlan.proposals[0]) == nil,
-           directPlan.learningDecision(for: directPlan.proposals[0], userConfirmed: true)?.basis == .userConfirmed else {
-            fputs("self-test failed: direct-entry confirmation learning plan\n", stderr); exit(1)
+        let owners = [Tracker.ppm, .pma].map { ProjectDescriptor(key: "NUNCID", name: "Synthetic", aliases: [], tracker: $0) }
+        let manualDirectory = TrackerDirectory(connections: TrackerConnection.defaults, projects: owners, persists: false)
+        guard manualDirectory.manualRoute(for: "GLINT") == .choose([.ppm, .pma], verified: true),
+              manualDirectory.manualRoute(for: "NUNCID", continuing: .pma) == .direct(.pma),
+              manualDirectory.manualRoute(for: "UNSEEN", continuing: .ppm) == .direct(.ppm),
+              manualDirectory.manualRoute(for: "UNSEEN") == .choose([.ppm, .pma], verified: false) else {
+            fputs("self-test failed: ambiguous manual lookup must have an explicit destination\n", stderr); exit(1)
         }
         let presentation = PresentationPreferences(
             alternativePreviews: 5,
