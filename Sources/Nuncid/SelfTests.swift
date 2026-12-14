@@ -1578,6 +1578,26 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: evidence resolver: \(resolverFailures.joined(separator: ", "))\n", stderr)
             exit(1)
         }
+        let processFinished = DispatchSemaphore(value: 0)
+        let processResult = SelfTestAsyncResult()
+        Task.detached {
+            defer { processFinished.signal() }
+            let printf = URL(fileURLWithPath: "/usr/bin/printf")
+            for _ in 0..<8 {
+                guard await TicketResolver.runProcessForTesting(printf, ["quick"]) == Data("quick".utf8) else { return }
+            }
+            // Larger than a pipe buffer: keep draining while waiting for exit.
+            let large = await TicketResolver.runProcessForTesting(printf, ["%131072s", ""])
+            guard large == Data(repeating: 32, count: 131_072),
+                  await TicketResolver.runProcessForTesting(URL(fileURLWithPath: "/usr/bin/false"), []) == nil,
+                  await TicketResolver.runProcessForTesting(URL(fileURLWithPath: "/dev/null"), []) == nil else { return }
+            let start = ContinuousClock.now
+            let timedOut = await TicketResolver.runProcessForTesting(URL(fileURLWithPath: "/bin/sleep"), ["5"], timeout: 0.1)
+            processResult.set(timedOut == nil && start.duration(to: .now) < .seconds(2))
+        }
+        guard processFinished.wait(timeout: .now() + 5) == .success, processResult.get() else {
+            fputs("self-test failed: subprocess completion, output integrity or timeout\n", stderr); exit(1)
+        }
         let cancellationFinished = DispatchSemaphore(value: 0)
         let cancellationResult = SelfTestAsyncResult()
         Task.detached {
