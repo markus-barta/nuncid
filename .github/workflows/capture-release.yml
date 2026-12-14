@@ -117,6 +117,11 @@ jobs:
                   x, y, w, h = frames[item]
                   if x < 0 or y < 57.5 or w <= 0 or h < 10 or x + w > width + 0.5 or y + h > height + 0.5:
                       raise SystemExit(f"Clipped {item} in {name}: {frames}")
+              _, start, _, visible = frames["choiceList"]
+              last = "option2" if zoom == "100" and name.startswith("tracker-choice-") else "option0"
+              _, top, _, size = frames[last]
+              if frames["option0"][1] < start - 0.5 or top + size > start + visible + 0.5:
+                  raise SystemExit(f"Clipped {last} in {name}: {frames}")
               x, y, w, h = frames["choiceKey"]
               left, top, cw, ch = frames["choiceCancel"]
               cx, cy, cue, line = frames["choiceCue"]

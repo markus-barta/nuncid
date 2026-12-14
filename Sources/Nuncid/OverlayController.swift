@@ -747,7 +747,7 @@ private struct TrackerChoiceView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 4 : 8) {
+        VStack(alignment: .leading, spacing: compact ? 4 : 6) {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(cue)
@@ -796,6 +796,7 @@ private struct TrackerChoiceView: View {
                         }
                     }
                 }
+                .measureForCardProbe("choiceList")
                 .onChange(of: choice.highlighted) { index in
                     if let index { reader.scrollTo(index) }
                 }
@@ -1047,7 +1048,8 @@ private struct OverlayContent: View {
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
             }
         }
-        .padding(compact ? 4 : 10)
+        .padding(.horizontal, compact ? 4 : 10)
+        .padding(.vertical, 4)
         .frame(width: available.width / scale, height: available.height / scale, alignment: .topLeading)
         .scaleEffect(scale, anchor: .topLeading)
         .frame(width: available.width, height: available.height, alignment: .topLeading)
