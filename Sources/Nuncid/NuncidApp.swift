@@ -78,8 +78,8 @@ import SwiftUI
 /// Interactive probes (e.g. testing the registered pin shortcut) stay live.
 enum AutomatedWindowProbe {
     static let active = CommandLine.arguments.contains { argument in
-        ["--settings-window-self-test", "--settings-capture-probe", "--overlay-capture-probe",
-         "--about-capture-probe", "--version-history-capture-probe"].contains(argument)
+        argument == "--settings-window-self-test" || argument == "--menu-update-icon-probe" ||
+            (argument.hasPrefix("--") && argument.hasSuffix("-capture-probe"))
     }
 }
 #endif
@@ -1163,11 +1163,19 @@ struct SettingsView: View {
         }
     }
 
+    private var previewPinLabel: String? {
+#if DEBUG
+        // Public screenshots show the default shortcut without registering it.
+        if CommandLine.arguments.contains("--settings-capture-probe") { return HotKey.pin.label }
+#endif
+        return state.registeredPinLabel
+    }
+
     private var appearancePage: some View {
         VStack(spacing: 0) {
             SettingsPage(title: "Card Appearance", subtitle: "Set the default card style. Zoom (30–300%) is saved separately.",
                          bottomPadding: 12) {
-                AppearanceCardPreview(preferences: state.presentationPreferences, shortcutLabel: state.registeredPinLabel,
+                AppearanceCardPreview(preferences: state.presentationPreferences, shortcutLabel: previewPinLabel,
                                       scrollModifier: state.popupInteractionPreferences.scrollModifier)
                     .frame(maxWidth: .infinity)
                 appearanceControls
