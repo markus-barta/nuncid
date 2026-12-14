@@ -77,6 +77,13 @@ enum TrackerDirectoryChecks {
         let originalConnections = TrackerDirectory.shared.connections
         let originalProjects = TrackerDirectory.shared.projects
         defer { TrackerDirectory.shared.replace(connections: originalConnections, projects: originalProjects, persist: false) }
+        // A catalog can replace a key without changing its size.
+        for key in ["HNET", "FRESH", "HNET"] {
+            TrackerDirectory.shared.replace(connections: [connection], projects: found.filter { $0.key == key }, persist: false)
+            let labels = ["HNET #22", "FRESH #22", "hnet #22", "HNET2 22", "FRESH 22.1"]
+            let specs = labels.flatMap { ScreenReferenceClassifier.classify(.init(lines: [$0])).flatMap(\.lookupSpecs) }
+            check(specs == [.issue(tracker: extra, key: "\(key)-22")], "project matcher must follow current keys and preserve boundaries")
+        }
         let mixed = OCRContextInput(lines: ["FRESH-42", "HNET-130", "HNET issue 131", "HNET 132"])
         TrackerDirectory.shared.replace(connections: [connection], projects: found.filter { $0.key == "FRESH" }, persist: false)
         let batch = ExplorationReferenceBatch(ScreenReferenceClassifier.classify(mixed))

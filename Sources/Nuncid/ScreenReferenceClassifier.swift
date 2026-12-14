@@ -71,12 +71,6 @@ enum ScreenReferenceClassifier {
     private static let repoFlag = regex(#"(?:^|\s)(?:(?:--|[—–−]-?)repo(?:=|\s+)|-R\s*)([^\s;&|]+)"#)
     private static let repoURL = regex(#"(?i)https?://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)"#)
     private static let slug = regex(#"(?<![\w./-])([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)(?![\w./-])"#)
-    private static var projectAlternatives: String {
-        let keys = CandidatePlanner.projectKeys
-        return keys.isEmpty ? "(?!)" : keys.sorted().map(NSRegularExpression.escapedPattern).joined(separator: "|")
-    }
-    private static var project: NSRegularExpression { regex("\\b(?:" + projectAlternatives + ")\\b") }
-    private static var projectNumber: NSRegularExpression { regex("\\b(" + projectAlternatives + ")\\s+#?([0-9]+)(?![\\w]|\\.[0-9])") }
 
     private struct Noise {
         let pattern: NSRegularExpression
@@ -128,6 +122,13 @@ enum ScreenReferenceClassifier {
                 confidence: fragment.confidence, region: fragment.region, contextGroup: fragment.contextGroup,
                 startClipped: fragment.startClipped, endClipped: fragment.endClipped)
         }
+        guard !fragments.isEmpty else { return [] }
+        // Snapshot the keys once per classification. The next pass after
+        // directory discovery will naturally pick up a new set of keys.
+        let keys = CandidatePlanner.projectKeys
+        let alternatives = keys.sorted().map(NSRegularExpression.escapedPattern).joined(separator: "|")
+        let project = keys.isEmpty ? nil : regex("\\b(?:" + alternatives + ")\\b")
+        let labels = keys.isEmpty ? [label] : [label, regex("\\b(" + alternatives + ")\\s+#?([0-9]+)(?![\\w]|\\.[0-9])")]
         let bounded = OCRContextInput(fragments: fragments)
         let tokens = Dictionary(grouping: TokenParser.parse(bounded), by: \.fragmentIndex)
         var result: [ClassifiedScreenReference] = []
@@ -217,7 +218,7 @@ enum ScreenReferenceClassifier {
             }
             for command in commandValues {
                 guard let number = Int(command.number.text) else { continue }
-                let inferred = repositoryScopes(in: neighbors)
+                let inferred = repositoryScopes(in: neighbors, project: project)
                 let inherited = command.scope.isEmpty && !command.invalidScope
                 if !command.invalidScope { for repo in Set(command.scope) { remember(command.category, number, repo) } }
                 resolve(command.number.range, category: command.category, number: number,
@@ -248,7 +249,7 @@ enum ScreenReferenceClassifier {
                     append(range, kind: original.kind, category: .issue, decision: .unresolved, reason: "Project routing needed")
                 }
             }
-            for pattern in [label, projectNumber] {
+            for pattern in labels {
                 for match in pattern.matches(in: text, range: fullRange(text)) {
                     let range = match.range(at: 2)
                     guard let number = Int(ns.substring(with: range)) else { continue }
@@ -269,10 +270,10 @@ enum ScreenReferenceClassifier {
                         endClipped: fragment.endClipped || NSMaxRange(range) + 100 < ns.length)
                     let context = [localContext] + neighbors
                     if category == .pullRequest {
-                        let repos = repositoryScopes(in: context)
+                        let repos = repositoryScopes(in: context, project: project)
                         resolve(range, category: category, number: number, scopes: repos.scopes, invalid: repos.invalid, reason: "Attached PR label and local repository context", projectInferred: repos.projectOnly)
                     } else {
-                        let projects = context.flatMap { projectScopes(in: $0.text, startClipped: $0.startClipped, endClipped: $0.endClipped) }
+                        let projects = context.flatMap { projectScopes(in: $0.text, project: project, startClipped: $0.startClipped, endClipped: $0.endClipped) }
                         resolve(range, category: category, number: number, scopes: projects, invalid: false, reason: "Attached issue label and local project context")
                     }
                 }
@@ -404,12 +405,13 @@ enum ScreenReferenceClassifier {
         }
     }
 
-    private static func repositoryScopes(in lines: [OCRContextFragment]) -> (scopes: [String], invalid: Bool, projectOnly: Bool) {
+    private static let canonicalRepos = Set(ProjectDescriptor.presentationHints.compactMap { CandidatePlanner.repo(for: $0.key) })
+
+    private static func repositoryScopes(in lines: [OCRContextFragment], project: NSRegularExpression?) -> (scopes: [String], invalid: Bool, projectOnly: Bool) {
         var repos: [String] = []
         var invalid = false
         var sawRepository = false
         var sawProject = false
-        let canonical = Set(ProjectDescriptor.presentationHints.compactMap { CandidatePlanner.repo(for: $0.key) })
         for fragment in lines {
             let line = fragment.text
             let ns = line as NSString
@@ -430,9 +432,9 @@ enum ScreenReferenceClassifier {
                 let raw = ns.substring(with: match.range(at: 1)).lowercased()
                 let enclosing = containers.prefix(2).flatMap { $0.pattern.matches(in: line, range: fullRange(line)) }
                     .contains { NSIntersectionRange($0.range, match.range).length > 0 && $0.range != match.range }
-                if complete(match.range), !enclosing, canonical.contains(raw) { repos.append(raw); sawRepository = true }
+                if complete(match.range), !enclosing, canonicalRepos.contains(raw) { repos.append(raw); sawRepository = true }
             }
-            for key in projectScopes(in: line, startClipped: fragment.startClipped, endClipped: fragment.endClipped) {
+            for key in projectScopes(in: line, project: project, startClipped: fragment.startClipped, endClipped: fragment.endClipped) {
                 if let repo = CandidatePlanner.repo(for: key) { repos.append(repo); sawProject = true }
             }
         }
@@ -445,7 +447,8 @@ enum ScreenReferenceClassifier {
         }
     }
 
-    private static func projectScopes(in text: String, startClipped: Bool, endClipped: Bool) -> [String] {
+    private static func projectScopes(in text: String, project: NSRegularExpression?, startClipped: Bool, endClipped: Bool) -> [String] {
+        guard let project else { return [] }
         let protected = spans(containers, in: text)
         return project.matches(in: text, range: fullRange(text)).compactMap {
             guard !(startClipped && $0.range.location == 0),
