@@ -25,8 +25,16 @@ enum TrackerDirectoryChecks {
         let extra = Tracker(rawValue: "another-instance")!
         let connection = TrackerConnection(tracker: extra, endpoints: ["https://tickets.example"])
         let data = Data(#"[{"key":"HNET","name":"Home network"},{"key":"FRESH","name":"New project"},{"key":"HNET","name":"Duplicate"},{"key":"--bad","name":"Invalid"}]"#.utf8)
-        let found = TrackerDiscovery.decodeProjects(data, tracker: extra) ?? []
+        guard case .projects(let found) = TrackerDiscovery.decodeProjects(data, tracker: extra) else {
+            return failures + ["supported keys alongside duplicates and unsupported formats"]
+        }
         check(found.map(\.key) == ["FRESH", "HNET"], "discover new project, validate and deduplicate keys")
+        for broken in ["{", "{}", "[null]", "[{}]", #"[{"key":42}]"#, #"[{"key":" " }]"#, #"[{"key":"OK"},{"key":null}]"#] {
+            guard case .malformed = TrackerDiscovery.decodeProjects(Data(broken.utf8), tracker: extra) else {
+                failures.append("a malformed row must invalidate the entire profile")
+                continue
+            }
+        }
         let directory = TrackerDirectory(connections: TrackerConnection.defaults + [connection], projects: found)
         check(directory.routes(for: "HNET", preferred: .pma) == [extra], "discovered owner wins over history")
         check(directory.routes(for: "UNSEEN").isEmpty, "unknown screen keys require catalog refresh")
@@ -221,10 +229,13 @@ private actor DirectoryReadFixture {
     var active = 0
     var peak = 0
     var failingTrackers = Set<Tracker>()
+    private var replies: [Tracker: Data] = [:]
+    func respond(_ json: String, for tracker: Tracker) { replies[tracker] = Data(json.utf8) }
     func setFailure() { fails = true }
     func setFailure(for tracker: Tracker) { failingTrackers.insert(tracker) }
     func read(_ tracker: Tracker) async -> Data? {
         calls[tracker, default: 0] += 1
+        if let reply = replies[tracker] { return reply }
         active += 1; peak = max(peak, active)
         defer { active -= 1 }
         try? await Task.sleep(nanoseconds: 80_000_000)
@@ -233,8 +244,53 @@ private actor DirectoryReadFixture {
 }
 
 enum TrackerDiscoveryChecks {
+    private static func checkCatalogRecovery() async -> [String] {
+        let domain = "nuncid.catalog-checks.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let directory = TrackerDirectory(defaults: defaults)
+        let saved = ProjectDescriptor(key: "SAVED", name: "Cached project", aliases: [], tracker: .ppm)
+        directory.replace(connections: TrackerConnection.defaults, projects: [saved])
+        let replies = DirectoryReadFixture()
+        await replies.respond(#"[{"key":"PARTIAL"},{"name":"private fixture"}]"#, for: .ppm)
+        await replies.respond(#"[{"key":"FRESH"}]"#, for: .pma)
+        let discovery = TrackerDiscovery(directory: directory, read: { await replies.read($0) })
+        let start = Date()
+        await discovery.refreshUnknownProjects(["LATER"]) { start }
+        let summary = await discovery.refresh()
+        let reopened = TrackerDirectory(defaults: defaults)
+        guard summary.contains("Invalid project list from ppm."), !summary.contains("private fixture"),
+              await replies.calls[.ppm] == 1, reopened.routes(for: "SAVED") == [.ppm],
+              reopened.routes(for: "PARTIAL").isEmpty, reopened.routes(for: "FRESH") == [.pma] else {
+            return ["a broken profile retains its saved routes and failure status while healthy profiles update"]
+        }
+        await replies.respond(#"[{"key":"LATER"}]"#, for: .ppm)
+        // The global 30-second limit has passed. A false authoritative miss would suppress this read for five minutes.
+        await discovery.refreshUnknownProjects(["LATER"]) { start.addingTimeInterval(31) }
+        let recovered = await discovery.refresh()
+        guard recovered.contains("2 of 2 profiles refreshed"), directory.routes(for: "LATER") == [.ppm],
+              directory.routes(for: "SAVED").isEmpty else { return ["bad catalogs must not cache unknown projects as misses"] }
+        await replies.respond(#"[{"key":"unsupported-key"}]"#, for: .ppm)
+        let unsupported = await discovery.refresh(force: true)
+        guard unsupported.contains("No supported project keys in ppm."), directory.routes(for: "LATER") == [.ppm] else {
+            return ["an unsupported list must keep the last usable catalog"]
+        }
+        await replies.respond("[]", for: .ppm)
+        _ = await discovery.refresh(force: true)
+        let cleared = TrackerDirectory(defaults: defaults)
+        guard cleared.routes(for: "LATER").isEmpty, cleared.routes(for: "FRESH") == [.pma] else {
+            return ["an explicit empty response clears only that profile across relaunch"]
+        }
+        directory.replace(connections: [], projects: [])
+        let disabled = await discovery.refresh()
+        guard disabled == "No profiles selected.", directory.projects.isEmpty else {
+            return ["a cached status must not outlive the selected profiles"]
+        }
+        return []
+    }
+
     static func run() async -> [String] {
-        var failures: [String] = []
+        var failures = await checkCatalogRecovery()
         let connection = TrackerConnection.defaults[0]
         let directory = TrackerDirectory(connections: [connection], projects: [], persists: false)
         let reads = DirectoryReadFixture()
@@ -280,7 +336,7 @@ enum TrackerDiscoveryChecks {
         }
         await parallelReads.setFailure(for: .pma)
         let summary = await parallel.refresh(force: true)
-        if !summary.contains("Could not read: pma") || parallelDirectory.routes(for: "HNET") != parallelConnections.map(\.tracker) {
+        if !summary.contains("Could not read pma.") || parallelDirectory.routes(for: "HNET") != parallelConnections.map(\.tracker) {
             failures.append("concurrent partial failure preserves the failed instance's offline catalog")
         }
         return failures
