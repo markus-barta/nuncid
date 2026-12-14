@@ -538,6 +538,7 @@ import SwiftUI
             Task { @MainActor in
                 var failures = await ExplorationSession.checkInspectionLifetimes() + HoverCoordinator.checkTimers()
                 failures += await TrackerReadBudget().checkHandoffs()
+                failures += await TicketResolver.checkSharedReads()
                 failures += await TicketResolver.checkCachePersistence()
                 if failures.isEmpty { print("Nuncid inspection runtime lifetime checks passed") }
                 else { print(failures.joined(separator: "\n")) }
