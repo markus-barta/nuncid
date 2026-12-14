@@ -462,11 +462,14 @@ struct ProjectDescriptor: Hashable, Identifiable, Codable, Sendable {
         .init(key: "PHAROS", name: "Pharos", aliases: ["pharos", "pharos crm"], tracker: .ppm),
         .init(key: "START", name: "Start AGM", aliases: ["start", "start agm"], tracker: .pma),
     ]
-    static var selectable: [ProjectDescriptor] { known.filter { $0.key != "GLINT" }.map { project in
-        project.key == "NUNCID"
-            ? ProjectDescriptor(key: project.key, name: project.name, aliases: project.aliases + ["glint"], tracker: project.tracker)
-            : project
-    } }
+    static var selectable: [ProjectDescriptor] { selectable(from: known) }
+    static func selectable(from projects: [ProjectDescriptor]) -> [ProjectDescriptor] {
+        projects.filter { $0.key != "GLINT" }.map { project in
+            project.key == "NUNCID"
+                ? ProjectDescriptor(key: project.key, name: project.name, aliases: project.aliases + ["glint"], tracker: project.tracker)
+                : project
+        }
+    }
 }
 
 enum ProjectMatcher {
@@ -478,35 +481,69 @@ enum ProjectMatcher {
         return projects[(index + step + projects.count) % projects.count]
     }
 
-    static func bestMatch(for rawQuery: String, projects: [ProjectDescriptor] = ProjectDescriptor.selectable, current: String? = nil) -> ProjectDescriptor? {
-        if rawQuery.contains(where: \.isNumber) {
-            let exact = rawQuery.uppercased()
-            return projects.first { $0.key == exact }
+    /// One immutable set of search terms per directory revision. Keep
+    /// duplicate owners and their order. A tie always keeps the first result.
+    struct Index {
+        let locale: Locale
+        private let projects: [ProjectDescriptor]
+        private let terms: [[String]]
+
+        init(_ projects: [ProjectDescriptor], locale: Locale = .current) {
+            self.locale = locale
+            self.projects = projects
+            terms = projects.map { project in
+                ([project.key, project.name] + project.aliases).map { normalize($0, locale: locale) }
+            }
         }
-        let query = normalize(rawQuery)
-        guard !query.isEmpty else { return projects.first(where: { $0.key == current }) ?? projects.first }
-        return projects.max { lhs, rhs in
-            score(lhs, query: query, current: current) < score(rhs, query: query, current: current)
+
+        func bestMatch(for rawQuery: String, current: String? = nil) -> ProjectDescriptor? {
+            if rawQuery.contains(where: \.isNumber) {
+                let exact = rawQuery.uppercased()
+                return projects.first { $0.key == exact }
+            }
+            let query = normalize(rawQuery, locale: locale)
+            guard !query.isEmpty else { return projects.first(where: { $0.key == current }) ?? projects.first }
+            let length = query.count
+            var winner: ProjectDescriptor?
+            var best = Int.min
+            for (index, project) in projects.enumerated() {
+                let bias = project.key == current ? 5 : 0
+                for term in terms[index] {
+                    let score: Int
+                    if term == query {
+                        score = 11_000
+                    } else {
+                        // For a prefix or subsequence, insertion alone is
+                        // optimal: distance equals the length difference.
+                        guard best < 6_000 + bias else { continue }
+                        let delta = term.count - length
+                        let ceiling = max(0, 1_000 - 93 * abs(delta))
+                        if term.hasPrefix(query) {
+                            score = ceiling + 5_000 - delta * 10
+                        } else if delta > 0, best < ceiling + 2_000 + bias, isSubsequence(query, of: term) {
+                            score = ceiling + 2_000
+                        } else {
+                            guard best < ceiling + bias else { continue }
+                            score = ceiling == 0 ? 0 : max(0, 1_000 - damerauLevenshtein(query, term) * 85 - abs(delta) * 8)
+                        }
+                    }
+                    if score + bias > best {
+                        best = score + bias
+                        winner = project
+                    }
+                }
+            }
+            return winner
         }
     }
 
-    private static func score(_ project: ProjectDescriptor, query: String, current: String?) -> Int {
-        let terms = ([project.key, project.name] + project.aliases).map(normalize)
-        var best = Int.min
-        for term in terms {
-            let distance = damerauLevenshtein(query, term)
-            var value = max(0, 1_000 - distance * 85 - abs(term.count - query.count) * 8)
-            if term == query { value += 10_000 }
-            else if term.hasPrefix(query) { value += 5_000 - (term.count - query.count) * 10 }
-            else if isSubsequence(query, of: term) { value += 2_000 }
-            best = max(best, value)
-        }
-        if project.key == current { best += 5 }
-        return best
+    static func bestMatch(for rawQuery: String, projects: [ProjectDescriptor]? = nil, current: String? = nil) -> ProjectDescriptor? {
+        let index = projects.map { Index($0) } ?? TrackerDirectory.shared.projectIndex
+        return index.bestMatch(for: rawQuery, current: current)
     }
 
-    private static func normalize(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    private static func normalize(_ value: String, locale: Locale) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
             .filter(\.isLetter)
             .lowercased()
     }
@@ -518,21 +555,25 @@ enum ProjectMatcher {
     }
 
     static func damerauLevenshtein(_ lhs: String, _ rhs: String) -> Int {
-        let a = Array(lhs), b = Array(rhs)
-        guard !a.isEmpty else { return b.count }
+        var a = Array(lhs), b = Array(rhs)
+        if b.count > a.count { swap(&a, &b) }
         guard !b.isEmpty else { return a.count }
-        var matrix = Array(repeating: Array(repeating: 0, count: b.count + 1), count: a.count + 1)
-        for i in 0...a.count { matrix[i][0] = i }
-        for j in 0...b.count { matrix[0][j] = j }
+        // Adjacent transposition only needs the row two steps back.
+        var older = Array(repeating: 0, count: b.count + 1)
+        var previous = Array(0...b.count)
+        var row = older
         for i in 1...a.count {
+            row[0] = i
             for j in 1...b.count {
                 let substitution = a[i - 1] == b[j - 1] ? 0 : 1
-                matrix[i][j] = min(matrix[i - 1][j] + 1, matrix[i][j - 1] + 1, matrix[i - 1][j - 1] + substitution)
+                row[j] = min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + substitution)
                 if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1] {
-                    matrix[i][j] = min(matrix[i][j], matrix[i - 2][j - 2] + 1)
+                    row[j] = min(row[j], older[j - 2] + 1)
                 }
             }
+            swap(&older, &previous)
+            swap(&previous, &row)
         }
-        return matrix[a.count][b.count]
+        return previous[b.count]
     }
 }

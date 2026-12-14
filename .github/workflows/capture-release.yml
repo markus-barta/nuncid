@@ -144,6 +144,13 @@ jobs:
           compare(three, threshold, ("pin", "navigation", "zoom"))
           layout("neighbors-300", "300")
           preview("neighbors-normal", "--overlay-probe", "--overlay-layout-probe", "--overlay-capture-probe")
+          for zoom in ("70", "80"):
+              name = f"standard-{zoom}"
+              preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-zoom-probe", zoom,
+                      "--overlay-capture-probe")
+              frames = json.loads((output / f"{name}.json").read_text())
+              if ("summary" in frames) != (zoom == "70") or "primary" not in frames:
+                  raise SystemExit(f"Unexpected standard zoom layout at {zoom}%: {frames}")
           PY
       - uses: actions/upload-artifact@v4
         if: "!cancelled() && github.event_name == 'workflow_dispatch' && steps.reservation.outputs.changed == 'false'"

@@ -110,6 +110,7 @@ final class TrackerDirectory: @unchecked Sendable {
         let enabled: [Tracker]
         let projects: [ProjectDescriptor]
         let routes: [String: [Tracker]]
+        var projectIndex: ProjectMatcher.Index?
 
         init(connections: [TrackerConnection], projects: [ProjectDescriptor]) {
             self.connections = connections
@@ -161,6 +162,19 @@ final class TrackerDirectory: @unchecked Sendable {
 
     var connections: [TrackerConnection] { lock.withLock { catalog.connections } }
     var projects: [ProjectDescriptor] { lock.withLock { catalog.projects } }
+
+    /// Build lazily, outside the route lock. A concurrent catalog refresh
+    /// must never install the old index in the new snapshot.
+    var projectIndex: ProjectMatcher.Index {
+        let locale = Locale.current
+        let snapshot = lock.withLock { catalog }
+        if let index = snapshot.projectIndex, index.locale == locale { return index }
+        let index = ProjectMatcher.Index(ProjectDescriptor.selectable(from: snapshot.projects), locale: locale)
+        lock.withLock {
+            if catalog.projects == snapshot.projects { catalog.projectIndex = index }
+        }
+        return index
+    }
 
     func replace(connections: [TrackerConnection], projects: [ProjectDescriptor], persist: Bool = true) {
         let replacement = Catalog(connections: connections, projects: projects)

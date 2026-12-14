@@ -38,13 +38,14 @@ enum OverlayMetrics {
         var compactNeighbors = false
     }
 
-    /// Avoid switching back and forth during a live resize. Enter when a
-    /// neighbor ID would render under 10 pt, exit with two points to spare.
-    static func needsSummary(natural: CGSize, available: CGSize, idSize: CGFloat, wasSummary: Bool) -> Bool {
+    /// The standard 80% step lands at exactly 10 pt. Allow half a point
+    /// of window rounding. Only a live drag needs a wider exit margin.
+    static func needsSummary(natural: CGSize, available: CGSize, idSize: CGFloat,
+                             wasSummary: Bool, liveResize: Bool = false) -> Bool {
         let minimumScale = 10 / idSize
         let spare = min(available.width - natural.width * minimumScale,
                         available.height - natural.height * minimumScale)
-        return spare < (wasSummary ? 2 : 0)
+        return spare < (liveResize && wasSummary ? 2 : -0.5)
     }
 
     static func compactRowHeight(_ preferences: PresentationPreferences) -> CGFloat {
@@ -780,6 +781,7 @@ struct OverlayContent: View {
     var onDismissGuidance: () -> Void = {}
     var keyHint: LiteralKeyHint? = nil
     var trackerChoice: TrackerChoice? = nil
+    var liveResize = false
     var zoomPercent: Int = 100
     var detectionEnabled: Bool = false
     var focused: Bool = false
@@ -804,7 +806,7 @@ struct OverlayContent: View {
             natural: CGSize(width: contentSize.width, height: contentSize.height - InspectionZoom.headerHeight),
             available: CGSize(width: constrainedSize.width, height: constrainedSize.height - InspectionZoom.headerHeight),
             idSize: (compactNeighbors ? 13 : 12.5) * preferences.textSize.scale,
-            wasSummary: wasSummary
+            wasSummary: wasSummary, liveResize: liveResize
         )
     }
 
@@ -1347,6 +1349,7 @@ struct AppearanceCardPreview: View {
     @Published var projectPreview: String?
     @Published var preferences = PresentationPreferences.load()
     @Published var scrollModifier = PopupInteractionPreferences.load().scrollModifier
+    @Published var liveResize = false
     @Published var zoomPercent = InspectionZoom.load().percent
     @Published var detectionEnabled = false
     @Published var baseline: OverlayMetrics.InspectionLayout?
@@ -1387,6 +1390,7 @@ private struct OverlayRootView: View {
                 onDismissGuidance: { state.guidance = nil },
                 keyHint: state.inputText == nil ? nil : state.keyHint,
                 trackerChoice: state.trackerChoice,
+                liveResize: state.liveResize,
                 zoomPercent: state.zoomPercent,
                 detectionEnabled: state.detectionEnabled,
                 focused: state.focused,
@@ -1911,7 +1915,12 @@ private struct OverlayRootView: View {
         onExternalContentMayMove?()
     }
 
+    func windowWillStartLiveResize(_ notification: Notification) {
+        viewState.liveResize = true
+    }
+
     func windowDidEndLiveResize(_ notification: Notification) {
+        viewState.liveResize = false
         guard !isPositioningProgrammatically, !requiresPermissionGuide else { return }
         let baseline = zoom.baseline(afterResize: panel.frame.size)
         presentationPreferences.width = .custom
