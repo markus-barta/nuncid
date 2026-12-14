@@ -31,42 +31,42 @@ private struct CacheEntry: Codable {
     }
 }
 
-private final class ProcessCancellationHandle: @unchecked Sendable {
-    private let lock = NSLock()
-    private var process: Process?
-
-    func install(_ process: Process) {
-        lock.lock(); self.process = process; lock.unlock()
-    }
-
-    func clear() {
-        lock.lock(); process = nil; lock.unlock()
-    }
-
-    func requestTermination() {
-        lock.lock(); let running = process; lock.unlock()
-        if running?.isRunning == true { running?.terminate() }
-    }
-}
-
 private final class ProcessOutputBuffer: @unchecked Sendable {
     private let lock = NSLock()
+    private let limit: Int
     private var data = Data()
+    private var finished = false
 
-    func append(_ chunk: Data) {
-        lock.lock(); data.append(chunk); lock.unlock()
+    init(limit: Int = .max) { self.limit = limit }
+
+    // Reading the pipe and appending the bytes must be one operation. Removing
+    // a handler alone does not guarantee an already-running callback is done.
+    func receive(_ handle: FileHandle) {
+        lock.lock(); defer { lock.unlock() }
+        guard !finished else { return }
+        let chunk = handle.availableData
+        data.append(chunk.prefix(limit - data.count))
     }
 
-    func appendCapped(_ chunk: Data, limit: Int) {
-        lock.lock()
-        let room = limit - data.count
-        if room > 0 { data.append(chunk.prefix(room)) }
-        lock.unlock()
-    }
-
-    func snapshot(appending tail: Data) -> Data {
-        lock.lock(); data.append(tail); let value = data; lock.unlock()
-        return value
+    func finish(_ handle: FileHandle, drain: Bool) -> Data {
+        handle.readabilityHandler = nil
+        lock.lock(); defer { lock.unlock() }
+        finished = true
+        // At process exit the pipe may have unread bytes, or a helper may
+        // still own a writer. Drain available bytes without waiting for EOF.
+        if drain {
+            var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            while data.count < limit {
+                let ready = Darwin.poll(&descriptor, 1, 0)
+                if ready < 0 && errno == EINTR { continue }
+                guard ready > 0, descriptor.revents & Int16(POLLIN) != 0 else { break }
+                let tail = handle.availableData
+                guard !tail.isEmpty else { break }
+                data.append(tail.prefix(limit - data.count))
+            }
+        }
+        try? handle.close()
+        return data
     }
 }
 
@@ -396,15 +396,29 @@ actor TicketResolver {
         return String(condensed.prefix(limit - 1)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 
-    static func runProcessForTesting(_ executable: URL, _ arguments: [String]) async -> Data? {
-        await run(executable, arguments)
+    static func checkPipeCompletion() -> Bool {
+        let pipe = Pipe()
+        let input = pipe.fileHandleForReading
+        let buffer = ProcessOutputBuffer(limit: 5)
+        pipe.fileHandleForWriting.write(Data("ab".utf8))
+        buffer.receive(input)
+        pipe.fileHandleForWriting.write(Data("cdef".utf8))
+        // Leave the writer open as if another helper had inherited it.
+        let bytes = buffer.finish(input, drain: true)
+        buffer.receive(input) // A callback queued before close must be harmless.
+        return bytes == Data("abcde".utf8)
     }
 
-    private static func run(_ executable: URL, _ arguments: [String], localPaimosAuth: Bool = false) async -> Data? {
+    static func runProcessForTesting(_ executable: URL, _ arguments: [String],
+                                     timeout: TimeInterval = ProcessExecutionPolicy.timeout) async -> Data? {
+        await run(executable, arguments, timeout: timeout)
+    }
+
+    private static func run(_ executable: URL, _ arguments: [String], localPaimosAuth: Bool = false,
+                            timeout: TimeInterval = ProcessExecutionPolicy.timeout) async -> Data? {
         guard !Task.isCancelled else { return nil }
         let process = Process()
         let stdout = Pipe()
-        let cancellationHandle = ProcessCancellationHandle()
         let output = ProcessOutputBuffer()
         process.executableURL = executable
         process.arguments = arguments
@@ -417,68 +431,51 @@ actor TicketResolver {
         }
         let diagnostics = DeveloperMode.enabled() ? LookupFailure.Tool(rawValue: executable.lastPathComponent) : nil
         let stderr = diagnostics.map { _ in Pipe() }
-        let errorOutput = ProcessOutputBuffer()
+        let errorOutput = ProcessOutputBuffer(limit: LookupFailure.byteLimit)
         process.standardOutput = stdout
         if let stderr {
             process.standardError = stderr
-            stderr.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                guard !chunk.isEmpty else { return }
-                errorOutput.appendCapped(chunk, limit: LookupFailure.byteLimit)
-            }
+            stderr.fileHandleForReading.readabilityHandler = { errorOutput.receive($0) }
         } else {
             process.standardError = FileHandle.nullDevice
         }
-        stdout.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
-            output.append(chunk)
-        }
+        stdout.fileHandleForReading.readabilityHandler = { output.receive($0) }
+        // Attach before launch so even a process that exits immediately wakes
+        // the waiter. Finishing a stream is idempotent and survives early exit.
+        let (exit, completion) = AsyncStream<Void>.makeStream()
+        process.terminationHandler = { _ in completion.finish() }
         do { try process.run() } catch {
-            stdout.fileHandleForReading.readabilityHandler = nil
-            stderr?.fileHandleForReading.readabilityHandler = nil
+            completion.finish()
+            _ = output.finish(stdout.fileHandleForReading, drain: false)
+            if let stderr { _ = errorOutput.finish(stderr.fileHandleForReading, drain: false) }
             return nil
         }
-        cancellationHandle.install(process)
-        let startedAt = Date()
-        let outcome = await withTaskCancellationHandler(operation: {
-            while process.isRunning,
-                  !ProcessExecutionPolicy.shouldStop(
-                    isCancelled: Task.isCancelled,
-                    elapsed: Date().timeIntervalSince(startedAt)
-                  ) {
-                try? await Task.sleep(nanoseconds: ProcessExecutionPolicy.pollNanoseconds)
-            }
-            let timedOut = process.isRunning && !Task.isCancelled
-            if process.isRunning { await terminate(process) }
-            return (succeeded: !timedOut && !Task.isCancelled && !process.isRunning && process.terminationStatus == 0,
-                    timedOut: timedOut)
-        }, onCancel: {
-            cancellationHandle.requestTermination()
-        })
-        cancellationHandle.clear()
-        stdout.fileHandleForReading.readabilityHandler = nil
-        stderr?.fileHandleForReading.readabilityHandler = nil
-        guard outcome.succeeded else {
-            if !Task.isCancelled, let diagnostics, let stderr {
-                let signalled = process.terminationReason == .uncaughtSignal
-                // A helper can still hold the pipe open after termination. A
-                // timeout or signal already determines the message completely.
-                if !outcome.timedOut, !signalled,
-                   let tail = try? stderr.fileHandleForReading.read(upToCount: LookupFailure.byteLimit) {
-                    errorOutput.appendCapped(tail, limit: LookupFailure.byteLimit)
-                }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        let timer = Task {
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            completion.finish()
+        }
+        // Task cancellation also ends next(). A wake-up alone never releases
+        // the lookup slot: confirm termination before reading process status.
+        var waiter = exit.makeAsyncIterator()
+        _ = await waiter.next()
+        timer.cancel()
+        let timedOut = process.isRunning && !Task.isCancelled
+        if process.isRunning { await terminate(process) }
+        let signalled = process.terminationReason == .uncaughtSignal
+        let succeeded = !timedOut && !signalled && !Task.isCancelled && process.terminationStatus == 0
+        let result = output.finish(stdout.fileHandleForReading, drain: succeeded)
+        if let diagnostics, let stderr {
+            let bytes = errorOutput.finish(stderr.fileHandleForReading,
+                                           drain: !succeeded && !timedOut && !signalled && !Task.isCancelled)
+            if !succeeded && !Task.isCancelled {
                 let failure = LookupFailure(tool: diagnostics, status: process.terminationStatus,
-                                            signalled: signalled,
-                                            timedOut: outcome.timedOut, stderr: errorOutput.snapshot(appending: Data()))
+                                            signalled: signalled, timedOut: timedOut, stderr: bytes)
                 Task { @MainActor in DeveloperLog.shared.recordError(failure) }
             }
-            try? stdout.fileHandleForReading.close()
-            return nil
         }
-        let tail = stdout.fileHandleForReading.readDataToEndOfFile()
-        let data = output.snapshot(appending: tail)
-        return data
+        return succeeded && !Task.isCancelled ? result : nil
     }
 
     private static func terminate(_ process: Process) async {

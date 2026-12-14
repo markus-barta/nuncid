@@ -846,11 +846,6 @@ enum ResolverDeterministicChecks {
             ResolutionLookupPolicy.shouldResolveFallback(primaryResolvedCount: 0, isCancelled: true) {
             failures.append("lazy fallback launch policy")
         }
-        if !ProcessExecutionPolicy.shouldStop(isCancelled: true, elapsed: 0) ||
-            ProcessExecutionPolicy.shouldStop(isCancelled: false, elapsed: 0.1) ||
-            !ProcessExecutionPolicy.shouldStop(isCancelled: false, elapsed: ProcessExecutionPolicy.timeout) {
-            failures.append("process cancellation policy")
-        }
 
         let alias = EvidenceCandidatePlanner.plan(input: .init(lines: ["Pharos issue 203"]), context: context)
         if alias.proposals.first?.inferredProject != "PHAROS" { failures.append("nearby alias") }
