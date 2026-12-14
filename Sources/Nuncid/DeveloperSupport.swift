@@ -19,15 +19,47 @@ enum DeveloperLogPolicy {
     static func decision(token: String, reason: String, used: Bool) -> String {
         "\(token) · \(used ? "used" : "dropped") · \(reason)"
     }
+}
 
-    static func sanitized(_ raw: String) -> String {
-        let line = raw.split(whereSeparator: \.isNewline).first.map(String.init) ?? raw
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        if trimmed.range(of: #"(?i)\b(gh[pousr]_|github_pat_|bearer\s+|api[_ -]?key|token=)"#, options: .regularExpression) != nil {
-            return "Credential omitted."
-        }
-        return String(trimmed.prefix(180))
+/// Tool output is untrusted. Only a fixed classification and process facts
+/// can cross into the Developer UI, even for an unfamiliar error format.
+struct LookupFailure: Equatable, Sendable {
+    enum Tool: String, Sendable { case paimos, gh }
+    enum Reason: String, Sendable {
+        case timeout = "Lookup timed out. Try again."
+        case signal = "The lookup process stopped unexpectedly."
+        case rateLimit = "Request limit reached. Try again later."
+        case signIn = "Check your local sign-in."
+        case denied = "Check your access to this project or repository."
+        case offline = "Check your network connection."
+        case missing = "Reference unavailable. Check its ID and your access."
+        case other = "Lookup failed. Check the local tool and your access."
+    }
+
+    static let byteLimit = 4_096
+    let tool: Tool
+    let reason: Reason
+    let status: Int32
+    let signalled: Bool
+
+    init(tool: Tool, status: Int32, signalled: Bool, timedOut: Bool, stderr: Data) {
+        self.tool = tool
+        self.status = status
+        self.signalled = signalled
+        let text = String(decoding: stderr.prefix(Self.byteLimit), as: UTF8.self).lowercased()
+        if timedOut { reason = .timeout }
+        else if signalled { reason = .signal }
+        else if text.contains("rate limit") || text.contains("http 429") { reason = .rateLimit }
+        else if ["http 401", "authentication required", "unauthorized", "auth login", "not logged in"].contains(where: text.contains) { reason = .signIn }
+        else if text.contains("http 403") || text.contains("forbidden") { reason = .denied }
+        else if ["could not resolve", "no such host", "network is unreachable", "connection refused", "connection reset"].contains(where: text.contains) { reason = .offline }
+        else if text.contains("timed out") || text.contains("deadline exceeded") { reason = .timeout }
+        else if text.contains("http 404") || text.contains("not found") { reason = .missing }
+        else { reason = .other }
+    }
+
+    var message: String {
+        "\(tool.rawValue) · \(signalled ? "signal" : "exit") \(status) · \(reason.rawValue)"
     }
 }
 
@@ -44,10 +76,10 @@ enum DeveloperLogPolicy {
         if decisions.count > 24 { decisions.removeFirst(decisions.count - 24) }
     }
 
-    func recordError(_ raw: String) {
+    func recordError(_ failure: LookupFailure) {
         guard DeveloperMode.enabled() else { return }
-        let line = DeveloperLogPolicy.sanitized(raw)
-        guard !line.isEmpty, errors.last != line else { return }
+        let line = failure.message
+        guard errors.last != line else { return }
         errors.append(line)
         if errors.count > 16 { errors.removeFirst(errors.count - 16) }
     }
