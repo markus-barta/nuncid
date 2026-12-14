@@ -878,10 +878,12 @@ private struct OverlayContent: View {
                 .padding(.horizontal, 10)
             if let trackerChoice {
                 fittedChoice(trackerChoice)
-            } else if needsSummary, let selectedLine {
-                summary(selectedLine)
+            } else if let selectedLine {
+                if needsSummary { summary(selectedLine) }
+                else { fittedBody(selectedLine) }
             } else {
-                fittedBody
+                GeometryReader { statusBody(in: $0.size) }
+                guidanceBanner
             }
         }
         .onAppear { wasSummary = needsSummary }
@@ -890,23 +892,7 @@ private struct OverlayContent: View {
         .frame(width: constrainedSize.width, height: constrainedSize.height, alignment: .top)
         .background { surface }
         .overlay(alignment: .bottom) {
-            if let guidance {
-                HStack(spacing: 8) {
-                    Text(guidance.rawValue).font(.callout).fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button(action: onDismissGuidance) {
-                        Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss guidance")
-                    .help("Dismiss (Esc)")
-                }
-                .padding(.horizontal, 12).padding(.vertical, 4)
-                .padding(.bottom, 2)
-                .measureForCardProbe("guidance")
-                .background(Color(nsColor: .windowBackgroundColor))
-                .overlay(alignment: .top) { Divider() }
-            }
+            if selectedLine != nil { guidanceBanner }
         }
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -983,12 +969,78 @@ private struct OverlayContent: View {
         .clipped()
     }
 
-    private var fittedBody: some View {
+    @ViewBuilder private var guidanceBanner: some View {
+        if let guidance {
+            HStack(spacing: 8) {
+                Text(guidance.rawValue).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: onDismissGuidance) {
+                    Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss guidance")
+                .help("Dismiss (Esc)")
+            }
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .padding(.bottom, 2)
+            .measureForCardProbe("guidance")
+            .background(Color(nsColor: .windowBackgroundColor))
+            .overlay(alignment: .top) { Divider() }
+        }
+    }
+
+    /// Keep a full-size status when the window shrinks. Let the actual
+    /// guidance banner claim its height before centering the message.
+    private func statusBody(in size: CGSize) -> some View {
+        let scale = max(1, bodyScale)
+        let height = size.height / scale
+        let spacious = height >= 144
+        let title = statusText ?? "Ready for a ticket number"
+        let busy = title.hasPrefix("Checking") || title.hasPrefix("Reading")
+        let hint = spacious && detectionEnabled ? "Type a number, paste a ticket key, or point at an ID." :
+            focused ? "Type a number or paste a ticket key." : "Click to type or paste a ticket key."
+        return VStack(spacing: 0) {
+            VStack(spacing: spacious ? 10 : 4) {
+                if spacious && !busy {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                HStack(spacing: 8) {
+                    if busy {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                            .measureForCardProbe("working")
+                    }
+                    Text(title).font(.headline)
+                        .lineLimit(height < 54 ? 2 : 3)
+                        .accessibilityLabel(title).help(title)
+                        .measureForCardProbe("status")
+                }
+                .layoutPriority(1)
+                if !busy, guidance == nil, height >= 72 {
+                    ViewThatFits(in: .vertical) {
+                        Text(hint).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .measureForCardProbe("statusHint")
+                        Color.clear.frame(height: 0)
+                    }
+                }
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if spacious && guidance == nil { pinnedFooter.frame(height: 24).padding(.bottom, 6) }
+        }
+        .padding(.horizontal, 12)
+        .frame(width: size.width / scale, height: height)
+        .scaleEffect(scale)
+        .frame(width: size.width, height: size.height)
+        .clipped()
+    }
+
+    private func fittedBody(_ line: TicketLine) -> some View {
         let natural = CGSize(width: max(1, contentSize.width), height: max(1, contentSize.height - InspectionZoom.headerHeight))
         let available = CGSize(width: max(1, constrainedSize.width), height: max(1, constrainedSize.height - InspectionZoom.headerHeight))
         let scaled = CGSize(width: natural.width * bodyScale, height: natural.height * bodyScale)
         return VStack(alignment: .leading, spacing: 8) {
-            resultBody
+            resultBody(line)
                 .frame(height: OverlayMetrics.pinnedBodyHeight(totalHeight: contentSize.height), alignment: .top)
             pinnedFooter.fixedSize(horizontal: false, vertical: true)
         }
@@ -1076,36 +1128,24 @@ private struct OverlayContent: View {
         .accessibilityLabel("Move window")
     }
 
-    @ViewBuilder private var resultBody: some View {
+    private func resultBody(_ line: TicketLine) -> some View {
         VStack(alignment: .leading, spacing: OverlayMetrics.sectionSpacing) {
             neighborResults(indices: neighborIndices.previous, title: "PREVIOUS")
-            if let line = selectedLine {
-                PrimaryResultCard(
-                    line: line,
-                    preferences: preferences,
-                    keyNamespace: ticketKeyNamespace,
-                    fixedHeight: primarySlotHeight,
-                    titleSlotHeight: primaryTitleSlotHeight,
-                    primaryTitleSettled: TicketTitleSettlePolicy.isSettled(
-                        navigationGeneration: navigationGeneration,
-                        settledGeneration: settledTitleGeneration,
-                        reduceMotion: reduceMotion
-                    ),
-                    showsPin: false,
-                    isPinned: sticky,
-                    onTogglePin: onTogglePin
-                )
-            } else {
-                VStack(spacing: 12) {
-                    if statusText?.hasPrefix("Checking") == true || statusText?.hasPrefix("Reading") == true {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    }
-                    Text(statusText ?? "Ready for a ticket number").font(.headline)
-                    Text("Type a number, paste a ticket key, or point at another ID.").font(.callout).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, minHeight: 160)
-            }
+            PrimaryResultCard(
+                line: line,
+                preferences: preferences,
+                keyNamespace: ticketKeyNamespace,
+                fixedHeight: primarySlotHeight,
+                titleSlotHeight: primaryTitleSlotHeight,
+                primaryTitleSettled: TicketTitleSettlePolicy.isSettled(
+                    navigationGeneration: navigationGeneration,
+                    settledGeneration: settledTitleGeneration,
+                    reduceMotion: reduceMotion
+                ),
+                showsPin: false,
+                isPinned: sticky,
+                onTogglePin: onTogglePin
+            )
             neighborResults(indices: neighborIndices.next, title: "NEXT")
         }
         .animation(
