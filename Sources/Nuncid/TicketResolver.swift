@@ -358,6 +358,13 @@ actor TicketResolver {
         }
     }
 
+    /// Used by both the packaged self-test and debug shared-read checks.
+    func waitForDuplicates(_ key: String, count: Int, timeout: Duration = .seconds(1)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while inFlight[key]?.count != count && ContinuousClock.now < deadline { await Task.yield() }
+        return inFlight[key]?.count == count
+    }
+
 #if DEBUG
     /// All mutations happen on the actor before yielding, so this test does
     /// not depend on the speed of the runner or the tracker concurrency limit.
@@ -368,12 +375,6 @@ actor TicketResolver {
         let first = pendingSave
         for i in 2...128 { remember(line, for: "issue:ppm:SAMPLE-\(i)") }
         return first != nil && pendingSave == first
-    }
-
-    private func waitForDuplicates(_ key: String, count: Int) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(1)
-        while inFlight[key]?.count != count && ContinuousClock.now < deadline { await Task.yield() }
-        return inFlight[key]?.count == count
     }
 
     private actor SharedReadFixture {
