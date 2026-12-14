@@ -70,6 +70,32 @@ enum ExplorationDisplayChecks {
                 failures.append("each occurrence draws only on its owning display")
             }
         }
+        for display in displays {
+            let frame = display.content
+            let grid = ExplorationPolicy.tiles(in: frame, around: CGPoint(x: frame.maxX + 1, y: frame.midY))
+            let farGrid = ExplorationPolicy.tiles(in: frame, around: CGPoint(x: frame.maxX + 800, y: frame.midY))
+            if grid.count != farGrid.count || !grid.allSatisfy(farGrid.contains) {
+                failures.append("a neighboring display must not get an extra partial capture")
+            }
+            for x in [frame.minX, frame.maxX - 1] {
+                for y in [frame.minY, frame.maxY - 1] {
+                    let corner = CGPoint(x: x, y: y)
+                    let tiles = ExplorationPolicy.tiles(in: frame, around: corner)
+                    let link = CGRect(x: x == frame.minX ? frame.minX + 8 : frame.maxX - 488,
+                                      y: y == frame.minY ? frame.minY + 8 : frame.maxY - 28, width: 480, height: 20)
+                    guard let first = tiles.first, first.contains(corner), first.contains(link),
+                          frame.contains(first), first.size == CGSize(width: 620, height: 300),
+                          tiles.count == grid.count, grid.allSatisfy(tiles.contains) else {
+                        failures.append("the full corner tile must cover the link once on its own display")
+                        continue
+                    }
+                }
+            }
+        }
+        let tiny = CGRect(x: -28.35, y: 120.45, width: 27.1, height: 33.25)
+        if ExplorationPolicy.tiles(in: tiny, around: tiny.origin) != [tiny] {
+            failures.append("an edge click inside a small display must not duplicate or exceed its content")
+        }
         failures += checkPointerPriority()
         return failures
     }
