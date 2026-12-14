@@ -234,6 +234,8 @@ Both shortcuts are fully configurable. F1 through F20 work without modifiers; re
 | Return | Apply the previewed input. |
 | Escape | Cancel a tracker choice or clear active input first. Otherwise turn detection OFF and keep a pinned window. |
 
+The focused card reads the clipboard once per press of ⌘V, ⇧⌘V or ⌥⇧⌘V. Other Command-V combinations pass through.
+
 Typing is captured only while the inspection window is focused. Global wheel navigation is passive: Nuncid responds to the configured modifier without consuming the active app’s scroll event. While you scroll outside the card, it fades to 50% opacity; it returns when scrolling settles or the pointer re-enters. Reduce Transparency keeps it opaque.
 
 ## Build from source
