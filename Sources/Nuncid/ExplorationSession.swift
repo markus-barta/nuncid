@@ -132,7 +132,9 @@ private final class ExplorationMarkerView: NSView {
     var hasSourceAnchors: Bool { !occurrences.isEmpty }
 #if DEBUG
     private var tickDisplayReads = 0
+    private var dispatchPasses = 0
 #endif
+    private var lastDispatchLimit = 0
     private var cachedVisibleIDs: [String]?
     private var previousNavigationIDs: [String] = []
     private var workers: [String: Task<Void, Never>] = [:]
@@ -281,7 +283,9 @@ private final class ExplorationMarkerView: NSView {
         let point = NSEvent.mouseLocation
         updateHover(at: point, now: now, delay: Double(preferences.hoverMilliseconds) / 1_000)
         renderMarkers()
-        pump()
+        // Discovery, hover promotion, retry and completion already request
+        // dispatch. Only a live limit change needs the timer to reconsider it.
+        pump(limit: preferences.parallelLookups, onlyIfLimitChanged: true)
     }
 
     private func updateHover(at point: CGPoint, now: Date, delay: TimeInterval) {
@@ -423,9 +427,13 @@ private final class ExplorationMarkerView: NSView {
         return ids
     }
 
-    private func pump() {
-        guard isActive else { return }
-        let limit = ExplorationPreferences.load().parallelLookups
+    private func pump(limit: Int = ExplorationPreferences.load().parallelLookups, onlyIfLimitChanged: Bool = false) {
+        guard isActive, !onlyIfLimitChanged || limit != lastDispatchLimit else { return }
+        lastDispatchLimit = limit
+        guard workers.count < limit else { return }
+#if DEBUG
+        dispatchPasses += 1
+#endif
         let allowed = automaticEnabled ? visibleJobIDs() : manualRequests.sorted()
         var pending = allowed.filter { jobs[$0]?.outcome == .queued && jobs[$0]?.specs.isEmpty == false }
         if let promoted, automaticEnabled || manualRequests.contains(promoted), jobs[promoted]?.outcome == .queued, jobs[promoted]?.specs.isEmpty == false { pending.insert(promoted, at: 0) }
@@ -937,6 +945,41 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    /// One actor turn keeps the started workers from completing during this
+    /// check. End cancels them before any lookup can run.
+    private func checkDispatchChanges() -> [String] {
+        isActive = true; automaticEnabled = true
+        defer { end() }
+        for index in 1...3 {
+            let id = "SAMPLE-\(index)"
+            let rect = CGRect(x: index * 20, y: 0, width: 10, height: 10)
+            occurrences.append(ExplorationOccurrence(jobID: id, anchor: ScanFeedbackAnchor(literal: id, bounds: rect), confidence: 1))
+            jobs[id] = ExplorationJob(id: id, literal: id, specs: [.issue(tracker: .ppm, key: id)],
+                                      contextReason: "Fixture", outcome: .matched)
+        }
+        pump(limit: 1)
+        let settled = dispatchPasses
+        for _ in 0..<1_200 { pump(limit: 1, onlyIfLimitChanged: true) }
+        guard dispatchPasses == settled, workers.isEmpty else { return ["settled page rescanned its lookup queue"] }
+
+        for key in jobs.keys { jobs[key]?.outcome = .queued }
+        promoted = "SAMPLE-3"
+        pump(limit: 1)
+        guard workers.count == 1, workers["SAMPLE-3"] != nil else { return ["missed a new promoted request"] }
+        let busy = dispatchPasses
+        for _ in 0..<1_200 { pump(limit: 1) }
+        guard dispatchPasses == busy else { return ["full queue rescanned without a free slot"] }
+        pump(limit: 2, onlyIfLimitChanged: true)
+        pump(limit: 1, onlyIfLimitChanged: true)
+        guard workers.count == 2, workers["SAMPLE-1"] != nil else { return ["live limit increase or decrease lost work"] }
+        pump(limit: 3, onlyIfLimitChanged: true)
+        guard workers.count == 3 else { return ["live increase left an idle slot"] }
+        suspend()
+        automaticEnabled = true
+        pump(limit: 3)
+        return workers.count == 3 ? [] : ["same-limit resumption stranded work"]
+    }
+
     private func checkVisibleOrder() -> [String] {
         defer { occurrences.removeAll(); focus = .zero }
         func occurrence(_ id: String, _ x: CGFloat) -> ExplorationOccurrence {
@@ -1034,6 +1077,8 @@ private final class ExplorationMarkerView: NSView {
         }
         failures += checkReadPacing()
         failures += session.checkVisibleOrder()
+        let dispatch = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay)
+        failures += dispatch.checkDispatchChanges()
         session.isActive = true; session.automaticEnabled = true
         let frame = NuncidWindowPlacement.probeScreen?.frame ?? NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1000, height: 800)
         let center = CGPoint(x: frame.midX, y: frame.midY)
