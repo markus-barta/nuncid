@@ -1506,6 +1506,54 @@ private struct OverlayRootView: View {
     var debugTrackerFrame: CGRect { panel.frame }
     var debugVisibleStatus: String? { viewState.visibleStatus }
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
+    /// Call the exact closure handed to AppKit. No system events are posted.
+    func checkLocalInput(near point: CGPoint) -> [String] {
+        let saved = onInput
+        defer { onInput = saved; hide() }
+        var entries: [String] = []
+        onInput = { input in
+            switch input {
+            case let .letters(text), let .digits(text): entries.append(text)
+            case .escape: entries.append("escape")
+            case .submit: entries.append("return")
+            case .backspace: entries.append("delete")
+            case .hyphen: entries.append("-")
+            case .paste: entries.append("paste")
+            }
+        }
+        showExploration([], status: "Ready", near: point)
+        func key(_ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = [], window: Int? = nil) -> NSEvent? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                            windowNumber: window ?? panel.windowNumber, context: nil,
+                            characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)
+        }
+        guard let a = key(0, "a"), let dash = key(27, "-"), let digit = key(19, "2"),
+              let submit = key(36, "\r"), let delete = key(51, "\u{7F}"), let esc = key(53, "\u{1B}"),
+              let next = key(125, "\u{F701}"), let tab = key(48, "\t"), let quit = key(12, "q", .command),
+              let unrelated = key(0, "a", window: 0), a.window === panel else { return ["missing local key fixture"] }
+        guard !panel.isKeyWindow, localEvent(a) === a, entries.isEmpty else { return ["inactive card consumed a key"] }
+        panel.makeKeyAndOrderFront(nil)
+        guard panel.isKeyWindow, debugOnProbeDisplay else { return ["missing focused card for input test"] }
+        for event in [a, dash, digit, delete, submit, esc] {
+            guard localEvent(event) == nil else { return ["handled key returned to AppKit"] }
+        }
+        let expected = ["a", "-", "2", "delete", "return", "escape"]
+        guard entries == expected, localEvent(tab) === tab, localEvent(quit) === quit,
+              localEvent(unrelated) === unrelated else { return ["card swallowed unrelated keys or processed input twice"] }
+        var choices: [Tracker] = []
+        guard chooseTracker(for: "SAMPLE-42", options: [.ppm, .pma], verified: true, completion: {
+            if let tracker = $0 { choices.append(tracker) }
+        }), let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                 wheel1: 12, wheel2: 0, wheel3: 0).flatMap({ NSEvent(cgEvent: $0) }),
+              localEvent(scroll) === scroll, localEvent(next) == nil, localEvent(submit) == nil,
+              choices == [.ppm], entries == expected else { return ["picker must own scroll and handle selection once"] }
+        hide()
+        guard localEvent(a) === a, localEvent(scroll) === scroll, entries == expected else {
+            return ["hidden card intercepted an event"]
+        }
+        return []
+    }
+
     func checkBackgroundRefresh(near point: CGPoint) -> [String] {
         let first = TicketLine(key: "FIX-1", state: "open", title: "First", source: "ppm")
         let updated = TicketLine(key: first.key, state: "done", title: "Updated", source: first.source,
@@ -1694,9 +1742,7 @@ private struct OverlayRootView: View {
         content.onPointerInside = { [weak self] inside in self?.viewState.pointerInside = inside }
         content.clearRoundedBacking()
         panel.contentView = content
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown]) { [weak self] event in
-            self?.handle(event) ?? event
-        }
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown], handler: localEvent)
         globalScrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             self?.handleGlobalScroll(event)
         }
@@ -2036,6 +2082,13 @@ private struct OverlayRootView: View {
         }
     }
 
+    // When the controller is gone, pass the event through. Otherwise
+    // preserve nil so AppKit stops dispatching a handled event.
+    private lazy var localEvent: (NSEvent) -> NSEvent? = { [weak self] event in
+        guard let self else { return event }
+        return self.handle(event)
+    }
+
     private func handle(_ event: NSEvent) -> NSEvent? {
         guard panel.isVisible else { return event }
         if requiresPermissionGuide {
@@ -2044,13 +2097,15 @@ private struct OverlayRootView: View {
         }
         if event.type == .scrollWheel {
             if viewState.trackerChoice != nil { return event }
-            let pointerInside = event.window === panel || panel.frame.contains(NSEvent.mouseLocation)
+            // A Settings window can overlap the card. Its wheel events
+            // belong to it even when the pointer lies inside both frames.
+            let pointerInside = event.window === panel || (event.window == nil && panel.frame.contains(NSEvent.mouseLocation))
             if !pointerInside { noteExternalScroll() }
             navigateScroll(event, pointerInside: pointerInside)
             return pointerInside ? nil : event
         }
         guard event.window === panel else { return event }
-        guard panel.isKeyWindow else { return event }
+        guard panel.isKeyWindow, !(panel.firstResponder is NSTextView) else { return event }
         guard event.type == .keyDown else { return event }
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "v" {
             onInput?(.paste(NSPasteboard.general.string(forType: .string) ?? "")); return nil
