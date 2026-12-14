@@ -1553,6 +1553,7 @@ private struct OverlayRootView: View {
     var onExploreNavigation: ((Int, Bool) -> Bool)?
     var onClose: (() -> Void)?
     var onInput: ((PinnedInputEvent) -> Void)?
+    private var readPaste = { NSPasteboard.general.string(forType: .string) ?? "" }
     var onLeaveInput: (() -> Void)?
     var onSelectionChange: ((TicketLine) -> Void)?
     var onExternalContentMayMove: (() -> Void)?
@@ -1648,8 +1649,10 @@ private struct OverlayRootView: View {
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
     /// Call the exact closure handed to AppKit. No system events are posted.
     func checkLocalInput(near point: CGPoint) -> [String] {
-        let saved = onInput
-        defer { onInput = saved; hide() }
+        let saved = onInput, originalPaste = readPaste
+        var reads = 0
+        readPaste = { reads += 1; return "SAMPLE-42" }
+        defer { onInput = saved; readPaste = originalPaste; hide() }
         var entries: [String] = []
         onInput = { input in
             switch input {
@@ -1662,16 +1665,19 @@ private struct OverlayRootView: View {
             }
         }
         showExploration([], status: "Ready", near: point)
-        func key(_ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = [], window: Int? = nil) -> NSEvent? {
+        func key(_ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = [],
+                 window: Int? = nil, repeated: Bool = false) -> NSEvent? {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                             windowNumber: window ?? panel.windowNumber, context: nil,
-                            characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)
+                            characters: text, charactersIgnoringModifiers: text, isARepeat: repeated, keyCode: code)
         }
         guard let a = key(0, "a"), let dash = key(27, "-"), let digit = key(19, "2"),
               let submit = key(36, "\r"), let delete = key(51, "\u{7F}"), let esc = key(53, "\u{1B}"),
               let next = key(125, "\u{F701}"), let tab = key(48, "\t"), let quit = key(12, "q", .command),
               let unrelated = key(0, "a", window: 0), a.window === panel else { return ["missing local key fixture"] }
-        guard !panel.isKeyWindow, localEvent(a) === a, entries.isEmpty else { return ["inactive card consumed a key"] }
+        guard let paste = key(9, "v", .command), let otherPaste = key(9, "v", .command, window: 0),
+              !panel.isKeyWindow, localEvent(a) === a, localEvent(paste) === paste,
+              reads == 0, entries.isEmpty else { return ["inactive card consumed a key or read the clipboard"] }
         panel.makeKeyAndOrderFront(nil)
         guard panel.isKeyWindow, debugOnProbeDisplay else { return ["missing focused card for input test"] }
         for event in [a, dash, digit, delete, submit, esc] {
@@ -1680,15 +1686,44 @@ private struct OverlayRootView: View {
         let expected = ["a", "-", "2", "delete", "return", "escape"]
         guard entries == expected, localEvent(tab) === tab, localEvent(quit) === quit,
               localEvent(unrelated) === unrelated else { return ["card swallowed unrelated keys or processed input twice"] }
+        guard localEvent(otherPaste) === otherPaste, reads == 0 else { return ["another window triggered a paste"] }
+        let accepted: [NSEvent.ModifierFlags] = [.command, [.command, .shift], [.command, .option, .shift]]
+        let unrelatedChords: [NSEvent.ModifierFlags] = [
+            [.command, .control], [.command, .option], [.command, .control, .shift], [.command, .function]
+        ]
+        for caps in [NSEvent.ModifierFlags(), .capsLock] {
+            for chord in accepted {
+                let flags = chord.union(caps)
+                let before = reads
+                guard let first = key(9, "V", flags), let held = key(9, "V", flags, repeated: true),
+                      localEvent(first) == nil, reads == before + 1, entries == expected + ["paste"],
+                      localEvent(held) == nil, reads == before + 1, entries == expected + ["paste"] else {
+                    return ["a deliberate paste must read and deliver once per key press"]
+                }
+                entries.removeLast()
+            }
+        }
         var choices: [Tracker] = []
         guard chooseTracker(for: "SAMPLE-42", options: [.ppm, .pma], verified: true, completion: {
             if let tracker = $0 { choices.append(tracker) }
-        }), let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+        }), let pending = debugChoice else { return ["missing pending tracker choice"] }
+        for chord in unrelatedChords {
+            for caps in [NSEvent.ModifierFlags(), .capsLock] {
+                for repeated in [false, true] {
+                    guard let event = key(9, "v", chord.union(caps), repeated: repeated),
+                          localEvent(event) === event, reads == 6, entries == expected,
+                          debugChoice?.id == pending.id, choices.isEmpty else {
+                        return ["an unrelated shortcut read the clipboard or changed the tracker choice"]
+                    }
+                }
+            }
+        }
+        guard let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                  wheel1: 12, wheel2: 0, wheel3: 0).flatMap({ NSEvent(cgEvent: $0) }),
               localEvent(scroll) === scroll, localEvent(next) == nil, localEvent(submit) == nil,
               choices == [.ppm], entries == expected else { return ["picker must own scroll and handle selection once"] }
         hide()
-        guard localEvent(a) === a, localEvent(scroll) === scroll, entries == expected else {
+        guard localEvent(a) === a, localEvent(scroll) === scroll, localEvent(paste) === paste, reads == 6, entries == expected else {
             return ["hidden card intercepted an event"]
         }
         return []
@@ -2311,7 +2346,12 @@ private struct OverlayRootView: View {
         guard panel.isKeyWindow, !(panel.firstResponder is NSTextView) else { return event }
         guard event.type == .keyDown else { return event }
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "v" {
-            onInput?(.paste(NSPasteboard.general.string(forType: .string) ?? "")); return nil
+            // A paste can start a tracker lookup. Other Command-V chords
+            // belong to the responder chain, even during tracker selection.
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+            guard flags == .command || flags == [.command, .shift] || flags == [.command, .option, .shift] else { return event }
+            if !event.isARepeat { onInput?(.paste(readPaste())) }
+            return nil
         }
         if handleChoiceKey(event.keyCode, modifiers: event.modifierFlags) { return nil }
         switch event.keyCode {
