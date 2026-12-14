@@ -824,6 +824,15 @@ private struct PinnedContext: View {
     }
 }
 
+private struct ManualRetry {
+    let id = UUID()
+    let target: String
+    let perform: ((UUID) -> Void)?
+    var pending: Bool { perform == nil }
+
+    func submit() { perform?(id) }
+}
+
 private struct OverlayContent: View {
     let lines: [TicketLine]
     let selectedIndex: Int
@@ -841,6 +850,7 @@ private struct OverlayContent: View {
     let onCycleResult: (Int) -> Void
     let onCycleProject: (Int) -> Void
     var guidance: EntryGuidance? = nil
+    var retry: ManualRetry? = nil
     var onDismissGuidance: () -> Void = {}
     var trackerChoice: TrackerChoice? = nil
     var liveResize = false
@@ -987,6 +997,17 @@ private struct OverlayContent: View {
             .measureForCardProbe("guidance")
             .background(Color(nsColor: .windowBackgroundColor))
             .overlay(alignment: .top) { Divider() }
+        } else if let retry {
+            Button(action: retry.submit) {
+                Label("Retry", systemImage: "arrow.clockwise")
+            }
+            .disabled(retry.pending)
+            .help("Retry \(retry.target)")
+            .accessibilityLabel("Retry \(retry.target)")
+            .measureForCardProbe("retry")
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+            .overlay(alignment: .top) { Divider() }
         }
     }
 
@@ -1016,7 +1037,7 @@ private struct OverlayContent: View {
                         .measureForCardProbe("status")
                 }
                 .layoutPriority(1)
-                if !busy, guidance == nil, height >= 72 {
+                if !busy, guidance == nil, retry == nil, height >= 72 {
                     ViewThatFits(in: .vertical) {
                         Text(hint).font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1027,7 +1048,7 @@ private struct OverlayContent: View {
             }
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if spacious && guidance == nil { pinnedFooter.frame(height: 24).padding(.bottom, 6) }
+            if spacious && guidance == nil && retry == nil { pinnedFooter.frame(height: 24).padding(.bottom, 6) }
         }
         .padding(.horizontal, 12)
         .frame(width: size.width / scale, height: height)
@@ -1399,6 +1420,7 @@ struct AppearanceCardPreview: View {
     var visibleStatus: String? { status(for: entry.draft) }
 
     private func status(for draft: OverlayEntry.Draft) -> String? {
+        if let retry, retry.pending { return "Checking \(retry.target)…" }
         guard detectionEnabled, !sticky, !permissionRequired, lines.isEmpty,
               !draft.active, statusText?.hasPrefix("Detection on") == true
         else { return statusText }
@@ -1415,6 +1437,7 @@ struct AppearanceCardPreview: View {
 
     @Published var trackerChoice: TrackerChoice?
     @Published var guidance: EntryGuidance?
+    @Published var retry: ManualRetry?
     @Published var preferences = PresentationPreferences.load()
     @Published var scrollModifier = PopupInteractionPreferences.load().scrollModifier
     @Published var liveResize = false
@@ -1454,6 +1477,7 @@ private struct OverlayRootView: View {
                 onCycleResult: onCycleResult,
                 onCycleProject: onCycleProject,
                 guidance: state.guidance,
+                retry: state.retry,
                 onDismissGuidance: { state.guidance = nil },
                 trackerChoice: state.trackerChoice,
                 liveResize: state.liveResize,
@@ -1517,7 +1541,8 @@ private struct OverlayRootView: View {
     // A missed key can be corrected while its status is on screen.
     // Replacing that status retires the attempted destination with it.
     private(set) var missedIssue: MissedIssue?
-    private var statusText: String? { didSet { missedIssue = nil } }
+    private var manualMiss = false
+    private var statusText: String? { didSet { missedIssue = nil; manualMiss = false } }
     private var eventMonitor: Any?
     private var globalScrollMonitor: Any?
     private var preferenceObserver: NSObjectProtocol?
@@ -1550,6 +1575,10 @@ private struct OverlayRootView: View {
     var debugInput: String? { viewState.entry.draft.text }
     var debugGuidance: EntryGuidance? { viewState.guidance }
     var debugChoice: TrackerChoice? { viewState.trackerChoice }
+    var debugRetry: (() -> Void)? {
+        guard let action = viewState.retry, !action.pending else { return nil }
+        return action.submit
+    }
     func debugChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> Bool {
         handleChoiceKey(code, modifiers: modifiers)
     }
@@ -2030,8 +2059,31 @@ private struct OverlayRootView: View {
         renderPinned(useSavedPosition: false)
     }
 
+    var retryPending: Bool { viewState.retry?.pending == true }
+
+    func offerRetry(_ target: String, action: @escaping () -> Void) {
+        guard isVisible, selectedLine == nil, !requiresPermissionGuide else { return }
+        manualMiss = true
+        viewState.retry = ManualRetry(target: target) { [weak self] id in
+            guard let self, viewState.retry?.id == id, isVisible, !requiresPermissionGuide else { return }
+            // Consume this exact button before dispatch. A stale click must
+            // never retry a newer failure, even for the same key.
+            clearRetry()
+            action()
+        }
+    }
+
+    func retryStarted(_ target: String) {
+        viewState.retry = ManualRetry(target: target, perform: nil)
+    }
+
+    func clearRetry() {
+        if viewState.retry != nil { viewState.retry = nil }
+    }
+
     func dismissMiss() {
-        guard missedIssue != nil else { return }
+        guard missedIssue != nil || manualMiss else { return }
+        clearRetry()
         statusText = nil
         viewState.statusText = nil
         viewState.updateEntry()
@@ -2040,6 +2092,7 @@ private struct OverlayRootView: View {
     /// Closing normally preserves the current selection. Forget also releases
     /// the hidden card's copy of the results and any lookup status.
     func forgetResults() {
+        clearRetry()
         dismissGuidance()
         viewState.updateEntry()
         displayedLines = []
@@ -2244,6 +2297,7 @@ private struct OverlayRootView: View {
     }
 
     private func resetResultInteraction() {
+        clearRetry()
         dismissGuidance()
         queuedResultDirections.removeAll()
         resultNavigationScheduled = false

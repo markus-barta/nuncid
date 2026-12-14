@@ -129,7 +129,7 @@ jobs:
               empty = layout(f"empty-{zoom}", zoom, "--overlay-empty-probe")
               check_status("empty", empty, zoom)
               for mode in ("light", "dark"):
-                  for state in ("ready", "reading", "checking", "miss", "context", "typing", "guidance"):
+                  for state in ("ready", "reading", "checking", "miss", "context", "typing", "guidance", "retry", "retrying"):
                       name = f"status-{state}-{mode}-{zoom}"
                       flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]
                       if mode == "dark":
@@ -139,7 +139,19 @@ jobs:
                       if state == "guidance":
                           flags.extend(["--overlay-guidance-probe", "--overlay-invalid-entry-probe"])
                       sample = layout(name, zoom, *flags)
-                      check_status(name, sample, zoom, state in ("reading", "checking"))
+                      check_status(name, sample, zoom, state in ("reading", "checking", "retrying"))
+                      if state in ("retry", "retrying"):
+                          left, top, width, height = sample["retry"]
+                          _, y, _, h = sample["status"]
+                          if (width < 44 or height < 18 or y + h > top + 0.5 or
+                                  top + height > (130 if zoom == "30" else 260) or "statusHint" in sample):
+                              raise SystemExit(f"Retry overlaps status or clips in {name}: {sample}")
+                          if state == "retry":
+                              before_retry = sample
+                          else:
+                              compare(before_retry, sample, ("retry",))
+                      elif "retry" in sample:
+                          raise SystemExit(f"Unexpected manual retry in {name}")
                       compare(empty, sample, ("close", "navigation", "pin", "zoom"))
                       if (state == "guidance") != ("guidance" in sample):
                           raise SystemExit(f"Wrong guidance state in {name}")

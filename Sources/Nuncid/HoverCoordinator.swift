@@ -411,7 +411,107 @@ enum LookupSourceLifecyclePolicy {
         }
         let navigationFailures = await checkEntryCancellation(near: center, defaults: defaults)
         guard navigationFailures.isEmpty else { return navigationFailures }
-        return await checkPaste(near: center, defaults: defaults)
+        let pasteFailures = await checkPaste(near: center, defaults: defaults)
+        guard pasteFailures.isEmpty else { return pasteFailures }
+        return await checkManualRetry(near: center, defaults: defaults)
+    }
+
+    private static func checkManualRetry(near center: CGPoint, defaults: UserDefaults) async -> [String] {
+        actor Reads {
+            var sent: [CandidateSpec] = []
+            func read(_ spec: CandidateSpec) -> TicketLine? {
+                let recovered = sent.contains(spec)
+                sent.append(spec)
+                guard recovered else { return nil }
+                switch spec {
+                case let .issue(tracker, key):
+                    return TicketLine(key: key, state: "open", title: "Recovered", source: tracker.rawValue)
+                case .pullRequest, .workflowRun:
+                    return TicketLine(key: spec.cacheKey, state: "open", title: "Recovered", source: "gh")
+                }
+            }
+        }
+        let directory = TrackerDirectory.shared
+        let saved = (directory.connections, directory.projects)
+        defer { directory.replace(connections: saved.0, projects: saved.1, persist: false) }
+        let project = ProjectDescriptor(key: "OTHER", name: "Synthetic", aliases: [], tracker: .pma)
+        directory.replace(connections: TrackerConnection.defaults, projects: [project], persist: false)
+        let reads = Reads()
+        let resolver = TicketResolver(lookupForTesting: { await reads.read($0) })
+        let coordinator = HoverCoordinator(testResolver: resolver, defaults: defaults)
+        let overlay = coordinator.overlay
+        defer { overlay.hide() }
+        overlay.showExploration([], status: "Ready", near: center)
+
+        let targets: [(String, CandidateSpec)] = [
+            ("https://pm.barta.cm/issues/OTHER-65", .issue(tracker: .ppm, key: "OTHER-65")),
+            ("https://github.com/example/demo/pull/42", .pullRequest(number: 42, repo: "example/demo")),
+            ("https://github.com/example/demo/actions/runs/43", .workflowRun(id: 43, repo: "example/demo"))
+        ]
+        var expected: [CandidateSpec] = []
+        for (reference, spec) in targets {
+            coordinator.handleInput(.paste(reference))
+            await coordinator.editTask?.value
+            expected.append(spec)
+            guard let stale = overlay.debugRetry, await reads.sent == expected else {
+                return ["manual failure should offer a retry without a new request"]
+            }
+            coordinator.handleInput(.paste(reference))
+            await coordinator.editTask?.value
+            stale()
+            guard let retry = overlay.debugRetry, await reads.sent == expected else {
+                return ["ordinary paste must reuse the miss and retire its old action"]
+            }
+            retry()
+            retry()
+            guard overlay.retryPending, overlay.debugRetry == nil, let pending = coordinator.editTask else {
+                return ["retry must disable itself before reading"]
+            }
+            await pending.value
+            expected.append(spec)
+            retry()
+            guard overlay.selectedLine?.title == "Recovered", !overlay.retryPending, overlay.debugRetry == nil,
+                  await reads.sent == expected else { return ["manual retry did not recover on exactly one original destination"] }
+        }
+
+        for (index, action) in ["draft", "escape", "navigate", "changed", "cancel", "hide", "forget"].enumerated() {
+            if !overlay.isVisible { overlay.showExploration([], status: "Ready", near: center) }
+            let key = "OTHER-\(index + 70)"
+            coordinator.handleInput(.paste(key))
+            await coordinator.editTask?.value
+            expected.append(.issue(tracker: .pma, key: key))
+            guard let retry = overlay.debugRetry else { return ["missing manual retry before \(action)"] }
+            switch action {
+            case "draft":
+                coordinator.handleInput(.digits("9"))
+                coordinator.handleInput(.escape)
+            case "escape": coordinator.handleInput(.escape)
+            case "navigate": overlay.advanceCaptureProbe()
+            case "changed":
+                directory.replace(connections: [TrackerConnection.defaults[0]], projects: [], persist: false)
+                retry()
+                guard overlay.debugVisibleStatus?.hasPrefix("Trackers changed") == true,
+                      overlay.missedIssue?.project == "OTHER", overlay.missedIssue?.tracker == nil else {
+                    return ["changed connection did not retire the destination"]
+                }
+                directory.replace(connections: TrackerConnection.defaults, projects: [project], persist: false)
+            case "cancel":
+                retry()
+                guard let pending = coordinator.editTask else { return ["retry must start before cancellation"] }
+                coordinator.handleInput(.escape)
+                await pending.value
+                guard pending.isCancelled else { return ["Escape should cancel a pending retry"] }
+            case "hide": coordinator.endExploration()
+            default: await coordinator.clearCache(defaults: defaults).value
+            }
+            retry()
+            await coordinator.editTask?.value
+            guard overlay.debugRetry == nil, !overlay.retryPending, await reads.sent == expected else {
+                return ["stale retry survived \(action)"]
+            }
+            overlay.dismissMiss()
+        }
+        return []
     }
 
     private static func checkEntryCancellation(near center: CGPoint, defaults: UserDefaults) async -> [String] {
@@ -892,7 +992,7 @@ enum LookupSourceLifecyclePolicy {
 
     func escapeInspection() {
         if overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
-        if editState.hasInput {
+        if editState.hasInput || overlay.retryPending {
             directGeneration += 1; resetEditing(); overlay.setInput(nil)
         } else {
             overlay.dismissMiss()
@@ -1264,34 +1364,47 @@ enum LookupSourceLifecyclePolicy {
             resolveDirect(project: project ?? pendingProject ?? currentProject, number: number, explicitTracker: tracker,
                           continuingNumber: project == nil && pendingProject == nil)
         case let .github(spec):
-            let label: String
-            switch spec {
-            case let .pullRequest(number, _): label = "PR \(number)"
-            case let .workflowRun(id, _): label = "Run \(id)"
-            case .issue: return
-            }
-            let generation = directGeneration
-            let checking = "Checking \(label)…"
-            overlay.setInput(checking)
-            activity.entry(checking)
-            editTask = Task { [weak self] in
-                guard let self, !Task.isCancelled, generation == directGeneration else { return }
-                let line = await resolver.resolve(spec)
-                guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
-                overlay.setInput(nil)
-                if let line {
-                    overlay.replacePinnedResults([line], selecting: line.key)
-                    activity.selected(line)
-                } else {
-                    overlay.showPinnedStatus("No verified match for \(label)")
-                    activity.status("No match")
+            resolveGitHub(spec)
+        }
+    }
+
+    private func resolveGitHub(_ spec: CandidateSpec, retry: Bool = false) {
+        let label, repository: String
+        switch spec {
+        case let .pullRequest(number, repo): label = "PR \(number)"; repository = repo
+        case let .workflowRun(id, repo): label = "Run \(id)"; repository = repo
+        case .issue: return
+        }
+        let generation = directGeneration
+        let checking = "Checking \(label)…"
+        overlay.setInput(checking)
+        if retry { overlay.retryStarted(label) }
+        activity.entry(checking)
+        editTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, generation == directGeneration else { return }
+            let line = await resolver.resolve(spec, retryMiss: retry)
+            guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
+            overlay.setInput(nil)
+            if let line {
+                overlay.replacePinnedResults([line], selecting: line.key)
+                activity.selected(line)
+            } else {
+                overlay.showPinnedStatus("No verified match for \(label) in \(repository)")
+                activity.status("No match")
+                overlay.offerRetry("\(label) in \(repository)") { [weak self] in
+                    guard let self, generation == directGeneration else { return }
+                    exploration.holdPresentation()
+                    directGeneration += 1
+                    resetEditing()
+                    resolveGitHub(spec, retry: true)
                 }
             }
         }
     }
 
     private func resolveDirect(project: String, number: Int, explicitTracker: Tracker? = nil,
-                               continuingNumber: Bool = false, directory: TrackerDirectory = .shared) {
+                               continuingNumber: Bool = false, directory: TrackerDirectory = .shared,
+                               retry: Bool = false) {
         resetEditing()
         directGeneration += 1
         let generation = directGeneration
@@ -1345,11 +1458,13 @@ enum LookupSourceLifecyclePolicy {
             // Until this result is visible, even the same project may be
             // switching trackers. Re-check ownership for a new number.
             if !continuingNumber { editState.rememberProject(project) }
+            let connections = directory.connections
             overlay.setInput(key)
+            if retry { overlay.retryStarted(key) }
             activity.entry("Resolving \(key)…")
             editTask = Task {
                 guard !Task.isCancelled, generation == directGeneration else { return }
-                let line = await resolver.resolve(.issue(tracker: tracker, key: key))
+                let line = await resolver.resolve(.issue(tracker: tracker, key: key), retryMiss: retry)
                 guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
                 editState.finishedProjectLookup()
                 if let line {
@@ -1362,12 +1477,26 @@ enum LookupSourceLifecyclePolicy {
                     overlay.showPinnedStatus("No verified match for \(key) on \(tracker.rawValue)",
                                              miss: .init(project: project, number: number, tracker: tracker))
                     activity.status("No match for \(key)")
+                    overlay.offerRetry("\(key) on \(tracker.rawValue)") { [weak self] in
+                        guard let self, generation == directGeneration else { return }
+                        // A retry never asks discovery to pick a different owner.
+                        guard connections == directory.connections, connections.contains(where: { $0.tracker == tracker }) else {
+                            let status = "Trackers changed. Enter \(key) again."
+                            overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: nil))
+                            activity.status(status)
+                            return
+                        }
+                        exploration.holdPresentation()
+                        resolveDirect(project: project, number: number, explicitTracker: tracker,
+                                      directory: directory, retry: true)
+                    }
                 }
             }
         }
     }
 
     private func resetEditing() {
+        overlay.clearRetry()
         overlay.cancelTrackerChoice()
         editTask?.cancel(); editTask = nil; editState.clear()
         activity.cancelEntry(returningTo: overlay.selectedLine)
