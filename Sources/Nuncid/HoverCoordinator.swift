@@ -125,7 +125,6 @@ enum LookupSourceLifecyclePolicy {
         overlay = OverlayController()
 #endif
         overlay.configurePermissionGuide(appState.permissionFlow)
-        overlay.setShortcutLabel(pinShortcutLabel)
         overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
         overlay.onClose = { [weak self] in self?.closePinned() }
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
@@ -169,7 +168,7 @@ enum LookupSourceLifecyclePolicy {
 #if DEBUG
             if NuncidWindowPlacement.probeScreen != nil { return }
 #endif
-            self.overlay.restorePinnedIfNeeded(shortcutLabel: self.pinShortcutLabel)
+            self.overlay.restorePinnedIfNeeded()
             self.updatePointerTimer()
         }
     }
@@ -245,13 +244,13 @@ enum LookupSourceLifecyclePolicy {
         Task { await resolver.clearCache() }
     }
 
-    func refreshPinShortcutLabel() {
-        overlay.setShortcutLabel(pinShortcutLabel)
+    func setPinShortcutLabel(_ label: String?) {
+        overlay.setShortcutLabel(label)
     }
 
 #if DEBUG
     func debugPinFooterProbe(near: CGPoint) -> String {
-        overlay.debugPinFooterProbe(label: pinShortcutLabel, near: near)
+        overlay.debugPinFooterProbe(near: near)
     }
 #endif
 
@@ -277,7 +276,6 @@ enum LookupSourceLifecyclePolicy {
         detection.toggle(); detectionOrigin = point
         directGeneration += 1
         resetEditing()
-        overlay.setShortcutLabel(pinShortcutLabel)
         if !overlay.isVisible { overlay.showExploration([], status: "Detection on · Point at an ID", near: point) }
         publishDetectionState(activity: "Detection on · Point at an ID")
         if waitForTarget || !eligibleDetectionTarget(point) { armDetectionTarget() }
@@ -354,9 +352,7 @@ enum LookupSourceLifecyclePolicy {
     }
 
     func performPinCommand() {
-        let state: PanelInteractionState = overlay.isSticky
-            ? (overlay.isActive ? .pinnedActive : .pinnedInactive)
-            : (overlay.isVisible ? .temporary : .hidden)
+        let state = PanelInteractionState(visible: overlay.isVisible, pinned: overlay.isSticky, focused: overlay.isActive)
         let action = PinCommandPolicy.action(for: state)
         switch action {
         case .closePinned:
@@ -368,7 +364,7 @@ enum LookupSourceLifecyclePolicy {
         case .pinTemporary:
             resetEditing()
             didBeginPinnedEdit = false
-            overlay.pin(shortcutLabel: pinShortcutLabel)
+            overlay.pin()
             syncSelectionContext()
             appState?.activity = "Pinned"
             return
@@ -376,7 +372,7 @@ enum LookupSourceLifecyclePolicy {
             resetEditing()
             didBeginPinnedEdit = false
         }
-        overlay.openPinned(shortcutLabel: pinShortcutLabel)
+        overlay.openPinned()
         guard appState?.canDetect == true else {
             overlay.showPinnedStatus(appState?.permissionFlow.blockedStatus ?? "Screen Recording required")
             appState?.requestScreenRecording()
@@ -407,8 +403,6 @@ enum LookupSourceLifecyclePolicy {
         exploration.tick()
     }
 
-    private var pinShortcutLabel: String { appState?.pinHotKey?.label ?? "Pin shortcut" }
-
     private func togglePinFromOverlay() {
         if overlay.isSticky {
             resetEditing()
@@ -419,7 +413,7 @@ enum LookupSourceLifecyclePolicy {
         }
         resetEditing()
         didBeginPinnedEdit = false
-        overlay.pin(shortcutLabel: pinShortcutLabel)
+        overlay.pin()
         syncSelectionContext()
         appState?.activity = "Pinned"
     }

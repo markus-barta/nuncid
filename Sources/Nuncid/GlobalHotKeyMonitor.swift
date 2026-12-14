@@ -46,6 +46,10 @@ private func nuncidHotKeyHandler(_: EventHandlerCallRef?, event: EventRef?, user
         if let handler { RemoveEventHandler(handler) }
     }
 
+    func isRegistered(_ command: Command) -> Bool {
+        handler != nil && references[command] != nil
+    }
+
     func configure(inspect: HotKey?, pin: HotKey?) {
         references.values.forEach { _ = UnregisterEventHotKey($0) }
         references.removeAll()

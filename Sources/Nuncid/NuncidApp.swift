@@ -95,7 +95,7 @@ import SwiftUI
         didSet { popupInteractionPreferences.persist() }
     }
     @Published var inspectHotKey: HotKey? { didSet { NuncidPreferences.save(inspectHotKey, key: "inspectHotKey"); configureHotKeys() } }
-    @Published var pinHotKey: HotKey? { didSet { NuncidPreferences.save(pinHotKey, key: "pinHotKey"); configureHotKeys(); coordinator?.refreshPinShortcutLabel() } }
+    @Published var pinHotKey: HotKey? { didSet { NuncidPreferences.save(pinHotKey, key: "pinHotKey"); configureHotKeys() } }
     @Published var hotKeyError: String?
     let updater = AppUpdater()
     let permissionFlow = ScreenRecordingPermissionFlow()
@@ -278,9 +278,16 @@ import SwiftUI
         hoverMatchFound = hoverScanningEnabled && found
     }
 
+    var registeredPinLabel: String? {
+        hotKeyMonitor.isRegistered(.pin) ? pinHotKey?.label : nil
+    }
+
     private func configureHotKeys() {
         guard coordinator != nil else { return }
-        defer { hotKeyMonitor.configureCancellation(enabled: hoverScanningEnabled) }
+        defer {
+            hotKeyMonitor.configureCancellation(enabled: hoverScanningEnabled)
+            coordinator.setPinShortcutLabel(registeredPinLabel)
+        }
         if NuncidPreferences.shortcutsConflict(inspect: inspectHotKey, pin: pinHotKey), let inspectHotKey {
             hotKeyMonitor.configure(inspect: inspectHotKey, pin: nil)
             hotKeyError = ["Detection and Pinned Card need different shortcuts.", hotKeyMonitor.errors[.inspect]]
@@ -666,9 +673,10 @@ import SwiftUI
             ]
             let point = NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation
             overlay.setDetectionEnabled(true)
-            overlay.show(lines, near: point, shortcutLabel: "⌥⇧Space")
+            overlay.setShortcutLabel("⌥⇧Space")
+            overlay.show(lines, near: point)
             if !CommandLine.arguments.contains("--overlay-temporary-probe") {
-                overlay.pin(shortcutLabel: "⌥⇧Space")
+                overlay.pin()
             }
             if CommandLine.arguments.contains("--overlay-header-context-probe") {
                 overlay.setInput("HAUSVERW", projectPreview: "HAUSVERW")
@@ -1237,7 +1245,8 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             SettingsPage(title: "Card Appearance", subtitle: "Set the default card style. Zoom (30–300%) is saved separately.",
                          bottomPadding: 12) {
-                AppearanceCardPreview(preferences: state.presentationPreferences)
+                AppearanceCardPreview(preferences: state.presentationPreferences, shortcutLabel: state.registeredPinLabel,
+                                      scrollModifier: state.popupInteractionPreferences.scrollModifier)
                     .frame(maxWidth: .infinity)
                 appearanceControls
             }
