@@ -167,6 +167,10 @@ jobs:
               print(f"Stable controls at {zoom}% with zero, one and three results: {three}")
               layout(f"long-dark-{zoom}", zoom, "--overlay-layout-dark-probe", "--overlay-long-keys-probe")
               for mode in ("light", "dark"):
+                  for query in ("context", "typo", "alias", "prefix"):
+                      flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
+                      sample = layout(f"project-{query}-{mode}-{zoom}", zoom, f"--overlay-header-{query}-probe", *flags)
+                      compare(three, sample, ("close", "navigation", "pin", "zoom", "primary", "source"))
                   flags = ["--overlay-guidance-probe"]
                   if mode == "dark":
                       flags.append("--overlay-layout-dark-probe")

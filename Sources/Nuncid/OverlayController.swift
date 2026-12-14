@@ -816,6 +816,7 @@ private struct PinnedContext: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.orange)
                         .lineLimit(1)
+                        .measureForCardProbe("match")
                 }
             }
             .frame(width: pinnedContextWidth, alignment: .leading)
