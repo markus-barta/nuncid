@@ -129,6 +129,9 @@ import Darwin
         labeled.showExploration([], status: "Detection on", near: point)
         check(labeled.debugOnProbeDisplay, "shortcut card stays on the probe display")
         check(labeled.debugShortcutLabel == "F19", "exploration footer keeps the saved pin shortcut")
+        labeled.setShortcutLabel(nil)
+        labeled.setInput("12")
+        check(labeled.debugShortcutLabel == nil, "cleared shortcuts stay hidden when card contents change")
         labeled.hide()
 #endif
         let main = CGRect(x: 0, y: 0, width: 1440, height: 900)

@@ -944,6 +944,18 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: pin command state transitions\n", stderr)
             exit(1)
         }
+        func hint(_ pinned: Bool, _ focused: Bool, detection: Bool = true, label: String? = "F19") -> String? {
+            let state = PanelInteractionState(visible: true, pinned: pinned, focused: focused)
+            return PinCommandPolicy.shortcutHint(for: state, label: label, detectionEnabled: detection)
+        }
+        guard hint(false, false) == "F19  Pin", hint(false, true) == "F19  Pin",
+              hint(true, false) == "F19  Focus", hint(true, false, detection: false) == "F19  Focus",
+              hint(true, true) == "F19  Unpin", hint(true, true, detection: false) == "F19  Unpin & close",
+              hint(false, true, label: nil) == nil, hint(true, true, label: "") == nil,
+              PinCommandPolicy.shortcutHint(for: .hidden, label: "F19", detectionEnabled: false) == nil else {
+            fputs("self-test failed: card shortcut hints follow focus and detection state\n", stderr)
+            exit(1)
+        }
         guard CircularNavigation.advancedIndex(current: 0, direction: -1, count: 3) == 2,
               CircularNavigation.advancedIndex(current: 2, direction: 1, count: 3) == 0,
               CircularNavigation.advancedIndex(current: 1, direction: 1, count: 3) == 2,

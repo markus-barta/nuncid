@@ -272,10 +272,27 @@ enum PinnedInputEvent {
     case paste(String)
 }
 
-enum PanelInteractionState { case hidden, temporary, pinnedInactive, pinnedActive }
+enum PanelInteractionState {
+    case hidden, temporary, pinnedInactive, pinnedActive
+
+    init(visible: Bool, pinned: Bool, focused: Bool) {
+        if pinned { self = focused ? .pinnedActive : .pinnedInactive }
+        else { self = visible ? .temporary : .hidden }
+    }
+}
 enum PinCommandAction: Equatable { case openPinned, pinTemporary, focusPinned, closePinned }
 
 enum PinCommandPolicy {
+    static func shortcutHint(for state: PanelInteractionState, label: String?, detectionEnabled: Bool) -> String? {
+        guard let label, !label.isEmpty else { return nil }
+        switch action(for: state) {
+        case .openPinned: return nil
+        case .pinTemporary: return "\(label)  Pin"
+        case .focusPinned: return "\(label)  Focus"
+        case .closePinned: return detectionEnabled ? "\(label)  Unpin" : "\(label)  Unpin & close"
+        }
+    }
+
     static func action(for state: PanelInteractionState) -> PinCommandAction {
         switch state {
         case .hidden: return .openPinned

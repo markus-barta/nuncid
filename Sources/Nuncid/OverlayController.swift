@@ -581,7 +581,7 @@ struct OverlayContent: View {
     let navigationGeneration: Int
     let navigationDirection: Int
     let sticky: Bool
-    let shortcutLabel: String
+    let shortcutLabel: String?
     let statusText: String?
     let inputText: String?
     let projectPreview: String?
@@ -594,6 +594,7 @@ struct OverlayContent: View {
     let onCycleProject: (Int) -> Void
     var zoomPercent: Int = 100
     var detectionEnabled: Bool = false
+    var focused: Bool = false
     var baselineSize: CGSize? = nil
     var chromeVisible: Bool = true
     var onZoom: (Int) -> Void = { _ in }
@@ -846,18 +847,29 @@ struct OverlayContent: View {
     }
 
     private var pinnedFooter: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "computermouse")
-            Text("scroll: result")
-            Text("·")
-            Text("⇧ scroll: project")
-            Text("·")
-            Text("\(scrollModifier.symbol) scroll anywhere")
-            Text("·")
-            Text("type: ticket/project")
-            Spacer()
-            Text("\(shortcutLabel): pin").lineLimit(1)
-        }.font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 8)
+        let state = PanelInteractionState(visible: true, pinned: sticky, focused: focused)
+        let shortcut = PinCommandPolicy.shortcutHint(for: state, label: shortcutLabel, detectionEnabled: detectionEnabled)
+        let typing = focused ? "Type a ticket or project" : "Click the card to type"
+        let compactTyping = focused ? "Type ticket or project" : "Click to type"
+        let scroll = "Scroll results  ·  ⇧ Scroll projects  ·  \(scrollModifier.symbol) Scroll anywhere"
+        let help = ["Scroll over the card for results. Shift-scroll for projects. Hold \(scrollModifier.title) to scroll from anywhere.",
+                    typing, shortcut].compactMap { $0 }.joined(separator: "  ")
+        return HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                Text("\(scroll)  ·  \(typing)")
+                Text("Scroll results  ·  ⇧ Projects  ·  \(scrollModifier.symbol) Anywhere  ·  \(compactTyping)")
+                Text("Scroll results  ·  \(typing)")
+                Text(typing)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let shortcut {
+                Text(shortcut).fontWeight(.medium).fixedSize()
+            }
+        }
+        .font(.caption2).lineLimit(1).foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .accessibilityElement(children: .ignore).accessibilityLabel(help)
+        .help(help)
     }
 }
 
@@ -922,6 +934,8 @@ private struct GhostNavigationButton: View {
 
 struct AppearanceCardPreview: View {
     let preferences: PresentationPreferences
+    let shortcutLabel: String?
+    let scrollModifier: PopupScrollModifier
     private let sampleLines = [
         TicketLine(key: "NUNCID-36", state: "in-progress", title: "Navigate results spatially from anywhere", source: "ppm", metadata: "ticket · high priority", detail: "The current ticket stays fixed while clear previous and next destinations move around it."),
         TicketLine(key: "NUNCID-35", state: "done", title: "Open the source and read every neighboring ID", source: "ppm"),
@@ -940,7 +954,7 @@ struct AppearanceCardPreview: View {
                 availableWidth: max(1, proxy.size.width - 4),
                 contentHeight: height
             )
-            OverlayContent(lines: sampleLines, selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1, sticky: true, shortcutLabel: "⌥⇧Space", statusText: nil, inputText: nil, projectPreview: nil, preferences: preferences, constrainedSize: CGSize(width: actualWidth, height: height), scrollModifier: .option, onClose: {}, onTogglePin: {}, onCycleResult: { _ in }, onCycleProject: { _ in })
+            OverlayContent(lines: sampleLines, selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1, sticky: true, shortcutLabel: shortcutLabel, statusText: nil, inputText: nil, projectPreview: nil, preferences: preferences, constrainedSize: CGSize(width: actualWidth, height: height), scrollModifier: scrollModifier, onClose: {}, onTogglePin: {}, onCycleResult: { _ in }, onCycleProject: { _ in })
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: actualWidth * scale, height: height * scale, alignment: .topLeading)
                 .accessibilityLabel("Live ticket card preview")
@@ -959,7 +973,8 @@ struct AppearanceCardPreview: View {
     @Published var navigationGeneration = 0
     @Published var navigationDirection = 1
     @Published var sticky = false
-    @Published var shortcutLabel = "⌥⇧Space"
+    @Published var shortcutLabel: String?
+    @Published var focused = false
     @Published var statusText: String?
     @Published var inputText: String?
     @Published var projectPreview: String?
@@ -1003,6 +1018,7 @@ private struct OverlayRootView: View {
                 onCycleProject: onCycleProject,
                 zoomPercent: state.zoomPercent,
                 detectionEnabled: state.detectionEnabled,
+                focused: state.focused,
                 baselineSize: state.baselineSize,
                 chromeVisible: state.pointerInside,
                 onZoom: onZoom
@@ -1047,7 +1063,6 @@ private struct OverlayRootView: View {
     private var queuedResultDirections: [Int] = []
     private var resultNavigationScheduled = false
     private var anchorMouse = CGPoint.zero
-    private var shortcutLabel = "⌥⇧Space"
     private var statusText: String?
     private var inputText: String?
     private var projectPreview: String?
@@ -1256,30 +1271,31 @@ private struct OverlayRootView: View {
         if let screenParameterObserver { NotificationCenter.default.removeObserver(screenParameterObserver) }
     }
 
-    func show(_ lines: [TicketLine], near mouse: CGPoint, shortcutLabel: String = "⌥⇧Space") {
+    func show(_ lines: [TicketLine], near mouse: CGPoint) {
         guard !lines.isEmpty else { hide(); return }
         if isSticky { replacePinnedResults(lines); return }
         cancelQueuedResultNavigation()
         displayedLines = Array(lines.prefix(HoverResultPolicy.maximumResults)); selectedIndex = 0
-        anchorMouse = mouse; self.shortcutLabel = shortcutLabel; statusText = nil
+        anchorMouse = mouse; statusText = nil
         renderTemporary(); panel.orderFrontRegardless()
     }
 
     func setDetectionEnabled(_ enabled: Bool) {
         if viewState.detectionEnabled != enabled { viewState.detectionEnabled = enabled }
     }
-    func setShortcutLabel(_ label: String) { shortcutLabel = label; syncViewState() }
+    func setShortcutLabel(_ label: String?) {
+        if viewState.shortcutLabel != label { viewState.shortcutLabel = label }
+    }
 #if DEBUG
-    var debugShortcutLabel: String { shortcutLabel }
+    var debugShortcutLabel: String? { viewState.shortcutLabel }
 
-    func debugPinFooterProbe(label: String, near: CGPoint) -> String {
-        setShortcutLabel(label)
+    func debugPinFooterProbe(near: CGPoint) -> String {
         showExploration([], status: "Detection on", near: near)
         let screen = panel.screen
         let displayID = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
         let name = screen?.localizedName ?? "none"
         let id = displayID.map(String.init) ?? "none"
-        let text = shortcutLabel
+        let text = viewState.shortcutLabel ?? "unavailable"
         hide()
         return "label=\(text) screen=\(name) id=\(id)"
     }
@@ -1319,11 +1335,11 @@ private struct OverlayRootView: View {
         if previousID != selectedLine?.id, let selectedLine { onSelectionChange?(selectedLine) }
     }
 
-    func openPinned(shortcutLabel: String, status: String = "Reading near pointer…") {
+    func openPinned(status: String = "Reading near pointer…") {
         cancelQueuedResultNavigation()
         isSticky = true; displayedLines = []; selectedIndex = 0; statusText = status
         anchorMouse = NSEvent.mouseLocation
-        inputText = nil; projectPreview = nil; self.shortcutLabel = shortcutLabel
+        inputText = nil; projectPreview = nil
         renderPinned(useSavedPosition: true)
         onPinStateChange?(true)
         panel.makeKeyAndOrderFront(nil)
@@ -1333,9 +1349,9 @@ private struct OverlayRootView: View {
         }
     }
 
-    func pin(shortcutLabel: String) {
-        guard panel.isVisible else { openPinned(shortcutLabel: shortcutLabel); return }
-        isSticky = true; self.shortcutLabel = shortcutLabel
+    func pin() {
+        guard panel.isVisible else { openPinned(); return }
+        isSticky = true
         renderPinned(useSavedPosition: false)
         onPinStateChange?(true)
         panel.makeKeyAndOrderFront(nil)
@@ -1350,13 +1366,12 @@ private struct OverlayRootView: View {
         panel.orderFrontRegardless()
     }
 
-    func restorePinnedIfNeeded(shortcutLabel: String) {
+    func restorePinnedIfNeeded() {
         guard interactionPreferences.restorePinned, !panel.isVisible else { return }
         cancelQueuedResultNavigation()
         isSticky = true; displayedLines = []; selectedIndex = 0
         statusText = "Ready for a ticket number"
         anchorMouse = NSEvent.mouseLocation
-        self.shortcutLabel = shortcutLabel
         renderPinned(useSavedPosition: true)
         panel.orderFrontRegardless()
     }
@@ -1395,6 +1410,9 @@ private struct OverlayRootView: View {
         panel.orderOut(nil); isSticky = false; inputText = nil; projectPreview = nil
         syncViewState()
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { viewState.focused = true }
+    func windowDidResignKey(_ notification: Notification) { viewState.focused = false }
 
     func windowDidMove(_ notification: Notification) {
         guard !isPositioningProgrammatically, !requiresPermissionGuide else { return }
@@ -1624,7 +1642,6 @@ private struct OverlayRootView: View {
         viewState.navigationGeneration = navigationGeneration
         viewState.navigationDirection = navigationDirection
         viewState.sticky = isSticky
-        viewState.shortcutLabel = shortcutLabel
         viewState.statusText = statusText
         viewState.inputText = inputText
         viewState.projectPreview = projectPreview
