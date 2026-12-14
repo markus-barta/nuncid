@@ -356,7 +356,30 @@ enum CanonicalReleaseChecker {
     @objc func invoke(_ sender: Any?) { action() }
 }
 
-@MainActor final class NuncidStatusItemController: NSObject {
+@MainActor final class NuncidStatusItemController: NSObject, NSMenuDelegate {
+    private var versionTitles: [(item: NSMenuItem, rest: NSAttributedString, full: NSAttributedString)] = []
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        // AppKit owns highlight timing for both keyboard and mouse.
+        for title in versionTitles where title.item.menu === menu {
+            let next = item === title.item ? title.full : title.rest
+            if title.item.attributedTitle != next { title.item.attributedTitle = next }
+        }
+    }
+
+    private func addVersionItem(_ version: String, scheme: VersionScheme?, prefix: String, to menu: NSMenu) {
+        let item = addActionItem(prefix + version, to: menu) { VersionDisplay.copy(version) }
+        let label = prefix + VersionDisplay.label(version, scheme: scheme) + " · Copy version"
+        item.setAccessibilityLabel(label)
+        item.toolTip = label
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        let rest = VersionDisplay.attributed(version, scheme: scheme, prefix: prefix, font: font)
+        let full = VersionDisplay.attributed(version, scheme: scheme, prefix: prefix, font: font,
+                                             reveal: 1, menuHighlight: true)
+        item.attributedTitle = rest
+        versionTitles.append((item, rest, full))
+    }
+
     private let state: AppState
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let scanFeedback = MenuBarScanFeedbackController()
@@ -434,12 +457,17 @@ enum CanonicalReleaseChecker {
         menuActionTargets.removeAll()
         let menu = NSMenu()
 
-        let installedItem = addDisabledItem("Nuncid version \(NuncidBrand.version)", to: menu)
-        installedItem.attributedTitle = VersionDisplay.attributed(NuncidBrand.version, scheme: NuncidBrand.versionScheme,
-            prefix: "Nuncid version ", font: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        versionTitles.removeAll()
+        menu.delegate = self
+        addVersionItem(NuncidBrand.version, scheme: NuncidBrand.versionScheme, prefix: "Nuncid version ", to: menu)
         let update = state.updater
         let updateRow = MenuUpdateHeaderPolicy.production(state: update.state, latestVersion: update.latestVersion, unavailableDetail: update.detail)
-        addDisabledItem(updateRow.status, to: menu)
+        if let latest = update.latestVersion, let scheme = update.latestScheme,
+           updateRow.status.hasSuffix(" " + latest) {
+            addVersionItem(latest, scheme: scheme, prefix: String(updateRow.status.dropLast(latest.count)), to: menu)
+        } else {
+            addDisabledItem(updateRow.status, to: menu)
+        }
         if let action = updateRow.action, update.canAct {
             addActionItem(action, to: menu) { [weak update] in update?.performAction() }
         }

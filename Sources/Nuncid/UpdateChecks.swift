@@ -20,6 +20,9 @@ import Sparkle
             SignedUpdatePolicy.identity(description: body, displayVersion: candidate, url: download, installed: installed) != nil
         }
         expect(accepts(description), "signed feed release identity accepts a later calendar release")
+        let modern = description.replacingOccurrences(of: "inspr-calendar-v2", with: "inspr-calver-3")
+        expect(accepts(modern), "CalVer2 to CalVer3 accepts later canonical version")
+        expect(!accepts(modern.replacingOccurrences(of: "sequence: 33", with: "sequence: 32")), "conflicting sequence fails closed")
         expect(!accepts(nil), "missing release scheme fails closed")
         expect(!accepts(description.replacingOccurrences(of: "inspr-calendar-v2", with: "unknown")), "unknown scheme fails closed")
         expect(!accepts(description.replacingOccurrences(of: "33", with: "31")), "release sequence downgrade rejected")

@@ -959,6 +959,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @ObservedObject var state: AppState
     @State private var selection: SettingsPane = .scanning
+    @FocusState private var historyFocused: Bool
     @State private var recorderFeedback: PreferenceFeedback?
     @State private var cacheCleared = false
     @State private var appearanceBeforeReset: PresentationPreferences?
@@ -1028,18 +1029,23 @@ struct SettingsView: View {
             .padding(.horizontal, 10)
 
             Spacer()
+            let installed = state.updater.installedRelease
             Button { state.openVersionHistory() } label: {
                 Label {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Version")
-                        VersionText(version: NuncidBrand.version, scheme: NuncidBrand.versionScheme, size: 12)
+                        VersionText(version: installed.version, scheme: installed.scheme,
+                                    size: 12, navigationLabel: true, navigationFocused: historyFocused)
                     }
                 } icon: { Image(systemName: "clock.arrow.circlepath") }
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("Open version history")
+            .focused($historyFocused)
+            .help("Open version history · " + VersionDisplay.label(installed.version, scheme: installed.scheme))
+            .contextMenu { Button("Copy Version") { VersionDisplay.copy(installed.version) } }
+            .accessibilityAction(named: "Copy Version") { VersionDisplay.copy(installed.version) }
             .padding(18)
         }
         .frame(width: 180)
@@ -1617,15 +1623,16 @@ struct UpdateSettingsPage: View {
             }
             SettingsCard {
                 HStack {
+                    let installed = updater.installedRelease
                     Text("Installed version")
                     Spacer()
-                    VersionText(version: NuncidBrand.version, scheme: NuncidBrand.versionScheme, size: 12)
+                    VersionText(version: installed.version, scheme: installed.scheme, size: 12)
                 }
                 if let version = updater.latestVersion {
                     HStack {
                         Text("Latest version")
                         Spacer()
-                        VersionText(version: version, scheme: .calendarV2, size: 12)
+                        VersionText(version: version, scheme: updater.latestScheme, size: 12)
                     }
                 }
                 Divider()

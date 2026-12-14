@@ -99,6 +99,7 @@ enum SignedUpdatePolicy {
 /// driver provides menu/settings UI only; background work never creates windows.
 @MainActor final class AppUpdater: NSObject, ObservableObject, SPUUserDriver, SPUUpdaterDelegate {
     @Published private(set) var state: DownloadUpdateState = .idle
+    private(set) var latestScheme: VersionScheme?
     @Published private(set) var latestVersion: String?
     @Published private(set) var detail = "Updates download quietly. Restart when it suits you."
     @Published var automaticallyDownloads: Bool {
@@ -149,6 +150,17 @@ enum SignedUpdatePolicy {
         instance.checkForUpdatesInBackground()
     }
 #endif
+    var installedRelease: (version: String, scheme: VersionScheme?) {
+#if DEBUG
+        // The release preview shows the previous build upgrading to this one.
+        if settingsPreview,
+           let previous = ReleaseHistory.notes.dropFirst().first {
+            return (previous.version, previous.versionScheme)
+        }
+#endif
+        return (NuncidBrand.version, NuncidBrand.versionScheme)
+    }
+
     var available: Bool {
 #if DEBUG
         if settingsPreview { return true }
@@ -168,6 +180,7 @@ enum SignedUpdatePolicy {
         if CommandLine.arguments.contains("--settings-updates-probe") {
             settingsPreview = true
             state = .ready
+            latestScheme = NuncidBrand.versionScheme
             latestVersion = NuncidBrand.version
             detail = "Verified and ready. Restart now, or it will install when you quit Nuncid."
             return
@@ -245,13 +258,14 @@ enum SignedUpdatePolicy {
         }
 #endif
         guard item.signingValidationStatus == .succeeded,
-              SignedUpdatePolicy.identity(description: item.itemDescription, displayVersion: item.displayVersionString,
-                                          url: downloadURL, installed: installed) != nil,
+              let candidate = SignedUpdatePolicy.identity(description: item.itemDescription, displayVersion: item.displayVersionString,
+                                                          url: downloadURL, installed: installed),
               !item.isInformationOnlyUpdate else {
             throw NSError(domain: "Nuncid.Updates", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "The update's release identity is invalid. Your installed app is unchanged."])
         }
-        latestVersion = item.displayVersionString
+        latestScheme = candidate.scheme
+        latestVersion = candidate.rawVersion
     }
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,

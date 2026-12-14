@@ -68,6 +68,11 @@ def archive_info(record):
     return archive, plist
 
 
+def metadata():
+    return subprocess.check_output(
+        [sys.executable, str(ROOT / "scripts/release-policy.py"), "metadata"], text=True)
+
+
 def create(private_key):
     settings = config()
     record = POLICY.load()
@@ -92,8 +97,7 @@ def create(private_key):
     if arch != "arm64":
         raise ValueError("Review appcast hardware requirements for this architecture")
     ET.SubElement(item, f"{{{SPARKLE}}}hardwareRequirements").text = "arm64"
-    ET.SubElement(item, "description").text = subprocess.check_output(
-        [sys.executable, str(ROOT / "scripts/release-policy.py"), "metadata"], text=True)
+    ET.SubElement(item, "description").text = metadata()
     ET.SubElement(item, "enclosure", {
         "url": f'https://github.com/markus-barta/nuncid/releases/download/v{record["version"]}/{archive.name}',
         "type": "application/octet-stream", "length": str(archive.stat().st_size),
@@ -114,6 +118,8 @@ def verify(settings=None):
     item = ET.parse(feed).getroot().find("channel/item")
     if item is None or len(ET.parse(feed).getroot().findall("channel/item")) != 1:
         raise ValueError("Expected exactly one immutable release in the appcast")
+    if len(item.findall("description")) != 1 or item.findtext("description") != metadata():
+        raise ValueError("Signed release metadata mismatch")
     enclosure = item.find("enclosure")
     expected_url = f'https://github.com/markus-barta/nuncid/releases/download/v{record["version"]}/{archive.name}'
     if enclosure is None or enclosure.get("url") != expected_url or enclosure.get("length") != str(archive.stat().st_size):
