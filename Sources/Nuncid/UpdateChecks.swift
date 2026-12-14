@@ -27,8 +27,21 @@ import Sparkle
         expect(!accepts(description.replacingOccurrences(of: "inspr-calendar-v2", with: "unknown")), "unknown scheme fails closed")
         expect(!accepts(description.replacingOccurrences(of: "33", with: "31")), "release sequence downgrade rejected")
         expect(!accepts(description, "5.0.0"), "display identity mismatch rejected")
-        expect(!accepts(description, version, URL(string: "https://example.org/update.zip")), "foreign archive rejected")
-        expect(!accepts(description, version, URL(string: url.absoluteString + "?replacement=true")), "noncanonical archive rejected")
+        let archive = url.absoluteString
+        let invalidArchives = [
+            archive.replacingOccurrences(of: "https://", with: "http://"),
+            archive.replacingOccurrences(of: "github.com", with: "example.org"),
+            archive.replacingOccurrences(of: "github.com", with: "github.com:443"),
+            archive.replacingOccurrences(of: "github.com", with: "guest@github.com"),
+            archive.replacingOccurrences(of: "/markus-barta/", with: "/other/"),
+            archive.replacingOccurrences(of: "/nuncid/", with: "/other/"),
+            archive.replacingOccurrences(of: "Nuncid-", with: "Other-"),
+            archive + "?replacement=true", archive + "#section"
+        ]
+        for address in invalidArchives {
+            expect(!accepts(description, version, URL(string: address)), "noncanonical archive rejected: " + address)
+        }
+        expect(!accepts(description, version, nil), "missing archive rejected")
         expect(!accepts(description.replacingOccurrences(of: version, with: installed.rawVersion), installed.rawVersion), "same version rejected")
         expect(!accepts(description + "\n" + description), "ambiguous metadata rejected")
 

@@ -184,7 +184,7 @@ gh run view … --json …
 
 Those tools may contact their configured services using your existing credentials. Nuncid never writes to either service. Scan and lookup-marker panels opt out of screen capture, and the only learned hint is a bounded, decaying project association keyed by application bundle identifier. Settings can clear it together with cached titles.
 
-Nuncid also makes an infrequent, bounded, read-only HTTPS request to GitHub's public latest-release endpoint for `markus-barta/nuncid`. It sends no credentials, screenshots, OCR text, ticket content, or telemetry; it accepts only validated, explicitly classified release identities and their matching canonical GitHub release URL. Offline or invalid responses simply leave update status unavailable.
+For updates, Sparkle fetches Nuncid’s signed update feed and release archive from GitHub over HTTPS. These requests include no screenshots, OCR text, ticket content or system profiles. You can turn off automatic checks in **Settings → Updates**.
 
 ## Install
 

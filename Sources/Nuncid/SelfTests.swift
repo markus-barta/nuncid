@@ -157,26 +157,17 @@ private actor ResolverConcurrencyProbe {
                 fputs("self-test failed: version text follows the view light/dark appearance\n", stderr); exit(1)
             }
         }
-        let url = URL(string: "https://github.com/markus-barta/nuncid/releases/tag/v\(first.rawVersion)")!
-        func payload(scheme: String?) -> Data {
-            var value: [String: Any] = ["tag_name": "v" + first.rawVersion, "html_url": url.absoluteString, "draft": false, "prerelease": false]
-            if let scheme {
-                value["body"] = "<!-- nuncid-release-metadata\nversion-scheme: \(scheme)\nversion: \(first.rawVersion)\nrelease-channel: stable\nrelease-sequence: 26\n-->"
+        let url = URL(string: "https://github.com/markus-barta/nuncid/releases/download/v\(first.rawVersion)/Nuncid-\(first.rawVersion).zip")!
+        func transition(from installed: ReleaseIdentity, scheme: String?) -> ReleaseIdentity? {
+            let body = scheme.map {
+                "<!-- nuncid-release-metadata\nversion-scheme: \($0)\nversion: \(first.rawVersion)\nrelease-channel: stable\nrelease-sequence: 26\n-->"
             }
-            return try! JSONSerialization.data(withJSONObject: value)
+            return SignedUpdatePolicy.identity(description: body, displayVersion: first.rawVersion, url: url, installed: installed)
         }
-        guard CanonicalReleasePolicy.evaluate(installed: finalV1, data: payload(scheme: "inspr-calver-3"),
-                  responseURL: CanonicalReleasePolicy.endpoint, statusCode: 200)
-                == .available(version: first.rawVersion, url: url, scheme: .calVer3),
-              CanonicalReleasePolicy.evaluate(installed: finalV1, data: payload(scheme: "inspr-calendar-v2"),
-                  responseURL: CanonicalReleasePolicy.endpoint, statusCode: 200)
-                == .available(version: first.rawVersion, url: url, scheme: .calendarV2),
-              CanonicalReleasePolicy.evaluate(installed: next, data: payload(scheme: "inspr-calendar-v2"),
-                  responseURL: CanonicalReleasePolicy.endpoint, statusCode: 200) == .current,
-              [nil, "unknown", "legacy", "inspr-calendar-v1"].allSatisfy({ scheme in
-                  CanonicalReleasePolicy.evaluate(installed: finalV1, data: payload(scheme: scheme),
-                      responseURL: CanonicalReleasePolicy.endpoint, statusCode: 200) == .unavailable
-              }) else {
+        guard transition(from: finalV1, scheme: "inspr-calver-3") == alias,
+              transition(from: finalV1, scheme: "inspr-calendar-v2") == first,
+              transition(from: next, scheme: "inspr-calendar-v2") == nil,
+              [nil, "unknown", "legacy", "inspr-calendar-v1"].allSatisfy({ transition(from: finalV1, scheme: $0) == nil }) else {
             fputs("self-test failed: v2 updater transition, rollback and explicit scheme propagation\n", stderr); exit(1)
         }
     }
@@ -697,15 +688,6 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: strict semantic version parsing and comparison\n", stderr)
             exit(1)
         }
-        guard AppUpdateState.checking.menuTitle == "Checking for updates…",
-              AppUpdateState.current.menuTitle == "Nuncid is up to date",
-              AppUpdateState.unavailable.menuTitle == "Update status unavailable",
-              MenuUpdateHeaderPolicy.titles(installedVersion: "1.2.0", updateState: .checking) == [
-                  "Nuncid version 1.2.0", "Checking for updates…"
-              ] else {
-            fputs("self-test failed: honest update menu copy\n", stderr)
-            exit(1)
-        }
         let newer = "260928130837.0.0"
         let attempt = Date(timeIntervalSinceReferenceDate: 750_000_000)
         let recorded = "Last check attempt · " + attempt.formatted(date: .abbreviated, time: .shortened)
@@ -736,22 +718,6 @@ private actor ResolverConcurrencyProbe {
               UpdatePresentation.schedule(available: true, automatic: false, cadence: .daily) == "Automatic update checks off",
               UpdatePresentation.schedule(available: true, automatic: true, cadence: .weekly) == "Update checks · Every week" else {
             fputs("self-test failed: update history or schedule availability\n", stderr); exit(1)
-        }
-        var knownLengthBody = BoundedResponseAccumulator(maximumBytes: 4)
-        var unknownLengthBody = BoundedResponseAccumulator(maximumBytes: 4)
-        guard BoundedResponseAccumulator.accepts(expectedContentLength: 4, maximumBytes: 4),
-              !BoundedResponseAccumulator.accepts(expectedContentLength: 5, maximumBytes: 4),
-              BoundedResponseAccumulator.accepts(
-                  expectedContentLength: NSURLSessionTransferSizeUnknown,
-                  maximumBytes: 4
-              ),
-              [UInt8]("good".utf8).allSatisfy({ knownLengthBody.append($0) }),
-              knownLengthBody.data == Data("good".utf8),
-              [UInt8]("good".utf8).allSatisfy({ unknownLengthBody.append($0) }),
-              !unknownLengthBody.append(UInt8(ascii: "!")),
-              unknownLengthBody.data == Data("good".utf8) else {
-            fputs("self-test failed: bounded release response body\n", stderr)
-            exit(1)
         }
         let validCalendar = ["26.08.31", "26.08.31.14.05.09", "24.02.29", "00.01.01.00.00.00"]
         let invalidCalendar = ["2026.08.31", "26.8.31", "26.02.29", "26.04.31", "26.08.31.24.00.00", "26.08.31.12.60.00", "26.08.31.12.00", "26.13.01", "26.00.10"]
@@ -797,36 +763,17 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: mixed-era and same-day release ordering through the migration anchor\n", stderr)
             exit(1)
         }
-        func releasePayload(tag: String, url: String? = nil, prerelease: Bool = false, body: String? = nil) -> Data {
-            let releaseURL = url ?? "https://github.com/markus-barta/nuncid/releases/tag/\(tag)"
-            var payload: [String: Any] = ["tag_name": tag, "html_url": releaseURL,
-                                          "draft": false, "prerelease": prerelease]
-            if let body { payload["body"] = body }
-            return try! JSONSerialization.data(withJSONObject: payload)
-        }
         func calendarMetadata(_ version: String, sequence: Int, scheme: String = "inspr-calendar-v1") -> String {
             "\nSome user-facing release notes.\n\n<!-- nuncid-release-metadata\nversion-scheme: \(scheme)\nversion: \(version)\nrelease-channel: stable\nrelease-sequence: \(sequence)\n-->\n"
         }
         let firstSequence = ReleaseMigration.firstCalendarSequence
-        let calendarRelease = releasePayload(tag: "v26.09.06", body: calendarMetadata("26.09.06", sequence: firstSequence))
-        let nextSameDayRelease = releasePayload(tag: "v26.09.06.10.30.00", body: calendarMetadata("26.09.06.10.30.00", sequence: firstSequence + 1))
-        let mismatchedMetadata = releasePayload(
-            tag: "v26.09.06",
-            body: calendarMetadata("26.09.07", sequence: 17)
-        )
-        let unknownSchemeMetadata = releasePayload(
-            tag: "v26.09.06",
-            body: calendarMetadata("26.09.06", sequence: 17, scheme: "semver")
-        )
-        let missingSequenceMetadata = releasePayload(
-            tag: "v26.09.06",
-            body: "\n<!-- nuncid-release-metadata\nversion-scheme: inspr-calendar-v1\nversion: 26.09.06\nrelease-channel: stable\n-->\n"
-        )
-        let canonicalEndpoint = CanonicalReleasePolicy.endpoint
         let metadata = calendarMetadata("26.09.06", sequence: firstSequence)
         let sequenceLine = "release-sequence: \(firstSequence)"
         let invalidBodies: [String?] = [
-            nil, "", metadata.replacingOccurrences(of: "-->\n", with: ""),
+            nil, "", "not release metadata", metadata.replacingOccurrences(of: "-->\n", with: ""),
+            metadata.replacingOccurrences(of: sequenceLine, with: ""),
+            metadata.replacingOccurrences(of: sequenceLine, with: "release-sequence: 0"),
+            metadata.replacingOccurrences(of: sequenceLine, with: "release-sequence: -1"),
             metadata + metadata,
             metadata.replacingOccurrences(of: "inspr-calendar-v1", with: "unknown"),
             metadata.replacingOccurrences(of: sequenceLine, with: "release-sequence: \(firstSequence - 1)"),
@@ -835,103 +782,40 @@ private actor ResolverConcurrencyProbe {
             metadata.replacingOccurrences(of: "version: 26.09.06", with: "version: 26.09.07"),
             metadata.replacingOccurrences(of: sequenceLine, with: "version: 26.09.06\n\(sequenceLine)")
         ]
-        guard invalidBodies.allSatisfy({ body in
-            CanonicalReleasePolicy.evaluate(installed: legacyIdentity("1.2.1"),
-                data: releasePayload(tag: "v26.09.06", body: body),
-                responseURL: canonicalEndpoint, statusCode: 200) == .unavailable
-        }),
-        CanonicalReleasePolicy.evaluate(installed: legacyIdentity("1.2.0"),
-            data: releasePayload(tag: "v1.2.1"), responseURL: canonicalEndpoint, statusCode: 200)
-            == .available(version: "1.2.1", url: URL(string: "https://github.com/markus-barta/nuncid/releases/tag/v1.2.1")!),
-        CanonicalReleasePolicy.evaluate(installed: legacyIdentity("1.2.1"),
-            data: calendarRelease, responseURL: canonicalEndpoint, statusCode: 200)
-            == .available(version: "26.09.06", url: URL(string: "https://github.com/markus-barta/nuncid/releases/tag/v26.09.06")!, scheme: .calendar),
-        ReleaseIdentity(rawVersion: "26.09.06", scheme: .calendar) == nil,
-        ReleaseIdentity(rawVersion: "1.2.1", scheme: .legacy, sequence: 16) == nil,
-        ReleaseIdentity(rawVersion: "26.09.06.10.30.00", scheme: .calendar, sequence: firstSequence)!
-            .isNewerThan(calendarIdentity("26.09.06")!) == nil else {
-            fputs("self-test failed: bridge metadata, sequence, and update-path gates\n", stderr); exit(1)
+        // Exercise the same metadata, ordering and archive path as Sparkle.
+        func signedCandidate(_ installed: ReleaseIdentity?, _ version: String, _ body: String?) -> ReleaseIdentity? {
+            let path = "https://github.com/markus-barta/nuncid/releases/download/v\(version)/Nuncid-\(version).zip"
+            return SignedUpdatePolicy.identity(description: body, displayVersion: version,
+                                               url: URL(string: path), installed: installed)
         }
-        guard CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.1.0"), data: releasePayload(tag: "v1.2.0"),
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .available(
-            version: "1.2.0",
-            url: URL(string: "https://github.com/markus-barta/nuncid/releases/tag/v1.2.0")!
-        ), CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.2.0"), data: releasePayload(tag: "v1.2.0"),
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .current,
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.2.0"), data: releasePayload(tag: "v1.1.0"),
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .current,
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.1.0"), data: releasePayload(tag: "v1.2.0", prerelease: true),
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .unavailable,
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.1.0"), data: releasePayload(tag: "nightly"),
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .unavailable,
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.1.0"),
-            data: releasePayload(tag: "v1.2.0", url: "https://example.com/markus-barta/nuncid/releases/tag/v1.2.0"),
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .unavailable,
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.1.0"), data: releasePayload(tag: "v1.2.0"),
-            responseURL: URL(string: "https://api.github.com/repos/other/nuncid/releases/latest"), statusCode: 200
-        ) == .unavailable,
-        CanonicalReleasePolicy.evaluate(
-            installed: nil, data: releasePayload(tag: "v1.2.0"),
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .unavailable,
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.1.0"), data: Data("not json".utf8),
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .unavailable,
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.1.0"), data: releasePayload(tag: "v1.2.0"),
-            responseURL: canonicalEndpoint, statusCode: 503
-        ) == .unavailable else {
-            fputs("self-test failed: canonical release update policy (legacy era)\n", stderr)
-            exit(1)
-        }
-        guard CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.2.0"), data: calendarRelease,
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .available(
-            version: "26.09.06",
-            url: URL(string: "https://github.com/markus-barta/nuncid/releases/tag/v26.09.06")!, scheme: .calendar
-        ), CanonicalReleasePolicy.evaluate(
-            installed: calendarIdentity("26.09.06"), data: calendarRelease,
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .current,
-        CanonicalReleasePolicy.evaluate(
-            installed: calendarIdentity("26.09.06"), data: releasePayload(tag: "v1.2.0"),
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .current,
-        CanonicalReleasePolicy.evaluate(
-            installed: calendarIdentity("26.09.06"), data: nextSameDayRelease,
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .available(
-            version: "26.09.06.10.30.00",
-            url: URL(string: "https://github.com/markus-barta/nuncid/releases/tag/v26.09.06.10.30.00")!, scheme: .calendar
-        ),
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.2.0"), data: mismatchedMetadata,
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .unavailable,
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.2.0"), data: unknownSchemeMetadata,
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .unavailable,
-        CanonicalReleasePolicy.evaluate(
-            installed: legacyIdentity("1.2.0"), data: missingSequenceMetadata,
-            responseURL: canonicalEndpoint, statusCode: 200
-        ) == .unavailable else {
-            fputs("self-test failed: canonical release update policy (calendar era, metadata-discriminated)\n", stderr)
+        let bridge = legacyIdentity("1.2.1")
+        let calendarStart = calendarIdentity("26.09.06")
+        let sameDay = "26.09.06.10.30.00"
+        guard let bridge, let calendarStart,
+              ReleaseIdentity.fromReleaseTag("v1.2.1", body: nil) == bridge,
+              ReleaseIdentity.fromReleaseTag("1.2.0", body: nil) == legacyIdentity("1.2.0"),
+              ReleaseIdentity.fromReleaseTag("nightly", body: nil) == nil,
+              ReleaseIdentity.fromReleaseTag("v26.09.06", body: metadata) == calendarStart,
+              ReleaseIdentity.fromReleaseTag("v" + sameDay, body: calendarMetadata(sameDay, sequence: firstSequence + 1)) == calendarIdentity(sameDay),
+              invalidBodies.allSatisfy({ ReleaseIdentity.fromReleaseTag("v26.09.06", body: $0) == nil }),
+              legacyIdentity("1.2.0")!.isNewerThan(legacyIdentity("1.1.0")!) == true,
+              bridge.isNewerThan(legacyIdentity("1.2.0")!) == true,
+              bridge.isNewerThan(bridge) == false,
+              legacyIdentity("1.1.0")!.isNewerThan(legacyIdentity("1.2.0")!) == false,
+              ReleaseIdentity(rawVersion: "26.09.06", scheme: .calendar) == nil,
+              ReleaseIdentity(rawVersion: "1.2.1", scheme: .legacy, sequence: 16) == nil,
+              ReleaseIdentity(rawVersion: sameDay, scheme: .calendar, sequence: firstSequence)!
+                  .isNewerThan(calendarStart) == nil,
+              invalidBodies.allSatisfy({ signedCandidate(bridge, calendarStart.rawVersion, $0) == nil }),
+              signedCandidate(nil, calendarStart.rawVersion, metadata) == nil,
+              signedCandidate(bridge, "nightly", calendarMetadata("nightly", sequence: firstSequence)) == nil,
+              signedCandidate(bridge, calendarStart.rawVersion, metadata) == calendarStart,
+              signedCandidate(legacyIdentity("1.2.0"), calendarStart.rawVersion, metadata) == calendarStart,
+              signedCandidate(calendarStart, calendarStart.rawVersion, metadata) == nil,
+              signedCandidate(calendarStart, "1.2.0", calendarMetadata("1.2.0", sequence: 16, scheme: "legacy")) == nil,
+              signedCandidate(calendarStart, sameDay, calendarMetadata(sameDay, sequence: firstSequence + 1)) == calendarIdentity(sameDay)
+        else {
+            fputs("self-test failed: signed update policy across release eras and the migration bridge\n", stderr)
             exit(1)
         }
         guard let catalogueVersion = ReleaseHistory.notes.first?.version else {
