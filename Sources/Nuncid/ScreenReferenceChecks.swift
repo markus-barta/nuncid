@@ -36,7 +36,7 @@ enum ScreenReferenceChecks {
                 for path in ["/p/CUSTOM/CUSTOM-42", "/issues/CUSTOM-42", "/p/CUSTOM/CUSTOM-42/", "/issues/CUSTOM-42/"] {
                     let references = classify(endpoint + path).filter(\.isVisibleCandidate)
                     check(references.count == 1 && references.first?.lookupSpecs == [.issue(tracker: tracker, key: "CUSTOM-42")]
-                        && references.first?.hasExplicitInstance == true, "every primary and alias recognizes both routes: \(endpoint + path)")
+                        && references.first?.hasExplicitURL == true, "every primary and alias recognizes both routes: \(endpoint + path)")
                 }
             }
         }

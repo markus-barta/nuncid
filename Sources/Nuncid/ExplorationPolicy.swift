@@ -87,7 +87,7 @@ struct ExplorationDisplay: Equatable {
     }
 }
 
-/// Only independent, explicit keys may start before a directory refresh.
+/// Routed keys and explicit URLs can start during a directory refresh.
 /// Inferred labels need the complete tile: a new project can change scope.
 struct ExplorationReferenceBatch {
     let projects: Set<String>
@@ -100,8 +100,9 @@ struct ExplorationReferenceBatch {
             return project
         })
         immediate = references.filter { reference in
-            guard case .issueKey = reference.token.kind, case .lookup = reference.decision else { return false }
-            return true
+            guard case .lookup = reference.decision else { return false }
+            if case .issueKey = reference.token.kind { return true }
+            return reference.hasExplicitURL
         }
     }
 

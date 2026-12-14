@@ -508,12 +508,10 @@ private final class ExplorationMarkerView: NSView {
         onStateChange?(true, selected.flatMap { jobs[$0]?.outcome } == .matched, "Exploring outward from pointer…")
         discovery = Task { [weak self] in
             guard let self else { return }
-            if TrackerDirectory.shared.projects.isEmpty { _ = await TrackerDiscovery.shared.refresh() }
-            else { Task { await TrackerDiscovery.shared.refresh() } }
             var contextReads = Set<String>()
             // At most one mixed tile can wait on catalog I/O while we scan
             // ahead. Keep the existing single OCR pass per tile.
-            var deferred: Task<Void, Never>?
+            var deferred = initialCatalogLoad()
             defer { deferred?.cancel() }
             while !tiles.isEmpty || deferred != nil {
                 if tiles.isEmpty {
@@ -556,6 +554,16 @@ private final class ExplorationMarkerView: NSView {
                 if !presentationHeld, selected == nil { overlay.showExploration([], status: "Detection on · No visible ticket IDs", near: focus) }
             }
         }
+    }
+
+    /// Reuse the one pending slot for an empty directory. OCR can start
+    /// immediately, but the first tile still waits before inferring scope.
+    private func initialCatalogLoad(directory: TrackerDirectory = .shared,
+                                    catalog: TrackerDiscovery = .shared) -> Task<Void, Never>? {
+        guard !directory.connections.isEmpty else { return nil }
+        let needsRoutes = directory.projects.isEmpty
+        let refresh = Task { _ = await catalog.refresh() }
+        return needsRoutes ? refresh : nil
     }
 
     private enum TilePhase { case early, complete }
@@ -725,6 +733,67 @@ private final class ExplorationMarkerView: NSView {
     }
 
 #if DEBUG
+    /// Keep a first catalog read blocked while a tile contains a direct
+    /// link and a project label that needs the catalog. No real tracker I/O.
+    private static func checkInitialCatalog() async -> [String] {
+        let directory = TrackerDirectory.shared
+        let connections = directory.connections, projects = directory.projects
+        defer { directory.replace(connections: connections, projects: projects, persist: false) }
+        let connection = TrackerConnection.defaults[0]
+        var failures: [String] = []
+        enum Outcome { case success, cancelled, failed, disabled }
+        for outcome in [Outcome.success, .cancelled, .failed, .disabled] {
+            directory.replace(connections: [connection], projects: [], persist: false)
+            let isolated = TrackerDirectory(connections: [connection], projects: [], persists: false)
+            let (gate, resume) = AsyncStream<Void>.makeStream()
+            let (reads, count) = AsyncStream<Tracker>.makeStream()
+            var attempts: [Tracker] = []
+            let observer = Task { for await tracker in reads { attempts.append(tracker) } }
+            let catalog = TrackerDiscovery(directory: isolated) { tracker in
+                count.yield(tracker)
+                for await _ in gate {}
+                return outcome == .failed ? nil : Data(#"[{"key":"LATER"}]"#.utf8)
+            }
+            let session = ExplorationSession(ocr: ScreenOCR(), resolver: TicketResolver(lookupForTesting: { _ in nil }),
+                                             planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false))
+            session.isActive = true; session.automaticEnabled = true
+            let generation = session.geometryGeneration
+            let initial = session.initialCatalogLoad(directory: isolated, catalog: catalog)
+            let load = Task {
+                await initial?.value
+                directory.replace(connections: isolated.connections, projects: isolated.projects, persist: false)
+            }
+            var lines = ["https://github.com/example/project/pull/42",
+                         "https://github.com/example/project/actions/runs/43", "LATER 44"]
+            if outcome == .success { lines.append("LATER-45") }
+            let input = OCRContextInput(lines: lines)
+            var seen: [CandidateSpec] = []
+            let flight = Task {
+                let pending = await session.scheduleReferences(ScreenReferenceClassifier.classify(input),
+                    input: input, generation: generation, previous: load, catalog: catalog) { ready, _ in
+                    seen += ready.flatMap(\.lookupSpecs)
+                }
+                await pending?.value
+            }
+            let early: [CandidateSpec] = [.pullRequest(number: 42, repo: "example/project"),
+                                         .workflowRun(id: 43, repo: "example/project")]
+            for _ in 0..<100 where seen.isEmpty || attempts.isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
+            if initial == nil || seen != early { failures.append("explicit links must not wait for initial discovery") }
+            if outcome == .cancelled { session.invalidateGeometry() }
+            if outcome == .disabled { isolated.replace(connections: [], projects: [], persist: false) }
+            resume.finish()
+            await flight.value
+            count.finish()
+            await observer.value
+            if attempts != [.ppm] { failures.append("catalog load must issue only one read") }
+            let late: [CandidateSpec] = outcome == .success
+                ? [.issue(tracker: .ppm, key: "LATER-44"), .issue(tracker: .ppm, key: "LATER-45")] : []
+            if seen != early + late { failures.append("initial discovery lost scope or repeated a link") }
+            session.end()
+        }
+        return failures
+    }
+
     /// Hold a synthetic directory read open while known keys and the next
     /// tile are dispatched. No timing assumptions or real tracker calls.
     private static func checkRouteOrdering() async -> [String] {
@@ -894,7 +963,8 @@ private final class ExplorationMarkerView: NSView {
     /// Real queue/lifetime paths with synthetic jobs and an in-process resolver.
     /// No OCR, subprocess or network work is performed by this probe.
     static func checkInspectionLifetimes() async -> [String] {
-        var failures = await checkRouteOrdering()
+        var failures = await checkInitialCatalog()
+        failures += await checkRouteOrdering()
         let overlay = OverlayController(allowsCapture: true)
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
