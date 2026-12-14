@@ -35,6 +35,12 @@ struct TrackerSetup {
         return true
     }
 
+    func apply(to directory: TrackerDirectory, clearCache: () -> Void) {
+        let projects = directory.projects.filter { project in connections.contains { $0.tracker == project.tracker } }
+        directory.replace(connections: connections, projects: projects)
+        clearCache()
+    }
+
     mutating func remove(_ connection: TrackerConnection) {
         connections.removeAll { $0.id == connection.id }
         endpointDrafts[connection.id] = nil
@@ -219,10 +225,7 @@ struct TrackerSettingsPage: View {
     }
 
     private func save() {
-        let connections = setup.connections
-        let projects = TrackerDirectory.shared.projects.filter { project in connections.contains { $0.tracker == project.tracker } }
-        TrackerDirectory.shared.replace(connections: connections, projects: projects)
-        clearCache()
+        setup.apply(to: .shared, clearCache: clearCache)
         updateCounts()
         refresh()
     }

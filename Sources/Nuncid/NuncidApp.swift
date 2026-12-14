@@ -183,7 +183,6 @@ import SwiftUI
 
     func clearCache() {
         coordinator.clearCache()
-        LearnedContextStore.clear()
         activity = "Titles and learned context cleared"
     }
     func requestScreenRecording() {
@@ -542,6 +541,7 @@ import SwiftUI
         if CommandLine.arguments.contains("--inspection-state-self-test") {
             Task { @MainActor in
                 var failures = await ExplorationSession.checkInspectionLifetimes() + HoverCoordinator.checkTimers()
+                failures += await HoverCoordinator.checkManualPrivacy()
                 failures += await TrackerReadBudget().checkHandoffs()
                 failures += await TicketResolver.checkSharedReads()
                 failures += await TicketResolver.checkCachePersistence()
@@ -902,6 +902,7 @@ struct SettingsView: View {
         else if CommandLine.arguments.contains("--settings-markers-probe") { _selection = State(initialValue: .markers) }
         else if CommandLine.arguments.contains("--settings-updates-probe") { _selection = State(initialValue: .updates) }
         else if CommandLine.arguments.contains("--settings-trackers-probe") { _selection = State(initialValue: .trackers) }
+        else if CommandLine.arguments.contains("--settings-privacy-probe") { _selection = State(initialValue: .privacy) }
 #endif
     }
 
@@ -1204,9 +1205,9 @@ struct SettingsView: View {
             SettingsCard {
                 SettingsCardHeader(icon: "lock.laptopcomputer", title: "On-device by design", subtitle: "Nuncid uses Apple Vision locally. Screen pixels never leave your Mac.")
                 VStack(spacing: 10) {
-                    privacyRow("viewfinder", "Small crop only", "Captures only the area needed to find a ticket ID.")
+                    privacyRow("viewfinder", "Screen detection", "Scans awake displays in sections and may reread a wider area for context.")
                     privacyRow("text.viewfinder", "Local OCR", "Recognition runs entirely through Apple Vision.")
-                    privacyRow("app.badge", "Foreground app context", "Reads the active app’s bundle identifier and visible window title locally to disambiguate matches.")
+                    privacyRow("macwindow", "Window changes", "Optional source refresh compares window titles. Manual entry uses no app ID or title.")
                     privacyRow("externaldrive.badge.xmark", "No pixel storage", "Images are never saved, uploaded, or sent to a model.")
                 }
             }
@@ -1215,8 +1216,9 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "clock.arrow.circlepath").font(.title3).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Resolved titles & learned context").fontWeight(.medium)
-                        Text("Nuncid caches ticket titles and remembers confirmed project or repository choices by the foreground app’s bundle identifier.").font(.caption).foregroundStyle(.secondary)
+                        Text("Cached titles & recent choices").fontWeight(.medium)
+                        Text("Nuncid remembers the pinned number, project and tracker. It no longer saves per-app history. Forget clears these choices, cached titles and older history. Changing a tracker profile or link does the same.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     Button(cacheCleared ? "Forgotten" : "Forget Titles & Context") {
