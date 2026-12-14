@@ -55,7 +55,7 @@ struct UpdatePresentation {
         lastAttempt = lastCheck.map { "Last check attempt · " + $0.formatted(date: .abbreviated, time: .shortened) }
         switch state {
         case .idle:
-            status = lastAttempt ?? "Update not checked yet"
+            status = lastAttempt ?? "No update check recorded"
             action = "Check for Updates…"
         case .checking: status = "Checking for updates…"
         case .downloading: status = "Downloading"
@@ -70,7 +70,7 @@ struct UpdatePresentation {
             action = "Check for Updates…"
         case .checkFailed:
             status = "Update check failed"
-            detail = "Check your connection and try again."
+            detail = "Try again later. Your installed version is unchanged."
             action = "Retry Update Check"
         case .failed:
             status = "Update failed"
@@ -404,8 +404,11 @@ enum SignedUpdatePolicy {
             if state == .ready { return }
             if userRequestedCheck || state == .checking {
                 state = .checkFailed
+            } else if state == .current {
+                // A failed scheduled attempt cannot confirm the prior result.
+                // Keep it quiet and let the next check establish a new status.
+                state = .idle
             }
-            // Quiet scheduled checks leave the prior status alone when offline.
             return
         }
         var cause: NSError? = failure

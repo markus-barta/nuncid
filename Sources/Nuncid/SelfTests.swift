@@ -729,7 +729,7 @@ private actor ResolverConcurrencyProbe {
                 fputs("self-test failed: update status or action for \(state)\n", stderr); exit(1)
             }
         }
-        guard UpdatePresentation(.idle).menuTitle == "Update not checked yet",
+        guard UpdatePresentation(.idle).menuTitle == "No update check recorded",
               UpdatePresentation(.verifying).menuTitle == "Verifying",
               UpdatePresentation(.unavailable).menuTitle == "Updates unavailable",
               UpdatePresentation.schedule(available: false, automatic: true, cadence: .weekly) == nil,
