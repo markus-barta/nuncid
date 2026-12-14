@@ -1647,8 +1647,8 @@ enum LookupSourceLifecyclePolicy {
             overlay.setInput(key)
             if retry { overlay.retryStarted(key) }
             activity.entry("Resolving \(key)…")
-            editTask = Task {
-                guard !Task.isCancelled, generation == directGeneration else { return }
+            editTask = Task { [weak self] in
+                guard let self, !Task.isCancelled, generation == directGeneration else { return }
                 // A refresh can also win the gap between Return and this
                 // task, or between presenting and answering a tracker choice.
                 if let preview, !preview.owners.contains(tracker) || !preview.isCurrent(in: directory) {
