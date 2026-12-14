@@ -310,7 +310,28 @@ enum LookupSourceLifecyclePolicy {
         guard let retry = overlay.debugChoice, retry.key == "OTHER-45" else {
             return ["missing tracker confirmation after returning to the miss"]
         }
+        // Discovery changed the owners while the prompt was open.
+        let added = ProjectDescriptor(key: "OTHER", name: "Synthetic", aliases: [], tracker: .ppm)
+        shared.replace(connections: TrackerConnection.defaults, projects: projects + [added], persist: false)
         retry.answer(retry.id, .pma)
+        guard coordinator.editTask == nil, overlay.debugChoice == nil, saved() == verified,
+              coordinator.currentContext == .init(project: "OTHER", number: 45),
+              overlay.debugVisibleStatus?.hasPrefix("Trackers changed") == true else {
+            return ["a stale choice must retain the displayed key without sending it"]
+        }
+        coordinator.handleInput(.paste("46"))
+        guard overlay.debugChoice?.key == "OTHER-46", coordinator.editTask == nil,
+              await reads.sent.count == 2 else { return ["stale tracker correction fell back to the hidden pin"] }
+        coordinator.handleInput(.escape)
+        shared.replace(connections: TrackerConnection.defaults, projects: projects, persist: false)
+        coordinator.handleInput(.digits("45"))
+        guard overlay.debugInput == "OTHER-45" else { return ["typed correction used a hidden project"] }
+        coordinator.handleInput(.submit)
+        guard let fresh = overlay.debugChoice, fresh.key == "OTHER-45", fresh.options == [.pma],
+              coordinator.editTask == nil, await reads.sent.count == 2 else {
+            return ["a stale tracker correction must reconfirm the sole destination"]
+        }
+        fresh.answer(fresh.id, .pma)
         await coordinator.editTask?.value
         guard await reads.sent.last == .issue(tracker: .pma, key: "OTHER-45"),
               saved() == verified, overlay.missedIssue?.number == 45 else { return ["missing confirmed re-route"] }
@@ -619,6 +640,10 @@ enum LookupSourceLifecyclePolicy {
         shared.replace(connections: [TrackerConnection.defaults[1]], projects: owners, persist: false)
         pending.answer(pending.id, .ppm)
         guard coordinator.editTask == nil, overlay.debugChoice == nil else { return ["stale profile choice started a request"] }
+        coordinator.handleInput(.paste("86"))
+        guard overlay.debugChoice?.key == "SHARED-86", coordinator.editTask == nil,
+              await requests.sent == expected else { return ["an invalidated choice exposed the older pin"] }
+        coordinator.handleInput(.escape)
         coordinator.applyPaste("OTHER-86")
         await coordinator.editTask?.value
         expected.append(.issue(tracker: .pma, key: "OTHER-86"))
@@ -636,6 +661,11 @@ enum LookupSourceLifecyclePolicy {
             ProjectDescriptor(key: "OTHER", name: "Other", aliases: [], tracker: .pma)
         ]
         shared.replace(connections: TrackerConnection.defaults, projects: typed + owners, persist: false)
+        coordinator.handleInput(.paste("88"))
+        guard overlay.debugChoice?.key == "OTHER-88", coordinator.editTask == nil,
+              await requests.sent == expected else { return ["an unavailable tracker lost the requested project"] }
+        coordinator.handleInput(.escape)
+        overlay.dismissMiss()
         coordinator.handleInput(.paste("OTHER-3"))
         await coordinator.editTask?.value
         expected.append(.issue(tracker: .pma, key: "OTHER-3"))
@@ -1275,13 +1305,14 @@ enum LookupSourceLifecyclePolicy {
         // next number if discovery has a different destination.
         let miss = overlay.missedIssue
         let previous = miss?.project == project ? miss?.tracker : nil
+        let confirmOwner = miss?.project == project && previous == nil
         let route = explicitTracker.map(TrackerDirectory.ManualRoute.direct)
-            ?? directory.manualRoute(for: project, continuing: current, afterMissOn: previous)
+            ?? directory.manualRoute(for: project, continuing: current, afterMissOn: previous, confirmOwner: confirmOwner)
         switch route {
         case .unavailable:
             overlay.setInput(nil)
             let status = "Add a tracker in Settings to look up \(key)"
-            overlay.showPinnedStatus(status)
+            overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: nil))
             activity.status(status)
         case let .choose(options, verified):
             let connections = directory.connections
@@ -1295,10 +1326,10 @@ enum LookupSourceLifecyclePolicy {
                 }
                 guard generation == directGeneration else { return }
                 guard options.contains(tracker), connections == directory.connections,
-                      directory.manualRoute(for: project, afterMissOn: previous) == route else {
+                      directory.manualRoute(for: project, afterMissOn: previous, confirmOwner: confirmOwner) == route else {
                     editState.endContinuation()
                     let status = "Trackers changed. Enter \(key) again."
-                    overlay.showPinnedStatus(status)
+                    overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: nil))
                     activity.status(status)
                     return
                 }

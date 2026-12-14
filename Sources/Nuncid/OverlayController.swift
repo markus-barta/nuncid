@@ -1467,7 +1467,8 @@ private struct OverlayRootView: View {
     struct MissedIssue {
         let project: String
         let number: Int
-        let tracker: Tracker
+        // A changed or unavailable route has no confirmed destination.
+        let tracker: Tracker?
     }
     // A missed key can be corrected while its status is on screen.
     // Replacing that status retires the attempted destination with it.
