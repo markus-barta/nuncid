@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: ['release/**']
+    # Committing the generated captures alone must not trigger another build.
+    # PR and main CI still validate every referenced release image.
+    paths-ignore: ['docs/screenshots/*.png']
 
 permissions:
   contents: read
