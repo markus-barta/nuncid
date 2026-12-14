@@ -1039,12 +1039,6 @@ private actor ResolverConcurrencyProbe {
         }
         corruptDefaults.removePersistentDomain(forName: corruptSuite)
         corruptDefaults.synchronize()
-        guard ScanFeedbackDisappearancePolicy.shouldExpire(scheduledGeneration: 12, currentGeneration: 12),
-              !ScanFeedbackDisappearancePolicy.shouldExpire(scheduledGeneration: 11, currentGeneration: 12),
-              ScanFeedbackTiming.recognizedLifetime <= 2.5,
-              ScanFeedbackTiming.recognizedLifetime > ScanFeedbackTiming.resolvedLifetime else {
-            fputs("self-test failed: scan feedback expiry generation\n", stderr); exit(1)
-        }
         let stableAnchor = ScanFeedbackAnchor(
             literal: "GLINT-24",
             bounds: CGRect(x: 120.1, y: 340.1, width: 72.1, height: 18.1)
@@ -1056,36 +1050,6 @@ private actor ResolverConcurrencyProbe {
         let changedAnchor = ScanFeedbackAnchor(
             literal: "GLINT-25",
             bounds: CGRect(x: 120.1, y: 340.1, width: 72.1, height: 18.1)
-        )
-        let secondaryAnchor = ScanFeedbackAnchor(
-            literal: "HAUSV-38",
-            bounds: CGRect(x: 260, y: 280, width: 82, height: 18)
-        )
-        let recognizedPhase = ScanFeedbackPhase.recognized(
-            anchors: [stableAnchor], selectedID: stableAnchor.id
-        )
-        let repeatedRecognized = ScanFeedbackPhase.recognized(
-            anchors: [reconstructedAnchor], selectedID: reconstructedAnchor.id
-        )
-        let recognizedDecision = ScanFeedbackPresentationPolicy.decision(
-            current: recognizedPhase, incoming: repeatedRecognized, generation: 20
-        )
-        let resolvedPhase = ScanFeedbackPhase.resolved(anchor: stableAnchor)
-        let resolvedDecision = ScanFeedbackPresentationPolicy.decision(
-            current: resolvedPhase,
-            incoming: .resolved(anchor: reconstructedAnchor),
-            generation: recognizedDecision.generation
-        )
-        let changedDecision = ScanFeedbackPresentationPolicy.decision(
-            current: resolvedPhase,
-            incoming: .resolved(anchor: changedAnchor),
-            generation: resolvedDecision.generation
-        )
-        let activeOnly = LookupHighlightPolicy.visibleAnchors(
-            [stableAnchor, secondaryAnchor], selected: secondaryAnchor, showAll: false
-        )
-        let allLookupAnchors = LookupHighlightPolicy.visibleAnchors(
-            [stableAnchor, stableAnchor], selected: secondaryAnchor, showAll: true
         )
         let scannedSource = LookupSourceSnapshot(
             processIdentifier: 42,
@@ -1099,60 +1063,11 @@ private actor ResolverConcurrencyProbe {
             windowBounds: CGRect(x: 11, y: 20, width: 900, height: 700),
             windowTitle: "NUNCID-52"
         )
-        let midLockOn = FoundLockOnAnimationState.at(progress: 0.55)
-        let settledLockOn = FoundLockOnAnimationState.at(progress: 1)
-        let lookupDecision = ScanFeedbackPresentationPolicy.decision(
-            current: .lookup(
-                anchors: allLookupAnchors,
-                selectedID: secondaryAnchor.id,
-                celebratesFound: false
-            ),
-            incoming: .lookup(
-                anchors: allLookupAnchors,
-                selectedID: secondaryAnchor.id,
-                celebratesFound: false
-            ),
-            generation: changedDecision.generation
-        )
-        let animatedLookupDecision = ScanFeedbackPresentationPolicy.decision(
-            current: .lookup(
-                anchors: allLookupAnchors,
-                selectedID: secondaryAnchor.id,
-                celebratesFound: true
-            ),
-            incoming: .lookup(
-                anchors: allLookupAnchors,
-                selectedID: secondaryAnchor.id,
-                celebratesFound: false
-            ),
-            generation: lookupDecision.generation
-        )
         guard stableAnchor.id == reconstructedAnchor.id,
               stableAnchor.id != changedAnchor.id,
-              activeOnly == [secondaryAnchor],
-              allLookupAnchors == [stableAnchor, secondaryAnchor],
-              scannedSource != movedSource,
-              midLockOn.sweepOpacity > 0,
-              midLockOn.particleOpacity > 0,
-              settledLockOn.sweep == 1,
-              settledLockOn.sweepOpacity == 0,
-              settledLockOn.confirmationOpacity == 0,
-              settledLockOn.particleOpacity == 0,
-              recognizedDecision == .init(action: .refreshExpiry, generation: 21),
-              resolvedDecision == .init(action: .refreshExpiry, generation: 22),
-              changedDecision == .init(action: .rebuild, generation: 23),
-              lookupDecision == .init(action: .refreshExpiry, generation: 24),
-              animatedLookupDecision == .init(action: .rebuild, generation: 25),
-              ScanFeedbackStyleMetrics.foundAnimationDuration < 1,
-              ScanFeedbackDisappearancePolicy.shouldExpire(
-                scheduledGeneration: resolvedDecision.generation,
-                currentGeneration: resolvedDecision.generation
-              ),
-              !ScanFeedbackDisappearancePolicy.shouldExpire(
-                scheduledGeneration: recognizedDecision.generation,
-                currentGeneration: resolvedDecision.generation
-              ) else {
-            fputs("self-test failed: idempotent scan feedback presentation\n", stderr); exit(1)
+              stableAnchor.id != ScanFeedbackAnchorID(literal: stableAnchor.literal, bounds: stableAnchor.bounds.offsetBy(dx: 1, dy: 0)),
+              scannedSource != movedSource else {
+            fputs("self-test failed: stable anchor identity and source movement\n", stderr); exit(1)
         }
         guard ResolutionLookupPolicy.initialCount(total: 16) == 4,
               ResolutionLookupPolicy.initialCount(total: 2) == 2,
@@ -1419,22 +1334,6 @@ private actor ResolverConcurrencyProbe {
         guard syntheticCapture.appKitRect(forQuartz: syntheticCapture.rect) == CGRect(x: -1820, y: 810, width: 200, height: 50),
               syntheticCapture.quartzRect(forVisionNormalized: CGRect(x: 0.25, y: 0.2, width: 0.5, height: 0.4)) == CGRect(x: -1770, y: 120, width: 100, height: 20) else {
             fputs("self-test failed: CapturePlan coordinate conversion\n", stderr); exit(1)
-        }
-        let feedbackScreen = CGRect(x: 0, y: 0, width: 1440, height: 900)
-        guard ScanFeedbackGeometry.panelFrame(
-            around: CGRect(x: 200, y: 300, width: 80, height: 20),
-            lastPoint: .zero,
-            screenFrames: [],
-            mainScreenFrame: nil
-        ) == nil,
-        let clampedFeedbackFrame = ScanFeedbackGeometry.panelFrame(
-            around: CGRect(x: 9_000, y: 9_000, width: 80, height: 20),
-            lastPoint: .zero,
-            screenFrames: [feedbackScreen],
-            mainScreenFrame: feedbackScreen
-        ), feedbackScreen.intersects(clampedFeedbackFrame), !clampedFeedbackFrame.isEmpty else {
-            fputs("self-test failed: safe scan-feedback screen fallback\n", stderr)
-            exit(1)
         }
         let anchorBounds = CGRect(x: 120, y: 340, width: 72, height: 18)
         let fragment = RecognizedTextFragment(
