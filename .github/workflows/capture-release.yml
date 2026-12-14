@@ -93,6 +93,9 @@ jobs:
                   "--overlay-minimum-stress-probe", "--overlay-zoom-probe", "30", "--overlay-capture-probe")
           preview("tracker-choice-30", "--overlay-probe", "--overlay-tracker-choice-probe",
                   "--overlay-zoom-probe", "30", "--overlay-capture-probe")
+          for zoom in ("30", "100"):
+              preview(f"tracker-change-{zoom}", "--overlay-probe", "--overlay-tracker-choice-probe",
+                      "--overlay-changed-owner-probe", "--overlay-zoom-probe", zoom, "--overlay-capture-probe")
           def layout(name, zoom, *args):
               preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-minimum-stress-probe",
                       "--overlay-zoom-probe", zoom, *args, "--overlay-capture-probe")

@@ -1023,11 +1023,11 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: rapid numeric editing\n", stderr)
             exit(1)
         }
-        editing.appendLetters("ph", currentProject: "START")
-        editing.appendLetters("raos", currentProject: "START")
-        guard editing.numberBuffer == nil, editing.projectQuery == "phraos", editing.projectBeforeQuery == "START",
+        editing.appendLetters("ph")
+        editing.appendLetters("raos")
+        guard editing.numberBuffer == nil, editing.projectQuery == "phraos",
               editing.backspace() == .project, editing.projectQuery == "phrao" else {
-            fputs("self-test failed: project edit/revert state\n", stderr)
+            fputs("self-test failed: project edit and backspace\n", stderr)
             exit(1)
         }
         editing.clear()
@@ -1036,7 +1036,7 @@ private actor ResolverConcurrencyProbe {
             exit(1)
         }
         for bad in ["", "A", "A_LONG_PREFIX", "OVERLONGPROJECT"] {
-            editing.appendLetters(bad, currentProject: "OTHER")
+            editing.appendLetters(bad)
             editing.appendHyphen()
             editing.appendDigits("42")
             guard editing.completeKey == nil else {
@@ -1044,7 +1044,7 @@ private actor ResolverConcurrencyProbe {
             }
             editing.clear()
         }
-        editing.appendLetters("s", currentProject: "OTHER")
+        editing.appendLetters("s")
         editing.appendDigits("2")
         editing.appendHyphen()
         editing.appendDigits("012")

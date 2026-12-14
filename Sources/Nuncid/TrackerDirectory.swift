@@ -194,7 +194,8 @@ final class TrackerDirectory: @unchecked Sendable {
 
     /// A number may continue the visible result's project and tracker. A
     /// remembered preference or a fuzzy match is never consent to pick an owner.
-    func manualRoute(for project: String, continuing tracker: Tracker? = nil) -> ManualRoute {
+    func manualRoute(for project: String, continuing tracker: Tracker? = nil,
+                     afterMissOn previous: Tracker? = nil, confirmOwner: Bool = false) -> ManualRoute {
         let key = project.uppercased()
         return lock.withLock {
             let owners = catalog.routes[key == "GLINT" ? "NUNCID" : key] ?? []
@@ -203,7 +204,8 @@ final class TrackerDirectory: @unchecked Sendable {
             if let tracker, catalog.enabled.contains(tracker) { return .direct(tracker) }
             let options = owners.isEmpty ? catalog.enabled : owners
             guard let only = options.first else { return .unavailable }
-            return options.count == 1 ? .direct(only) : .choose(options, verified: !owners.isEmpty)
+            if options.count == 1, !confirmOwner, previous == nil || previous == only { return .direct(only) }
+            return .choose(options, verified: !owners.isEmpty)
         }
     }
 
