@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [261214165723.0.0] - 2026-12-14
+
+- Nuncid starts looking up familiar ticket keys while it checks which tracker knows a new project (NUNCID-117).
+- Unchanged detection markers stay in place without requesting another redraw on every tick (NUNCID-118).
+- When detection is off and the card is closed, Nuncid stops polling the pointer (NUNCID-120).
+- Closing a card before the first scan now turns off the menu indicator and returns Escape to the foreground app (NUNCID-122).
+- Removed the unused one-shot scanner. Menu and shortcut activation share the same persistent detection behavior (NUNCID-121).
+
 ## [261214160355.0.0] - 2026-12-14
 
 - Nuncid scans near your pointer sooner when you move across a page, switch displays or scroll (NUNCID-116).

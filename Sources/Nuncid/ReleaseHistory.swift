@@ -22,6 +22,19 @@ struct ReleaseNote: Identifiable, Equatable {
 enum ReleaseHistory {
     static let notes: [ReleaseNote] = [
         ReleaseNote(
+            version: "261214165723.0.0",
+            isoDate: "2026-12-14",
+            date: "14 December 2026",
+            theme: "Quieter detection",
+            headline: "Known tickets get a head start.",
+            intro: "Point at a familiar key on a page with several projects. Nuncid can start looking it up while it checks where the other keys belong.",
+            items: [
+                ReleaseNoteItem(label: "Less idle work", detail: "Nuncid skips redraws for unchanged markers. With detection off and the card closed, it stops polling the pointer."),
+                ReleaseNoteItem(label: "Escape is yours again", detail: "Close the card before the first scan and the menu shows detection is off. Escape goes back to the app you’re using.")
+            ],
+            versionScheme: .calVer3
+        ),
+        ReleaseNote(
             version: "261214160355.0.0",
             isoDate: "2026-12-14",
             date: "14 December 2026",
