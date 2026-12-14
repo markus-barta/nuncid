@@ -29,6 +29,30 @@ private struct CacheEntry: Codable {
         savedAt.addingTimeInterval(GitHubRunPreview.cacheLifetime(forCacheKey: key, line: line))
     }
 
+    /// Never reuse a card under another profile, ticket or repository.
+    /// A valid miss has no card to check and keeps its shorter expiry.
+    func restored(for key: String) -> CacheEntry? {
+        guard let line else { return self }
+        if key.hasPrefix("issue:") {
+            guard line.source.lowercased() != "gh", !line.source.utf8.contains(UInt8(ascii: ":")),
+                  line.id == "\(line.source):\(line.key)" else { return nil }
+            if key == "issue:\(line.id)" { return self }
+            let prefix = "issue:\(line.source):"
+            guard key.hasPrefix(prefix),
+                  TicketResolver.matchesIssueKey(requested: String(key.dropFirst(prefix.count)), returned: line.key) else { return nil }
+            return self
+        }
+        if key.hasPrefix("run:") {
+            return line.id == key && line.workflowRunTarget != nil ? self : nil
+        }
+        guard key.hasPrefix("pr:"), line.pullRequestTarget?.identity == key else { return nil }
+        // Scope older gh:#number identities without renewing the cache.
+        if line.id == key { return self }
+        return CacheEntry(line: TicketLine(key: line.key, state: line.state, title: line.title,
+            source: line.source, metadata: line.metadata, detail: line.detail,
+            destination: line.destination, identity: key), savedAt: savedAt)
+    }
+
     func isFresh(key: String, at now: Date) -> Bool {
         now >= savedAt && now < expiresAt(key: key)
     }
@@ -98,20 +122,16 @@ actor TicketResolver {
         if let data = cacheDefaults?.data(forKey: defaultsKey),
            let decoded = try? JSONDecoder().decode([String: CacheEntry].self, from: data) {
             let now = Date()
-            cache = decoded.filter { $0.value.isFresh(key: $0.key, at: now) }
-        }
-        // Older PR cache records used only gh:#number as presentation identity.
-        // Scope that identity without discarding their useful cached content.
-        for (key, entry) in cache where key.hasPrefix("pr:") {
-            guard let line = entry.line else { continue }
-            guard line.pullRequestTarget?.identity == key else {
-                cache[key] = nil
-                continue
+            // Avoid rehashing a warm cache without reserving the full
+            // size of an old snapshot that may have completely expired.
+            cache.reserveCapacity(min(1_024, decoded.count))
+            var skipped = 0
+            for (key, entry) in decoded where entry.isFresh(key: key, at: now) {
+                guard let restored = entry.restored(for: key) else { skipped += 1; continue }
+                cache[key] = restored
             }
-            if line.id != key {
-                cache[key] = CacheEntry(line: TicketLine(key: line.key, state: line.state, title: line.title,
-                    source: line.source, metadata: line.metadata, detail: line.detail,
-                    destination: line.destination, identity: key), savedAt: entry.savedAt)
+            if skipped > 0, lookupForTesting == nil, DeveloperMode.enabled() {
+                Task { @MainActor [skipped] in DeveloperLog.shared.recordCacheMismatches(skipped) }
             }
         }
     }
@@ -391,7 +411,10 @@ actor TicketResolver {
         cache["issue:ppm:OLD-1"] = CacheEntry(line: line, savedAt: stale)
         remember(line, for: "issue:ppm:SAMPLE-1")
         let first = pendingSave
-        for i in 2...128 { remember(line, for: "issue:ppm:SAMPLE-\(i)") }
+        for i in 2...128 {
+            let item = TicketLine(key: "SAMPLE-\(i)", state: line.state, title: line.title, source: line.source)
+            remember(item, for: "issue:\(item.id)")
+        }
         return first != nil && pendingSave == first
     }
 
@@ -479,17 +502,48 @@ actor TicketResolver {
         let crossed = TicketLine(key: "#8", state: "open", title: "Other", source: "gh", metadata: "example/project",
                                  destination: "https://github.com/example/other/pull/8", identity: "pr:example/project:8")
         entries[crossed.id] = CacheEntry(line: crossed, savedAt: savedAt)
+        let differentProfile = CandidateSpec.issue(tracker: .pma, key: line.key)
+        entries[differentProfile.cacheKey] = CacheEntry(line: line, savedAt: savedAt)
+        entries["issue:ppm:SAMPLE-901"] = CacheEntry(line: line, savedAt: savedAt)
+        let alias = CandidateSpec.issue(tracker: .ppm, key: "GLINT-42")
+        let current = TicketLine(key: "NUNCID-42", state: "open", title: "Test", source: "ppm")
+        entries[alias.cacheKey] = CacheEntry(line: current, savedAt: savedAt)
+        let miss = CandidateSpec.issue(tracker: .ppm, key: "MISSING-123")
+        entries[miss.cacheKey] = CacheEntry(line: nil, savedAt: Date())
+        let run = CandidateSpec.workflowRun(id: 7, repo: "example/project")
+        let url = "https://github.com/Example/Project/actions/runs/7"
+        let validRun = TicketLine(key: "Run 7", state: "success", title: "CI", source: "gh",
+                                  metadata: "Example/Project · workflow run", destination: url, identity: run.cacheKey)
+        entries[run.cacheKey] = CacheEntry(line: validRun, savedAt: savedAt)
+        entries["run:example/other:7"] = CacheEntry(line: validRun, savedAt: savedAt)
+        let wrongRun = TicketLine(key: "Run 8", state: "success", title: "CI", source: "gh",
+                                  metadata: "example/project", destination: url, identity: "run:example/project:8")
+        entries[wrongRun.id] = CacheEntry(line: wrongRun, savedAt: savedAt)
         guard let seeded = try? JSONEncoder().encode(entries) else { return ["cache fixture encoding failed"] }
         defaults.set(seeded, forKey: resolver.defaultsKey)
-        let loaded = TicketResolver(lookupForTesting: { _ in nil }, cacheSuiteForTesting: suite)
+        actor Requests {
+            var sent: [CandidateSpec] = []
+            func read(_ spec: CandidateSpec) -> TicketLine? { sent.append(spec); return nil }
+        }
+        let requests = Requests()
+        let loaded = TicketResolver(lookupForTesting: { await requests.read($0) }, cacheSuiteForTesting: suite)
         guard let restored = await loaded.resolveWithExpiry(pull),
               restored.line.id == pull.cacheKey, restored.line.destinationURL?.absoluteString == "https://github.com/example/project/pull/7",
               restored.expiresAt == savedAt.addingTimeInterval(900), crossed.destinationURL == nil,
               await loaded.cache[sameNumber.cacheKey] == nil, await loaded.cache[crossed.id] == nil else {
             return ["reload must preserve a valid legacy PR and discard only crossed repository rows"]
         }
-        guard await loaded.cache.count == 128, await loaded.resolve(spec) == line else {
-            return ["reload should retain fresh hits and drop expired runs and misses"]
+        guard await loaded.cache.count == 131, await loaded.resolve(spec) == line,
+              await loaded.resolve(alias) == current, await loaded.resolve(miss) == nil,
+              let restoredRun = await loaded.resolveWithExpiry(run), restoredRun.line == validRun,
+              restoredRun.expiresAt == savedAt.addingTimeInterval(300), validRun.destinationURL?.absoluteString == url.lowercased(),
+              wrongRun.destinationURL == nil, await loaded.cache[wrongRun.id] == nil,
+              await loaded.cache["run:example/other:7"] == nil, await loaded.cache["issue:ppm:SAMPLE-901"] == nil,
+              await requests.sent.isEmpty else {
+            return ["only correctly scoped hits and fresh misses should survive offline with their original expiry"]
+        }
+        guard await loaded.resolve(differentProfile) == nil, await requests.sent == [differentProfile] else {
+            return ["a crossed ticket must be discarded and retried only on the requested profile"]
         }
         guard let saved = entries[spec.cacheKey]?.savedAt,
               let hit = await loaded.resolveWithExpiry(spec), hit.expiresAt == saved.addingTimeInterval(900) else {
