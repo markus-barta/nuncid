@@ -162,6 +162,7 @@ enum SignedUpdatePolicy {
     @Published var developerMode: Bool {
         didSet {
             defaults.set(developerMode, forKey: DeveloperMode.key)
+            if oldValue != developerMode { developerLog.clear() }
             if !developerMode, cadence.isTestingOnly { cadence = .daily }
             else { applySchedule(checkNow: false) }
         }
@@ -171,6 +172,7 @@ enum SignedUpdatePolicy {
     }
     static let preferenceKey = "updates.automaticallyDownload"
     private let defaults: UserDefaults
+    let developerLog: DeveloperLog
     private var updater: SPUUpdater?
     private var developTimer: Timer?
     private var installReply: ((SPUUserUpdateChoice) -> Void)?
@@ -220,6 +222,7 @@ enum SignedUpdatePolicy {
 
     init(startingUpdater: Bool = true, defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        developerLog = defaults === UserDefaults.standard ? .shared : DeveloperLog(defaults: defaults)
         automaticallyDownloads = defaults.object(forKey: Self.preferenceKey) as? Bool ?? true
         developerMode = DeveloperMode.enabled(defaults: defaults)
         cadence = UpdateCheckCadence.load(defaults: defaults)

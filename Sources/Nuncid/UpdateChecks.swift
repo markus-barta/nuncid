@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Sparkle
 
@@ -83,6 +84,36 @@ import Sparkle
         expect(failure(String(repeating: " ", count: LookupFailure.byteLimit) + "HTTP 401").reason == .other,
                "error classification reads only the bounded prefix")
         expect(LookupFailure.Tool(rawValue: marker) == nil, "unknown tool names are not displayed")
+        let notes = closed.developerLog
+        let off = DeveloperObservation(defaults: defaults)
+        expect(off == nil && notes.batch(for: off) == nil, "developer off cannot start a note batch")
+        closed.developerMode = true
+        expect(notes.batch(for: off) == nil, "enabling diagnostics must not accept earlier work")
+        guard let captured = DeveloperObservation(defaults: defaults), var batch = notes.batch(for: captured) else {
+            return failures + ["missing opt-in diagnostic session"]
+        }
+        var changes = 0
+        let subscription = notes.$decisions.dropFirst().sink { _ in changes += 1 }
+        for index in 1...ExplorationPolicy.maximumCandidates {
+            batch.record(token: "SAMPLE-\(index)", reason: "Synthetic", used: true)
+            batch.record(token: "SAMPLE-\(index)", reason: "Synthetic", used: true)
+            notes.recordCacheMismatches(index, observed: captured)
+        }
+        notes.publish(batch)
+        notes.publish(batch)
+        subscription.cancel()
+        expect(changes == 1 && notes.decisions.count == 24 &&
+               notes.decisions.last == "SAMPLE-\(ExplorationPolicy.maximumCandidates) · used · Synthetic",
+               "one bounded publication per dense tile, no duplicate notes")
+        expect(notes.errors.count == 16, "diagnostic error bound")
+        closed.developerMode = false
+        expect(notes.decisions.isEmpty && notes.errors.isEmpty, "off releases all notes")
+        closed.developerMode = true
+        notes.publish(batch)
+        notes.recordError(failure(marker), observed: captured)
+        expect(notes.decisions.isEmpty && notes.errors.isEmpty && notes.batch(for: captured) == nil,
+               "an earlier session cannot reappear after off/on")
+        closed.developerMode = false
         driver.cadence = .weekly
         expect(AppUpdater(startingUpdater: false, defaults: defaults).cadence == .weekly, "chosen cadence survives restart")
         driver.cadence = .weekly

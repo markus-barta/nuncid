@@ -401,19 +401,53 @@ enum LookupSourceLifecyclePolicy {
             return ["manual entry must remember the pinned key and confirmed route"]
         }
 
+        // A callback queued before Clear notes must stay retired. Release it
+        // only after a new observation, without sleep-based ordering.
+        defaults.set(true, forKey: DeveloperMode.key)
+        let notes = DeveloperLog(defaults: defaults)
+        guard let old = DeveloperObservation(defaults: defaults), var pending = notes.batch(for: old) else {
+            return ["missing opt-in note fixture"]
+        }
+        pending.record(token: "SAMPLE-1", reason: "Synthetic", used: true)
+        let (barrier, release) = AsyncStream<Void>.makeStream()
+        let late = Task { @MainActor [pending] in
+            for await _ in barrier {}
+            notes.publish(pending)
+            notes.recordCacheMismatches(1, observed: old)
+            notes.recordError(LookupFailure(tool: .gh, status: 1, signalled: false, timedOut: false, stderr: Data()), observed: old)
+        }
+        notes.clear()
+        guard let fresh = DeveloperObservation(defaults: defaults), var next = notes.batch(for: fresh) else {
+            release.finish()
+            return ["new observations should be accepted after clearing"]
+        }
+        next.record(token: "SAMPLE-2", reason: "Synthetic", used: true)
+        notes.publish(next)
+        release.finish()
+        await late.value
+        guard notes.decisions == ["SAMPLE-2 · used · Synthetic"], notes.errors.isEmpty else {
+            return ["late diagnostics repopulated cleared notes"]
+        }
+
         // Exercise the same save and clear actions as the Trackers pane.
         defaults.set(Data([1]), forKey: "resolutionCacheV1")
         var clearing: Task<Void, Never>?
         TrackerSetup(connections: []).apply(to: directory) {
-            clearing = coordinator.clearCache(defaults: defaults)
+            clearing = coordinator.clearCache(defaults: defaults, notes: notes)
         }
         await clearing?.value
-        guard directory.connections.isEmpty, !coordinator.overlay.isVisible, coordinator.overlay.selectedLine == nil,
+        guard notes.decisions.isEmpty, notes.batch(for: fresh) == nil, directory.connections.isEmpty,
+              !coordinator.overlay.isVisible, coordinator.overlay.selectedLine == nil,
               coordinator.activity.text == "Ready",
               ["resolutionCacheV1", "applicationResolutionHistoryV1", "lastSeenTracker", "lastPMAProject",
                "pinnedProject", "pinnedNumber"].allSatisfy({ defaults.object(forKey: $0) == nil }) else {
             return ["changing trackers must clear cached titles, hints and old per-app history"]
         }
+        guard let afterEdit = DeveloperObservation(defaults: defaults) else { return ["developer mode changed"] }
+        notes.recordCacheMismatches(2, observed: afterEdit)
+        guard notes.errors.count == 1 else { return ["fresh errors unavailable after profile edit"] }
+        await coordinator.clearCache(defaults: defaults, notes: notes).value
+        guard notes.errors.isEmpty, notes.batch(for: afterEdit) == nil else { return ["Forget retained notes"] }
         let refreshFailures = await checkProjectRefresh(near: center)
         guard refreshFailures.isEmpty else { return refreshFailures }
         let navigationFailures = await checkEntryCancellation(near: center, defaults: defaults)
@@ -1212,8 +1246,9 @@ enum LookupSourceLifecyclePolicy {
     }
 
     @discardableResult
-    func clearCache(defaults: UserDefaults = .standard) -> Task<Void, Never> {
+    func clearCache(defaults: UserDefaults = .standard, notes: DeveloperLog? = nil) -> Task<Void, Never> {
         endExploration()
+        (notes ?? DeveloperLog.shared).clear()
         overlay.forgetResults()
         LearnedContextStore.clear(defaults: defaults)
         return Task { await resolver.clearCache() }

@@ -194,6 +194,8 @@ Detection scans awake displays in sections and may reread a wider area for conte
 
 Nuncid caches results locally and remembers the pinned number, project and last confirmed tracker. It no longer reads or adds to per-app project history. Existing history stays on your Mac until you choose **Settings → Privacy → Forget Titles & Context** or change a tracker profile or browser endpoint. Both actions also clear cached results and remembered choices.
 
+**Developer mode** keeps up to 24 recent decisions with their IDs and 16 error notes in memory. Turning it off, choosing **Clear notes** or **Forget Titles & Context**, changing a tracker profile or browser link, or quitting Nuncid clears those notes. Tool error notes use fixed descriptions and omit the original output.
+
 For updates, Sparkle fetches Nuncid’s signed update feed and release archive from GitHub over HTTPS. These requests include no screenshots, OCR text, ticket content or system profiles. You can turn off automatic checks in **Settings → Updates**.
 
 ## Install
