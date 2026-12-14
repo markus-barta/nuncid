@@ -171,8 +171,16 @@ jobs:
               print(f"Stable controls at {zoom}% with zero, one and three results: {three}")
               layout(f"long-dark-{zoom}", zoom, "--overlay-layout-dark-probe", "--overlay-long-keys-probe")
               for mode in ("light", "dark"):
+                  flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
+                  pending = layout(f"project-review-{mode}-{zoom}", zoom, "--overlay-header-review-probe", *flags)
+                  compare(three, pending, ("close", "navigation", "pin", "zoom", "primary", "source"))
+                  q, _, qw, _ = pending["chip"]
+                  p, _, pw, _ = pending["match"]
+                  k, top, kw, kh = pending["return"]
+                  if (q < 9.5 or qw < 28 or q + qw > p - 2 or pw < 84 or p + pw > k - 4 or
+                          kw < 17 or kh < 16 or top < 29 or top + kh > 55 or k + kw > pending["zoom"][0] - 5):
+                      raise SystemExit(f"Unclear project confirmation in {mode} at {zoom}%: {pending}")
                   for query in ("context", "typo", "alias", "prefix"):
-                      flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
                       sample = layout(f"project-{query}-{mode}-{zoom}", zoom, f"--overlay-header-{query}-probe", *flags)
                       compare(three, sample, ("close", "navigation", "pin", "zoom", "primary", "source"))
                       x, y, w, h = sample["match"]

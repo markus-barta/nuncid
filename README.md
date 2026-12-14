@@ -223,7 +223,7 @@ Both shortcuts are fully configurable. F1 through F20 work without modifiers; re
 | Chosen modifier + wheel, anywhere | Select another result while any app remains active. |
 | Type digits | Jump to a ticket number while keeping the project. |
 | Type a complete key such as `SAMPLE2-42` | The hyphen switches to exact entry. Press Return to look up the whole key or Escape to cancel. |
-| Type letters | Preview the closest project. Pause briefly or press Return to apply it. If a refresh changes the project or tracker, confirm the new destination first. |
+| Type letters | Preview the closest project. Pause briefly or press Return to apply it. A Return symbol beside a suggestion means Nuncid needs confirmation before looking it up. A change of project or tracker during a refresh also needs confirmation. |
 | Paste `PHAROS-203`, `#203`, or `203` | Look up a key, or a number in the current project. |
 | Paste a tracker link, a PR/run URL or a scoped GitHub command | Look up one reference on its specified tracker or repository. |
 | ↑ or ↓, then Return | When asked, choose the tracker that should receive the ticket key. You can also click it. |

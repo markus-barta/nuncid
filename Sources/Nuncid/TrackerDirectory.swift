@@ -190,6 +190,7 @@ final class TrackerDirectory: @unchecked Sendable {
         let query: String
         let current: String
         let key: String
+        let canApplyAutomatically: Bool
         let owners: [Tracker]
         let connections: [TrackerConnection]
 
@@ -200,9 +201,10 @@ final class TrackerDirectory: @unchecked Sendable {
 
     func preview(for query: String, current: String) -> ProjectPreview? {
         let snapshot = lock.withLock { catalog }
-        guard let match = projectIndex(for: snapshot).bestMatch(for: query, current: current) else { return nil }
-        return ProjectPreview(query: query, current: current, key: match.key,
-                              owners: snapshot.routes[match.key] ?? [], connections: snapshot.connections)
+        guard let match = projectIndex(for: snapshot).suggestion(for: query, current: current) else { return nil }
+        return ProjectPreview(query: query, current: current, key: match.project.key,
+                              canApplyAutomatically: match.canApplyAutomatically,
+                              owners: snapshot.routes[match.project.key] ?? [], connections: snapshot.connections)
     }
 
     func replace(connections: [TrackerConnection], projects: [ProjectDescriptor], persist: Bool = true) {

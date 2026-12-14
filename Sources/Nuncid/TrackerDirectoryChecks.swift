@@ -50,6 +50,18 @@ enum TrackerDirectoryChecks {
         let search = TrackerDirectory(connections: TrackerConnection.defaults, projects: [first, second], persists: false)
         let terms = search.projectIndex
         check(terms.bestMatch(for: "synthetic") == first, "matching ties keep the first project")
+        for query in ["test", "test2", "sy", "snthtc", "synthetiq", "tset", "Büro", "wrkrm"] {
+            check(terms.suggestion(for: query)?.canApplyAutomatically == true, "supported project match waits for Return")
+        }
+        let long = String(repeating: "z", count: 36) + "t"
+        for query in ["", "zzzz", long] {
+            let guess = terms.suggestion(for: query, current: "TEST")
+            check(guess?.project == first && guess?.canApplyAutomatically == false,
+                  "current-project bias or unrelated text enabled a timed search")
+        }
+        let named = ProjectMatcher.Index([.init(key: "AB", name: "Réseau", aliases: ["Büro"], tracker: .ppm)])
+        check(named.suggestion(for: "reseau")?.canApplyAutomatically == true &&
+              named.suggestion(for: "uro")?.canApplyAutomatically == true, "normalize names and aliases before comparing")
         check(terms.bestMatch(for: "synthetic", current: "TEST2") == second, "current project wins a close tie")
         check(terms.bestMatch(for: "", current: "TEST2") == second, "empty query keeps the current project")
         check(terms.bestMatch(for: "test2") == second && terms.bestMatch(for: "test3") == nil, "digits require an exact key")
