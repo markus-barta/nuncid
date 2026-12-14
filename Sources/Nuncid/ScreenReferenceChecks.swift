@@ -198,6 +198,14 @@ enum ScreenReferenceChecks {
         check(line?.id != CandidateSpec.pullRequest(number: 42, repo: "example/project").cacheKey, "run/PR cache isolation")
         check(GitHubRunPreview.line(data: Data(payload.utf8), id: 43, repo: "example/project") == nil, "run response ID mismatch")
         check(GitHubRunPreview.line(data: Data(payload.utf8), id: 42, repo: "example/other") == nil, "run response repository mismatch")
+        for link in ["file:///tmp/fixture", "https://example.net/example/project/actions/runs/42",
+                     "https://github.com/example/project/actions/runs/43",
+                     "https://github.com/example/other/actions/runs/42",
+                     "https://github.com/example/project/actions/runs/42?next=1"] {
+            let card = TicketLine(key: "Run 42", state: "success", title: "Synthetic", source: "gh",
+                                  metadata: "example/project", destination: link, identity: "run:example/project:42")
+            check(card.destinationURL == nil, "only the matching GitHub run can open from a card")
+        }
         let args = GitHubRunPreview.arguments(id: 42, repo: "example/project")!
         check(args.prefix(5) == ["run", "view", "42", "--repo", "example/project"] && !args.contains("--log") && !args.last!.contains("jobs"), "fixed summary-only read arguments")
         check(GitHubRunPreview.arguments(id: 42, repo: "evil/repo; rm") == nil, "no shell/unsafe repo arguments")
