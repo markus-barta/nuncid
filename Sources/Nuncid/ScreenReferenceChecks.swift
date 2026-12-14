@@ -189,6 +189,29 @@ enum ScreenReferenceChecks {
         let windows = [ScreenContextWindow(id: 1, bounds: CGRect(x: 0, y: 0, width: 100, height: 100)), ScreenContextWindow(id: 2, bounds: CGRect(x: 0, y: 0, width: 200, height: 200))]
         check(ScreenContextGeometry.owner(of: CGRect(x: 10, y: 10, width: 20, height: 10), windows: windows) == 1, "topmost context owner")
         check(ScreenContextGeometry.owner(of: CGRect(x: 90, y: 10, width: 30, height: 10), windows: windows) == nil, "reject line crossing occlusion")
+        let capture = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let recognized = [1, 50, 90, 130, 179, 220].map { x in
+            RecognizedTextFragment(text: "TEST-\(x)", confidence: 0.75,
+                normalizedBounds: CGRect(x: 0.1, y: 0.3, width: 0.1, height: 0.05),
+                screenBounds: CGRect(x: x, y: 10, width: 20, height: 10), spans: [])
+        }
+        var snapshots = 0
+        func filter(_ lines: [RecognizedTextFragment], blocking index: Int) -> ([RecognizedTextFragment], OCRContextInput) {
+            ScreenContextGeometry.visibleText(lines, in: capture, windows: windows) {
+                snapshots += 1
+                return [recognized[index].screenBounds]
+            }
+        }
+        check(filter([], blocking: 0).0.isEmpty && snapshots == 0, "empty tile needs no app window list")
+        let (kept, input) = filter(recognized, blocking: 1)
+        check(snapshots == 1 && kept == [recognized[0], recognized[3], recognized[4]], "one window read skips covered, mixed and unowned text")
+        check(input.fragments.map(\.text) == kept.map(\.text) && input.fragments.map(\.contextGroup) == [1, 2, 2] &&
+              input.fragments.enumerated().allSatisfy { i, part in
+                  part.lineIndex == i && part.order == i && part.confidence == 0.75 &&
+                  part.startClipped == (i == 0) && part.endClipped == (i == 2)
+              }, "tile context retains indices, window ownership, clipping and confidence")
+        let moved = filter(recognized, blocking: 0)
+        check(snapshots == 2 && moved.0.first == recognized[1], "the next tile reads fresh blockers")
         check(!ScreenContextGeometry.isCompleteIdentifier(CGRect(x: 0, y: 20, width: 20, height: 10), in: CGRect(x: 0, y: 0, width: 100, height: 100)), "crop-edge token rejected")
 
         let payload = #"{"databaseId":42,"workflowName":"CI","displayTitle":"Build main","status":"completed","conclusion":"success","headBranch":"main","headSha":"abcdef1234567890","createdAt":"2026-09-07T10:00:00Z","startedAt":"2026-09-07T10:00:02Z","updatedAt":"2026-09-07T10:02:05Z","url":"https://github.com/example/project/actions/runs/42","event":"push"}"#

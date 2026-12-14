@@ -572,17 +572,9 @@ private final class ExplorationMarkerView: NSView {
                 let windows = ScreenContextGeometry.windows(for: capture)
                 let (started, recognized) = await ocr.recognizeFragments(plan: capture)
                 guard acceptRead(generation: generation, retried: retried, retry: retrySlowRead) else { return }
-                let fragments = recognized.filter { !self.overOwnWindow($0.screenBounds) && ScreenContextGeometry.owner(of: $0.screenBounds, windows: windows) != nil }
                 let captureBounds = capture.appKitRect(forQuartz: capture.rect)
-                let input = OCRContextInput(fragments: fragments.enumerated().map { index, fragment in
-                    let edgeMargin = max(3, fragment.screenBounds.width / CGFloat(max(1, fragment.text.count)))
-                    return OCRContextFragment(text: fragment.text, lineIndex: index, order: index,
-                        confidence: Double(fragment.confidence),
-                        region: OCRNormalizedRegion(x: fragment.normalizedBounds.minX, y: fragment.normalizedBounds.minY, width: fragment.normalizedBounds.width, height: fragment.normalizedBounds.height),
-                        contextGroup: ScreenContextGeometry.owner(of: fragment.screenBounds, windows: windows),
-                        startClipped: fragment.screenBounds.minX - captureBounds.minX < edgeMargin,
-                        endClipped: captureBounds.maxX - fragment.screenBounds.maxX < edgeMargin)
-                })
+                let (fragments, input) = ScreenContextGeometry.visibleText(
+                    recognized, in: captureBounds, windows: windows, blockers: ownWindowFrames)
                 let references = await planner.classifyScreen(input)
                 guard !Task.isCancelled, generation == geometryGeneration else { return }
                 deferred = await scheduleReferences(references, input: input, generation: generation, previous: deferred) { [self] ready, phase in
@@ -746,6 +738,10 @@ private final class ExplorationMarkerView: NSView {
         return displays.contains { $0.quartzBounds.intersects(bounds) }
     }
 
+    private func ownWindowFrames() -> [CGRect] {
+        NSApp.windows.compactMap { !$0.ignoresMouseEvents && $0.isVisible ? $0.frame : nil }
+    }
+
     private func overOwnWindow(_ rect: CGRect) -> Bool {
         NSApp.windows.contains { !$0.ignoresMouseEvents && $0.isVisible && $0.frame.intersects(rect) }
     }
@@ -759,7 +755,7 @@ private final class ExplorationMarkerView: NSView {
         let selectedOccurrence = occurrences.filter { $0.jobID == selected }.min {
             ExplorationPolicy.distance($0.anchor.bounds, to: selectedBounds.map { CGPoint(x: $0.midX, y: $0.midY) } ?? focus) < ExplorationPolicy.distance($1.anchor.bounds, to: selectedBounds.map { CGPoint(x: $0.midX, y: $0.midY) } ?? focus)
         }
-        let blockers = NSApp.windows.filter { !$0.ignoresMouseEvents && $0.isVisible }.map(\.frame)
+        let blockers = ownWindowFrames()
         let selectedID = overlay.isVisible ? selectedOccurrence?.anchor.id : nil
         for display in displays {
             let markers: [ExplorationMarker] = occurrences.compactMap { occurrence in
