@@ -15,7 +15,9 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 RECORD = Path("Sources/Nuncid/Resources/Release.json")
 SCHEME_V1 = "inspr-calendar-v1"
-SCHEME = "inspr-calendar-v2"
+SCHEME_V2 = "inspr-calendar-v2"
+SCHEME = "inspr-calver-3"
+FIXED_SCHEMES = (SCHEME_V2, SCHEME)
 LAST_V1 = "26.09.11.10.11.21"
 FIRST_V2_SEQUENCE = 26
 
@@ -82,7 +84,7 @@ def load(root=ROOT):
     sequence = record["release_sequence"]
     if type(sequence) is not int or sequence < 1:
         raise ValueError("Invalid release sequence")
-    if record["version_scheme"] == SCHEME:
+    if record["version_scheme"] in FIXED_SCHEMES:
         value = calendar_v2(version)
         if record["bundle_short_version"] != bundle_version_v2(version):
             raise ValueError("Invalid macOS v2 mapping")
@@ -123,11 +125,11 @@ def reserve(summary, root=ROOT, now=None):
     version = now.strftime("%y%m%d%H%M%S") + ".0.0"
     if not 2010 <= now.year <= 2099:
         raise ValueError("Unsupported UTC year")
-    if old["version_scheme"] not in (SCHEME_V1, SCHEME):
+    if old["version_scheme"] not in (SCHEME_V1, *FIXED_SCHEMES):
         raise ValueError("Migrate only from the approved calendar-v1 anchor")
     if old["version_scheme"] == SCHEME_V1 and (old["version"] != LAST_V1 or old["release_sequence"] != FIRST_V2_SEQUENCE - 1):
         raise ValueError("Migration requires the exact final v1 anchor")
-    previous = calendar_v2(old["version"]) if old["version_scheme"] == SCHEME else calendar(old["version"])
+    previous = calendar_v2(old["version"]) if old["version_scheme"] in FIXED_SCHEMES else calendar(old["version"])
     if calendar_v2(version) <= previous:
         raise ValueError("Same-second/older reservation: wait for a later UTC second")
     changelog = (root / "CHANGELOG.md").read_text()
@@ -144,7 +146,7 @@ def reserve(summary, root=ROOT, now=None):
                   bundle_short_version=bundle_version_v2(version),
                   legacy_version_scheme=SCHEME_V1,
                   last_legacy_version=LAST_V1, first_calendar_sequence=FIRST_V2_SEQUENCE,
-                  first_calendar_version=old["first_calendar_version"] if old["version_scheme"] == SCHEME else version)
+                  first_calendar_version=old["first_calendar_version"] if old["version_scheme"] in FIXED_SCHEMES else version)
     if old["version_scheme"] == SCHEME_V1:
         record["previous_migrations"] = [{key: old[key] for key in ["last_legacy_version", "first_calendar_version", "first_calendar_sequence"]} | {"legacy_version_scheme": "legacy", "version_scheme": SCHEME_V1}]
     # All validation precedes writes. Git records this as one reservation

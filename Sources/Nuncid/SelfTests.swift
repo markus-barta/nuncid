@@ -94,14 +94,37 @@ private actor ResolverConcurrencyProbe {
               ReleaseIdentity(rawVersion: "26.09.12", scheme: .calendar, sequence: 26) == nil else {
             fputs("self-test failed: v1/v2/legacy anchor ordering and fail-closed metadata\n", stderr); exit(1)
         }
-        let text = VersionDisplay.attributed(first.rawVersion, scheme: first.scheme, prefix: "v",
-            font: .monospacedSystemFont(ofSize: 13, weight: .regular))
-        guard text.string == "v" + first.rawVersion else { exit(1) }
-        for (segment, position) in [("v", 0), ("yy", 1), ("mm", 3), ("dd", 5), ("hh", 7), ("mi", 9), ("ss", 11), ("tail", 13)] {
-            guard let color = text.attribute(.foregroundColor, at: position, effectiveRange: nil) as? NSColor,
-                  let resolved = color.usingColorSpace(.sRGB),
-                  abs(resolved.alphaComponent - NSColor.labelColor.alphaComponent * VersionDisplay.design.weights[segment]!) < 0.001 else {
-                fputs("self-test failed: native attributed version weights follow pinned design\n", stderr); exit(1)
+        let alias = ReleaseIdentity(rawVersion: first.rawVersion, scheme: .calVer3, sequence: 26)!
+        let modern = ReleaseIdentity(rawVersion: next.rawVersion, scheme: .calVer3, sequence: 27)!
+        guard alias.isNewerThan(first) == false, first.isNewerThan(alias) == false,
+              modern.isNewerThan(first) == true, first.isNewerThan(modern) == false,
+              modern.isNewerThan(alias) == true, next.isNewerThan(alias) == true,
+              modern.isNewerThan(finalV1) == true, legacy.isNewerThan(modern) == false,
+              ReleaseIdentity(rawVersion: next.rawVersion, scheme: .calVer3, sequence: 26)!.isNewerThan(first) == nil,
+              ReleaseIdentity(rawVersion: "260230101808.0.0", scheme: .calVer3, sequence: 27) == nil else {
+            fputs("self-test failed: shared CalVer2/3 coordinate ordering\n", stderr); exit(1)
+        }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for scheme in [VersionScheme.calendarV2, .calVer3] {
+            let text = VersionDisplay.attributed(first.rawVersion, scheme: scheme, prefix: "v", font: font)
+            let full = VersionDisplay.attributed(first.rawVersion, scheme: scheme, prefix: "v", font: font, reveal: 1)
+            guard text.string == "26·09·11 10:18", full.string == "26·09·11 10:18:07",
+                  text.size().width < full.size().width,
+                  VersionDisplay.label(first.rawVersion, scheme: scheme) == "260911101807.0.0 · 2026-09-11 10:18:07 UTC",
+                  VersionDisplay.copy(first.rawVersion, to: board), board.string(forType: .string) == first.rawVersion else {
+                fputs("self-test failed: Pretty display, UTC label or canonical copy\n", stderr); exit(1)
+            }
+            for (segment, position) in [("yy", 0), ("mm", 3), ("dd", 6), ("hh", 9), ("mi", 12), ("ss", 15)] {
+                let weight = VersionDisplay.design.weights[segment]!
+                for (rendered, opacity) in [(text, weight), (full, 0.7 + 0.3 * weight)] where opacity > 0 {
+                    guard let color = rendered.attribute(.foregroundColor, at: position, effectiveRange: nil) as? NSColor,
+                          let resolved = color.usingColorSpace(.sRGB),
+                          abs(resolved.alphaComponent - NSColor.labelColor.alphaComponent * opacity) < 0.001 else {
+                        fputs("self-test failed: native attributed version weights follow pinned design\n", stderr); exit(1)
+                    }
+                }
             }
         }
         let plain = VersionDisplay.attributed(finalV1.rawVersion, scheme: finalV1.scheme,
@@ -110,9 +133,26 @@ private actor ResolverConcurrencyProbe {
         plain.enumerateAttributes(in: NSRange(location: 0, length: plain.length)) { _, _, _ in runs += 1 }
         guard plain.string == finalV1.rawVersion, runs == 1 else { exit(1) }
         for (name, dark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true)] {
+            let appearance = NSAppearance(named: name)!
+            let highlighted = VersionDisplay.attributed(first.rawVersion, scheme: .calVer3,
+                font: font, appearance: appearance, reveal: 1, menuHighlight: true)
+            appearance.performAsCurrentDrawingAppearance {
+                let expected = NSColor.selectedMenuItemTextColor.usingColorSpace(.sRGB)!
+                for index in 0..<highlighted.length {
+                    guard let ink = highlighted.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor,
+                          let rgb = ink.usingColorSpace(.sRGB),
+                          abs(rgb.redComponent - expected.redComponent) < 0.001,
+                          abs(rgb.greenComponent - expected.greenComponent) < 0.001,
+                          abs(rgb.blueComponent - expected.blueComponent) < 0.001,
+                          rgb.alphaComponent >= expected.alphaComponent * 0.7 - 0.001 else {
+                        fputs("self-test failed: highlighted menu digits and separators use selected text color\n", stderr)
+                        exit(1)
+                    }
+                }
+            }
             let rendered = VersionDisplay.attributed(first.rawVersion, scheme: .calendarV2,
                 font: .monospacedSystemFont(ofSize: 13, weight: .regular), appearance: NSAppearance(named: name))
-            guard let color = rendered.attribute(.foregroundColor, at: 6, effectiveRange: nil) as? NSColor,
+            guard let color = rendered.attribute(.foregroundColor, at: 9, effectiveRange: nil) as? NSColor,
                   let rgb = color.usingColorSpace(.sRGB), (rgb.redComponent > 0.5) == dark else {
                 fputs("self-test failed: version text follows the view light/dark appearance\n", stderr); exit(1)
             }
@@ -125,7 +165,10 @@ private actor ResolverConcurrencyProbe {
             }
             return try! JSONSerialization.data(withJSONObject: value)
         }
-        guard CanonicalReleasePolicy.evaluate(installed: finalV1, data: payload(scheme: "inspr-calendar-v2"),
+        guard CanonicalReleasePolicy.evaluate(installed: finalV1, data: payload(scheme: "inspr-calver-3"),
+                  responseURL: CanonicalReleasePolicy.endpoint, statusCode: 200)
+                == .available(version: first.rawVersion, url: url, scheme: .calVer3),
+              CanonicalReleasePolicy.evaluate(installed: finalV1, data: payload(scheme: "inspr-calendar-v2"),
                   responseURL: CanonicalReleasePolicy.endpoint, statusCode: 200)
                 == .available(version: first.rawVersion, url: url, scheme: .calendarV2),
               CanonicalReleasePolicy.evaluate(installed: next, data: payload(scheme: "inspr-calendar-v2"),
@@ -894,6 +937,7 @@ private actor ResolverConcurrencyProbe {
             }
         }
         guard ReleaseHistory.isValid(currentVersion: packagedVersion == "Development" ? catalogueVersion : packagedVersion),
+              ReleaseHistory.notes.first?.versionScheme == NuncidBrand.releaseRecord?.identity?.scheme,
               ReleaseHistory.notes.allSatisfy({ note in
                   note.items.allSatisfy { !$0.label.isEmpty && !$0.detail.isEmpty }
               }) else {

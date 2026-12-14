@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [261214160355.0.0] - 2026-12-14
+
+- Nuncid scans near your pointer sooner when you move across a page, switch displays or scroll (NUNCID-116).
+- Hover over a version for seconds and click to copy the full version. Navigation rows offer Copy Version in their context menus (NUNCID-110).
+- This first INSPR-CalVer3 release requires a one-time download for earlier installations. See the README for verification and installation steps.
+
 ## [261011185725.0.0] - 2026-10-11
 
 - Open tickets directly in AEON, keep several browser endpoints per tracker, and discover trackers concurrently (NUNCID-111).
