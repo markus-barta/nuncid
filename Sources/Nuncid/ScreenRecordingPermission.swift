@@ -91,11 +91,11 @@ import SwiftUI
     }
 
     func record(preflightGranted: Bool, access next: ScreenRecordingAccess) {
-        if access != next, next == .stale || next == .missing { verification = nil }
         let changedGrant = granted != preflightGranted
-        granted = preflightGranted
-        access = next
-        if next == .ready { restartRequired = false }
+        if access != next, next == .stale || next == .missing, verification != nil { verification = nil }
+        if changedGrant { granted = preflightGranted }
+        if access != next { access = next }
+        if next == .ready, restartRequired { restartRequired = false }
         if changedGrant { onGrantedChange?(granted) }
     }
 

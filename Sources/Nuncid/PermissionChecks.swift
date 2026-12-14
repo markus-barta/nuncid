@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Darwin
 
 @MainActor enum PermissionChecks {
@@ -21,6 +22,43 @@ import Darwin
         let own = Int32(42)
         func window(_ pid: Int32, _ layer: Int, _ name: ScreenCaptureWindowName) -> ScreenCaptureWindowRecord {
             ScreenCaptureWindowRecord(ownerPID: pid, layer: layer, name: name)
+        }
+        let sampled = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
+        var queries = 0, publications = 0
+        var grants: [Bool] = []
+        sampled.onGrantedChange = { grants.append($0) }
+        let observation = sampled.objectWillChange.sink { publications += 1 }
+        func windows() -> [ScreenCaptureWindowRecord] {
+            queries += 1
+            return [window(7, 0, .titled)]
+        }
+        func sample(granted: Bool) {
+            let verdict = ScreenCaptureAccessPolicy.verdict(preflightGranted: granted, windows: windows(), ownPID: own)
+            sampled.applyLiveVerdict(verdict, preflightGranted: granted, confirmStaleImmediately: false)
+        }
+        withExtendedLifetime(observation) {
+            for _ in 0..<100 { sample(granted: false) }
+            check(queries == 0 && publications == 0 && !sampled.captureAllowed,
+                  "unchanged denial neither queries windows nor publishes")
+            sampled.settingsOpened()
+            sample(granted: true)
+            check(sampled.captureAllowed && !sampled.restartRequired && publications > 0,
+                  "first confirmed grant clears the restart wait")
+            queries = 0
+            publications = 0
+            for _ in 0..<100 { sample(granted: true) }
+            check(queries == 100 && publications == 0 && sampled.captureAllowed,
+                  "ready checks still verify live windows without republishing")
+            sampled.settingsOpened()
+            sample(granted: true)
+            check(!sampled.restartRequired, "ready sample clears a new restart wait even when access is unchanged")
+            sampled.noteVerification()
+            queries = 0
+            publications = 0
+            sample(granted: false)
+            check(queries == 0 && publications > 0 && !sampled.captureAllowed && sampled.verification == nil,
+                  "revocation clears a previous confirmation and publishes without querying windows")
+            check(grants == [true, false], "only grant transitions invoke the callback")
         }
         check(ScreenCaptureAccessPolicy.verdict(preflightGranted: false, windows: [window(7, 0, .titled)], ownPID: own) == .missing,
               "preflight denial ignores visible window titles")
