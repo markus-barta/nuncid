@@ -21,7 +21,15 @@ private struct PullRequest: Decodable {
     let author: Author?
     let url: String?
 }
-private struct CacheEntry: Codable { let line: TicketLine?; let savedAt: Date }
+private struct CacheEntry: Codable {
+    let line: TicketLine?
+    let savedAt: Date
+
+    func isFresh(key: String, at now: Date) -> Bool {
+        let age = now.timeIntervalSince(savedAt)
+        return age >= 0 && age < GitHubRunPreview.cacheLifetime(forCacheKey: key, line: line)
+    }
+}
 
 private final class ProcessCancellationHandle: @unchecked Sendable {
     private let lock = NSLock()
@@ -69,14 +77,25 @@ struct ResolvedCandidate: Hashable, Sendable {
 
 actor TicketResolver {
     private var cache: [String: CacheEntry] = [:]
+    private var cacheGeneration = 0
+    private var pendingSave: Task<Void, Never>?
     private var resolvingKeys = Set<String>()
     private let defaultsKey = "resolutionCacheV1"
+    private let cacheDefaults: UserDefaults?
+#if DEBUG
+    private var saves = 0
+#endif
     private let lookupForTesting: (@Sendable (CandidateSpec) async -> TicketLine?)?
 
-    init(lookupForTesting: (@Sendable (CandidateSpec) async -> TicketLine?)? = nil) {
+    init(lookupForTesting: (@Sendable (CandidateSpec) async -> TicketLine?)? = nil,
+         cacheSuiteForTesting: String? = nil) {
         self.lookupForTesting = lookupForTesting
-        if lookupForTesting == nil, let data = UserDefaults.standard.data(forKey: defaultsKey),
-           let decoded = try? JSONDecoder().decode([String: CacheEntry].self, from: data) { cache = decoded }
+        cacheDefaults = lookupForTesting == nil ? .standard : cacheSuiteForTesting.flatMap(UserDefaults.init(suiteName:))
+        if let data = cacheDefaults?.data(forKey: defaultsKey),
+           let decoded = try? JSONDecoder().decode([String: CacheEntry].self, from: data) {
+            let now = Date()
+            cache = decoded.filter { $0.value.isFresh(key: $0.key, at: now) }
+        }
         // Older PR cache records used only gh:#number as presentation identity.
         // Scope that identity without discarding their useful cached content.
         for (key, entry) in cache where key.hasPrefix("pr:") {
@@ -89,28 +108,27 @@ actor TicketResolver {
     }
 
     func resolve(_ spec: CandidateSpec) async -> TicketLine? {
-        guard !Task.isCancelled else { return nil }
+        await resolve(spec, generation: cacheGeneration)
+    }
+
+    private func resolve(_ spec: CandidateSpec, generation: Int) async -> TicketLine? {
+        guard generation == cacheGeneration, !Task.isCancelled else { return nil }
         if lookupForTesting == nil, case let .issue(tracker, _) = spec,
            !TrackerDirectory.shared.connections.contains(where: { $0.tracker == tracker }) { return nil }
-        if let entry = cache[spec.cacheKey] {
-            let ttl = GitHubRunPreview.cacheLifetime(for: spec, line: entry.line)
-            if Date().timeIntervalSince(entry.savedAt) < ttl { return Task.isCancelled ? nil : entry.line }
-        }
-        // Different visible literals can propose the same tracker key. Share
-        // the first result without letting cancellation of a waiter cancel its owner.
-        while resolvingKeys.contains(spec.cacheKey) {
+        let key = spec.cacheKey
+        if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry.line }
+        // A waiter may share a result but must never outlive a cache clear.
+        while resolvingKeys.contains(key) {
             do { try await Task.sleep(nanoseconds: 20_000_000) } catch { return nil }
-            if let entry = cache[spec.cacheKey], Date().timeIntervalSince(entry.savedAt) < GitHubRunPreview.cacheLifetime(for: spec, line: entry.line) { return Task.isCancelled ? nil : entry.line }
+            guard generation == cacheGeneration, !Task.isCancelled else { return nil }
+            if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry.line }
         }
-        guard !Task.isCancelled else { return nil }
-        resolvingKeys.insert(spec.cacheKey)
-        defer { resolvingKeys.remove(spec.cacheKey) }
+        resolvingKeys.insert(key)
+        defer { resolvingKeys.remove(key) }
         await TrackerReadBudget.shared.configure(ExplorationPreferences.load().parallelLookups)
         guard await TrackerReadBudget.shared.acquire() else { return nil }
         defer { Task { await TrackerReadBudget.shared.release() } }
-        guard !Task.isCancelled else { return nil }
-        // Another waiter may have filled the cache while we waited for a slot.
-        if let entry = cache[spec.cacheKey], Date().timeIntervalSince(entry.savedAt) < GitHubRunPreview.cacheLifetime(for: spec, line: entry.line) { return entry.line }
+        guard generation == cacheGeneration, !Task.isCancelled else { return nil }
         let line: TicketLine?
         if let lookupForTesting { line = await lookupForTesting(spec) }
         else {
@@ -121,9 +139,8 @@ actor TicketResolver {
             }
         }
         // Cancellation is not a negative lookup and must never poison the miss cache.
-        guard !Task.isCancelled else { return nil }
-        cache[spec.cacheKey] = CacheEntry(line: line, savedAt: Date())
-        persist()
+        guard generation == cacheGeneration, !Task.isCancelled else { return nil }
+        remember(line, for: key)
         return line
     }
 
@@ -131,17 +148,19 @@ actor TicketResolver {
     /// when that phase produced no real ticket, keeping common scans from fanning out broadly.
     func resolve(_ plan: ResolutionPlan) async -> [ResolvedCandidate] {
         guard !Task.isCancelled else { return [] }
+        let generation = cacheGeneration
         let phases = plan.lookupPhases
         let maximumResults = HoverResultPolicy.maximumResults
-        let primary = await resolvePhase(phases.primary, maximumResults: maximumResults)
-        guard !Task.isCancelled else { return [] }
+        let primary = await resolvePhase(phases.primary, maximumResults: maximumResults, generation: generation)
+        guard generation == cacheGeneration, !Task.isCancelled else { return [] }
         guard ResolutionLookupPolicy.shouldResolveFallback(primaryResolvedCount: primary.count) else { return primary }
-        return await resolvePhase(phases.fallback, maximumResults: maximumResults)
+        return await resolvePhase(phases.fallback, maximumResults: maximumResults, generation: generation)
     }
 
     private func resolvePhase(
         _ proposals: [CandidateProposal],
-        maximumResults: Int
+        maximumResults: Int,
+        generation: Int
     ) async -> [ResolvedCandidate] {
         let bounded = Array(proposals.prefix(ResolutionPlan.maximumCandidates))
         guard !bounded.isEmpty, !Task.isCancelled else { return [] }
@@ -151,7 +170,7 @@ actor TicketResolver {
                 let proposal = bounded[index]
                 group.addTask { [weak self] in
                     guard let self, !Task.isCancelled else { return (index, nil) }
-                    return (index, await self.resolve(proposal.spec))
+                    return (index, await self.resolve(proposal.spec, generation: generation))
                 }
             }
             var values: [(Int, TicketLine?)] = []
@@ -175,12 +194,13 @@ actor TicketResolver {
                     launched += 1
                     group.addTask { [weak self] in
                         guard let self, !Task.isCancelled else { return (index, nil) }
-                        return (index, await self.resolve(proposal.spec))
+                        return (index, await self.resolve(proposal.spec, generation: generation))
                     }
                 }
             }
             return values
         }
+        guard generation == cacheGeneration else { return [] }
         var seen = Set<String>()
         return resolved
             .sorted { $0.0 < $1.0 }
@@ -193,13 +213,20 @@ actor TicketResolver {
     }
 
     func forgetMisses(for specs: [CandidateSpec]) {
-        for spec in specs where cache[spec.cacheKey]?.line == nil { cache.removeValue(forKey: spec.cacheKey) }
-        persist()
+        for spec in specs {
+            if let entry = cache[spec.cacheKey], entry.line == nil {
+                cache.removeValue(forKey: spec.cacheKey)
+                scheduleSave()
+            }
+        }
     }
 
     func clearCache() {
+        cacheGeneration += 1
+        pendingSave?.cancel()
+        pendingSave = nil
         cache.removeAll()
-        if lookupForTesting == nil { UserDefaults.standard.removeObject(forKey: defaultsKey) }
+        cacheDefaults?.removeObject(forKey: defaultsKey)
     }
 
     private func resolveIssue(tracker: Tracker, key: String) async -> TicketLine? {
@@ -264,11 +291,97 @@ actor TicketResolver {
         return GitHubRunPreview.line(data: data, id: id, repo: repo)
     }
 
-    private func persist() {
-        guard lookupForTesting == nil else { return }
-        cache = cache.filter { Date().timeIntervalSince($0.value.savedAt) < 86_400 }
-        if let data = try? JSONEncoder().encode(cache) { UserDefaults.standard.set(data, forKey: defaultsKey) }
+    private func remember(_ line: TicketLine?, for key: String) {
+        cache[key] = CacheEntry(line: line, savedAt: Date())
+        scheduleSave()
     }
+
+    /// A fixed window from the first change keeps continuous scans from
+    /// delaying persistence indefinitely. Reads see the actor cache immediately.
+    private func scheduleSave() {
+        guard cacheDefaults != nil, pendingSave == nil else { return }
+        let generation = cacheGeneration
+        pendingSave = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            await self?.persist(generation: generation)
+        }
+    }
+
+    private func persist(generation: Int) {
+        guard generation == cacheGeneration, let cacheDefaults else { return }
+        pendingSave = nil
+        let now = Date()
+        cache = cache.filter { $0.value.isFresh(key: $0.key, at: now) }
+        if let data = try? JSONEncoder().encode(cache) {
+#if DEBUG
+            saves += 1
+#endif
+            cacheDefaults.set(data, forKey: defaultsKey)
+        }
+    }
+
+#if DEBUG
+    /// All mutations happen on the actor before yielding, so this test does
+    /// not depend on the speed of the runner or the tracker concurrency limit.
+    private func syntheticBurst(_ line: TicketLine) -> Bool {
+        let stale = Date().addingTimeInterval(-901)
+        cache["issue:ppm:OLD-1"] = CacheEntry(line: line, savedAt: stale)
+        remember(line, for: "issue:ppm:SAMPLE-1")
+        let first = pendingSave
+        for i in 2...128 { remember(line, for: "issue:ppm:SAMPLE-\(i)") }
+        return first != nil && pendingSave == first
+    }
+
+    static func checkCachePersistence() async -> [String] {
+        let suite = "NuncidSelfTests.Cache.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["isolated cache unavailable"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let line = TicketLine(key: "SAMPLE-1", state: "open", title: "Synthetic title", source: "ppm")
+        let spec = CandidateSpec.issue(tracker: .ppm, key: line.key)
+        let resolver = TicketResolver(lookupForTesting: { _ in nil }, cacheSuiteForTesting: suite)
+        guard await resolver.syntheticBurst(line) else { return ["cache writes must share a fixed deadline"] }
+        await resolver.pendingSave?.value
+        guard await resolver.saves == 1, let bytes = defaults.data(forKey: resolver.defaultsKey),
+              var entries = try? JSONDecoder().decode([String: CacheEntry].self, from: bytes),
+              entries.count == 128, entries["issue:ppm:OLD-1"] == nil else {
+            return ["a burst should persist only fresh entries in one cache write"]
+        }
+
+        let oldMiss = "issue:ppm:SAMPLE-2", oldRun = "run:example/sample:3"
+        entries[oldMiss] = CacheEntry(line: nil, savedAt: Date().addingTimeInterval(-65))
+        entries[oldRun] = CacheEntry(line: line, savedAt: Date().addingTimeInterval(-305))
+        guard let seeded = try? JSONEncoder().encode(entries) else { return ["cache fixture encoding failed"] }
+        defaults.set(seeded, forKey: resolver.defaultsKey)
+        let loaded = TicketResolver(lookupForTesting: { _ in nil }, cacheSuiteForTesting: suite)
+        guard await loaded.cache.count == 127, await loaded.resolve(spec) == line else {
+            return ["reload should retain fresh hits and drop expired runs and misses"]
+        }
+        _ = await loaded.resolve(.issue(tracker: .ppm, key: "SAMPLE-2"))
+        guard let pending = await loaded.pendingSave else { return ["expected a pending miss save"] }
+        await loaded.clearCache()
+        await pending.value
+        guard defaults.data(forKey: resolver.defaultsKey) == nil, await loaded.cache.isEmpty else {
+            return ["pending save restored a cleared cache"]
+        }
+
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let blocked = TicketResolver(lookupForTesting: { _ in
+            signal.finish()
+            for await _ in gate {}
+            return line
+        }, cacheSuiteForTesting: suite)
+        let lookup = Task { await blocked.resolve(spec) }
+        for await _ in started {}
+        await blocked.clearCache()
+        release.finish()
+        guard await lookup.value == nil, await blocked.pendingSave == nil, await blocked.cache.isEmpty,
+              defaults.data(forKey: resolver.defaultsKey) == nil else { return ["late lookup restored cleared titles"] }
+        guard await blocked.resolve(spec) == line else { return ["clear must allow a new lookup for the same key"] }
+        await blocked.clearCache()
+        return []
+    }
+#endif
 
     private static func findExecutable(named name: String) -> URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
