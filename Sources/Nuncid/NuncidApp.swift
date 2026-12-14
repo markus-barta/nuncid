@@ -381,6 +381,11 @@ enum AutomatedWindowProbe {
         print("Nuncid migrated Detection and pinned reset checks passed")
     }
 
+    func finishManualProbe(capture url: URL? = nil) {
+        if let url { coordinator.captureManualLookup(to: url) }
+        coordinator.endExploration()
+    }
+
     func checkProbeIsolation() {
         guard !coordinator.hasActiveTimers,
               !GlobalHotKeyMonitor.Command.allCases.contains(where: hotKeyMonitor.isRegistered),
@@ -394,6 +399,10 @@ enum AutomatedWindowProbe {
     func performExplorationProbe(at point: CGPoint) { coordinator.performInspectCommand(at: point) }
     func debugPinFooterProbe(near: CGPoint) -> String { coordinator.debugPinFooterProbe(near: near) }
 #endif
+
+    func performManualLookup() {
+        coordinator.performManualLookup()
+    }
 
     func performActivationCommand() {
         coordinator.performInspectCommand()
@@ -761,9 +770,22 @@ enum AutomatedWindowProbe {
             print(statusItemController.debugMenuReport())
             Darwin.exit(0)
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--manual-lookup-capture-probe"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--overlay-layout-dark-probe") ? .darkAqua : .aqua)
+            state.permissionFlow.record(preflightGranted: false, access: .missing)
+            statusItemController.checkManualCommand()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                state.finishManualProbe(capture: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
+                Darwin.exit(0)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--settings-window-self-test") {
             AppState.checkDetectionReset()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                statusItemController.checkManualCommand()
+                state.finishManualProbe()
                 Task { await SettingsWindowChecks.run(state) }
             }
             return

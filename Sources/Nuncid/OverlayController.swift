@@ -1096,7 +1096,7 @@ private struct OverlayContent: View {
         let title = statusText ?? "Ready for a ticket number"
         let busy = title.hasPrefix("Checking") || title.hasPrefix("Reading")
         let hint = spacious && detectionEnabled ? "Type a number, paste a ticket key, or point at an ID." :
-            focused ? "Type a number or paste a ticket key." : "Click to type or paste a ticket key."
+            focused ? "Type a key like SAMPLE-42 or paste a link." : "Click to type or paste a ticket key."
         return VStack(spacing: 0) {
             VStack(spacing: spacious ? 10 : 4) {
                 if spacious && !busy {
@@ -1592,16 +1592,19 @@ private struct OverlayRootView: View {
     private let panel: FocusablePanel
     private let viewState = OverlayViewState()
     private var permissionObserver: AnyCancellable?
-    private var requiresPermissionGuide: Bool { viewState.permissionFlow?.needsGuidance == true }
+    // A manual card needs no pixels. This only changes which view is shown.
+    // Permission and detection remain owned by the normal capture path.
+    private var manualLookup = false
+    private var requiresPermissionGuide: Bool { !manualLookup && viewState.permissionFlow?.needsGuidance == true }
 
     func configurePermissionGuide(_ flow: ScreenRecordingPermissionFlow) {
         viewState.permissionFlow = flow
-        viewState.permissionRequired = flow.needsGuidance
+        viewState.permissionRequired = requiresPermissionGuide
         permissionObserver = flow.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.viewState.permissionRequired = flow.needsGuidance
-                if flow.needsGuidance {
+                guard let self, !self.manualLookup else { return }
+                self.viewState.permissionRequired = self.requiresPermissionGuide
+                if self.requiresPermissionGuide {
                     self.dismissGuidance()
                     self.setScrollOpacity(1, animated: false)
                 }
@@ -1662,6 +1665,7 @@ private struct OverlayRootView: View {
         guard let target = NuncidWindowPlacement.probeScreen else { return true }
         return panel.isVisible && panel.screen.map(screenID) == screenID(target) && target.frame.contains(panel.frame)
     }
+    func debugSetPasteReader(_ reader: @escaping () -> String) { readPaste = reader }
     var debugKeyHint: LiteralKeyHint? { viewState.entry.draft.hint }
     var debugInput: String? { viewState.entry.draft.text }
     var debugGuidance: EntryGuidance? { viewState.guidance }
@@ -2045,6 +2049,10 @@ private struct OverlayRootView: View {
 
     func setDetectionEnabled(_ enabled: Bool) {
         if viewState.detectionEnabled != enabled { viewState.detectionEnabled = enabled }
+        if enabled, manualLookup {
+            manualLookup = false
+            if isVisible { renderInspection() }
+        }
     }
     func setShortcutLabel(_ label: String?) {
         if viewState.shortcutLabel != label { viewState.shortcutLabel = label }
@@ -2100,13 +2108,30 @@ private struct OverlayRootView: View {
         if previousID != selectedLine?.id, let selectedLine { onSelectionChange?(selectedLine) }
     }
 
+    func openManualLookup() {
+        guard !viewState.detectionEnabled, !isVisible || isSticky else { return }
+        let wasGuide = requiresPermissionGuide
+        manualLookup = true
+        if isVisible {
+            // Refocus instead of rebuilding a draft, pending choice or result.
+            if wasGuide {
+                if statusText == "Screen Recording required" { statusText = "Look up a ticket" }
+                renderInspection()
+            }
+            focusPinned()
+        } else {
+            openPinned(status: "Look up a ticket")
+        }
+    }
+
     func openPinned(status: String = "Reading near pointer…") {
         resetResultInteraction()
         isSticky = true; displayedLines = []; selectedIndex = 0; statusText = status
         anchorMouse = NSEvent.mouseLocation
         viewState.updateEntry()
         renderPinned(useSavedPosition: true)
-        onPinStateChange?(true)
+        // Opening a manual lookup must not opt into pin restoration.
+        if !manualLookup { onPinStateChange?(true) }
         panel.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isSticky else { return }
@@ -2125,6 +2150,7 @@ private struct OverlayRootView: View {
     func unpin() {
         guard panel.isVisible, isSticky else { return }
         isSticky = false
+        manualLookup = false
         dismissMiss()
         viewState.updateEntry()
         syncViewState()
@@ -2281,6 +2307,7 @@ private struct OverlayRootView: View {
         hide()
     }
     func hide() {
+        manualLookup = false
         heldSubmitKeys.removeAll()
         cancelTrackerChoice()
         resetResultInteraction()
