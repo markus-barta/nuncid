@@ -2114,10 +2114,7 @@ private struct OverlayRootView: View {
         manualLookup = true
         if isVisible {
             // Refocus instead of rebuilding a draft, pending choice or result.
-            if wasGuide {
-                if statusText == "Screen Recording required" { statusText = "Look up a ticket" }
-                renderInspection()
-            }
+            if wasGuide { renderInspection() }
             focusPinned()
         } else {
             openPinned(status: "Look up a ticket")

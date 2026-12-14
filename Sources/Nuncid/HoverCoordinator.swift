@@ -490,12 +490,13 @@ enum LookupSourceLifecyclePolicy {
                 return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
             }
         }
-        for access in [ScreenRecordingAccess.missing, .stale, .ready] {
+        for access in [ScreenRecordingAccess.missing, .stale, .unconfirmed, .ready] {
             let reads = Reads()
             let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await reads.read($0) }),
                                                 defaults: defaults)
             let flow = ScreenRecordingPermissionFlow(granted: access != .missing, appURL: nil)
             flow.record(preflightGranted: access != .missing, access: access)
+            if access == .unconfirmed { flow.settingsOpened() } // restart required
             let overlay = coordinator.overlay
             overlay.configurePermissionGuide(flow)
             var pasteReads = 0, pinWrites = 0
@@ -544,6 +545,17 @@ enum LookupSourceLifecyclePolicy {
                   !overlay.debugPermissionGuideVisible, overlay.selectedLine == nil,
                   overlay.debugInput == nil, !coordinator.detection.enabled else {
                 return ["manual lookup did not reopen cleanly"]
+            }
+            if flow.needsGuidance {
+                coordinator.closePinned()
+                coordinator.performPinCommand() // No app state in this fixture, so no system prompt.
+                guard overlay.debugPermissionGuideVisible else { return ["missing pin access guide"] }
+                coordinator.performManualLookup()
+                guard !overlay.debugPermissionGuideVisible, overlay.debugVisibleStatus == "Look up a ticket",
+                      overlay.isActive, flow.needsGuidance, !coordinator.detection.enabled,
+                      pasteReads == 0, await reads.sent.count == 1 else {
+                    return ["manual lookup retained an access warning or started an extra read"]
+                }
             }
         }
         return []
@@ -1494,12 +1506,14 @@ enum LookupSourceLifecyclePolicy {
         case .openPinned:
             resetEditing()
         }
-        overlay.openPinned()
         guard appState?.canDetect == true else {
-            overlay.showPinnedStatus(appState?.permissionFlow.blockedStatus ?? "Screen Recording required")
+            // The permission guide owns the access warning. Keep the card
+            // underneath usable if the user switches to manual entry.
+            overlay.openPinned(status: "Look up a ticket")
             appState?.requestScreenRecording()
             return
         }
+        overlay.openPinned()
         if !detection.enabled { performInspectCommand() }
     }
 
