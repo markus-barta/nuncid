@@ -43,19 +43,18 @@ enum TrackerDirectoryChecks {
         let originalConnections = TrackerDirectory.shared.connections
         let originalProjects = TrackerDirectory.shared.projects
         defer { TrackerDirectory.shared.replace(connections: originalConnections, projects: originalProjects, persist: false) }
+        let mixed = OCRContextInput(lines: ["FRESH-42", "HNET-130", "HNET issue 131", "HNET 132"])
+        TrackerDirectory.shared.replace(connections: [connection], projects: found.filter { $0.key == "FRESH" }, persist: false)
+        let batch = ExplorationReferenceBatch(ScreenReferenceClassifier.classify(mixed))
+        check(batch.projects == ["HNET"] && batch.immediate.flatMap(\.lookupSpecs) == [.issue(tracker: extra, key: "FRESH-42")],
+              "start verified keys only while the project catalog is pending")
         TrackerDirectory.shared.replace(connections: [connection], projects: found, persist: false)
-        let mixed = ScreenReferenceClassifier.classify(.init(lines: ["HNET-130 MISSING-51"]))
-        check(mixed.flatMap(\.lookupSpecs) == [.issue(tracker: extra, key: "HNET-130")],
-              "one unknown project does not delay a known lookup")
-        let pending = mixed.compactMap(\.pendingIssue)
-        check(pending == [.init(project: "MISSING", number: 51)] && pending.flatMap { $0.routes() }.isEmpty,
-              "unknown project keeps only its key and never broadcasts")
-        check(explicit.compactMap(\.pendingIssue).isEmpty, "explicit URL cannot switch instances after discovery")
-        check(ScreenReferenceClassifier.classify(.init(lines: ["AAA BBB issue 131", "MISSING-0"]))
-            .compactMap(\.pendingIssue).isEmpty, "conflicting scope and invalid numbers cannot be promoted")
-        check(references.compactMap(\.pendingIssue).flatMap { $0.routes() } == [
-            .issue(tracker: extra, key: "HNET-130"), .issue(tracker: extra, key: "HNET-131")
-        ], "confirmed project routes promote deferred issue references")
+        let refreshed = ScreenReferenceClassifier.classify(mixed)
+        check(batch.remaining(after: refreshed).flatMap(\.lookupSpecs) == [
+            .issue(tracker: extra, key: "HNET-130"), .issue(tracker: extra, key: "HNET-131"),
+            .issue(tracker: extra, key: "HNET-132")
+        ], "reclassify bare and labeled numbers exactly once after project discovery")
+        check(ExplorationReferenceBatch(refreshed).projects.isEmpty, "no second pass on an entirely known tile")
         let discoveredReference = ["HNET-130", "HNET issue 131", "FRESH 42"].flatMap { ScreenReferenceClassifier.classify(.init(lines: [$0])) }
         check(discoveredReference.compactMap(\.spec) == [
             .issue(tracker: extra, key: "HNET-130"), .issue(tracker: extra, key: "HNET-131"), .issue(tracker: extra, key: "FRESH-42")

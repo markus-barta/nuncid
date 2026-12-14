@@ -33,28 +33,6 @@ struct ClassifiedScreenReference: Hashable, Sendable {
     /// elsewhere in the window must not replace that withheld scope.
     var scopeWithheld = false
     var contextGroup: Int? = nil
-    // Only the classifier can establish an unambiguous project for a bare label.
-    var pendingProject: String? = nil
-
-    var pendingIssue: PendingIssue? {
-        guard category == .issue, decision == .unresolved, !hasExplicitInstance else { return nil }
-        switch token.kind {
-        case let .issueKey(project, number) where number > 0:
-            return PendingIssue(project: project, number: number)
-        case let .bareNumber(number) where number > 0:
-            return pendingProject.map { PendingIssue(project: $0, number: number) }
-        default: return nil
-        }
-    }
-
-    struct PendingIssue: Hashable, Sendable {
-        let project: String
-        let number: Int
-
-        func routes(in directory: TrackerDirectory = .shared) -> [CandidateSpec] {
-            directory.routes(for: project).map { .issue(tracker: $0, key: "\(project)-\(number)") }
-        }
-    }
 
     var spec: CandidateSpec? {
         if case let .lookup(spec) = decision { return spec }
@@ -183,8 +161,7 @@ enum ScreenReferenceClassifier {
                     confidence: fragment.confidence, region: fragment.region)
             }
             func append(_ range: NSRange, kind: NearbyToken.Kind, category: ScreenReferenceCategory,
-                        decision: ScreenReferenceDecision, reason: String, hasExplicitInstance: Bool = false,
-                        projectInferred: Bool = false, scopeWithheld: Bool = false, pendingProject: String? = nil) {
+                        decision: ScreenReferenceDecision, reason: String, hasExplicitInstance: Bool = false, projectInferred: Bool = false, scopeWithheld: Bool = false) {
                 guard !covered.contains(where: { NSIntersectionRange($0, range).length > 0 }),
                       let found = token(range, kind: kind) else { return }
                 covered.append(range)
@@ -194,9 +171,7 @@ enum ScreenReferenceClassifier {
                     guard visibleCount < maximumReferences else { return }
                     visibleCount += 1
                 }
-                result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason,
-                    hasExplicitInstance: hasExplicitInstance, projectInferred: projectInferred, scopeWithheld: scopeWithheld,
-                    contextGroup: fragment.contextGroup, pendingProject: pendingProject))
+                result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason, hasExplicitInstance: hasExplicitInstance, projectInferred: projectInferred, scopeWithheld: scopeWithheld, contextGroup: fragment.contextGroup))
             }
             func remember(_ category: ScreenReferenceCategory, _ number: Int, _ repo: String) {
                 guard let group = fragment.contextGroup, number > 0 else { return }
@@ -218,8 +193,7 @@ enum ScreenReferenceClassifier {
                        decision: number <= 0 ? .ignore : spec.map(ScreenReferenceDecision.lookup) ?? .unresolved,
                        reason: spec == nil ? (invalid || unique.count > 1 ? "Conflicting or invalid scope" : "\(category == .issue ? "Project" : "Repository") needed") : reason,
                        projectInferred: spec != nil && projectInferred,
-                       scopeWithheld: spec == nil && (invalid || unique.count > 1) && (category == .pullRequest || category == .workflowRun),
-                       pendingProject: category == .issue && spec == nil && !invalid && unique.count == 1 ? unique.first : nil)
+                       scopeWithheld: spec == nil && (invalid || unique.count > 1) && (category == .pullRequest || category == .workflowRun))
             }
 
             for match in issueURL.matches(in: text, range: fullRange(text)) {

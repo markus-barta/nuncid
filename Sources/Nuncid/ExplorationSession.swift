@@ -17,7 +17,6 @@ private struct ExplorationOccurrence {
     let jobID: String
     let anchor: ScanFeedbackAnchor
     let confidence: Double
-    var pendingIssue: ClassifiedScreenReference.PendingIssue?
 }
 
 #if DEBUG
@@ -82,6 +81,7 @@ private final class ExplorationMarkerView: NSView {
     private(set) var isActive = false
     private(set) var automaticEnabled = false
     private var presentationHeld = false
+    private var heldPointer: CGPoint?
     private var presentationGeneration = 0
     private var manualRequests = Set<String>()
     private var sessionGeneration = 0
@@ -90,9 +90,7 @@ private final class ExplorationMarkerView: NSView {
     private var occurrences: [ExplorationOccurrence] = []
     private var previousNavigationIDs: [String] = []
     private var workers: [String: Task<Void, Never>] = [:]
-    private var routeRefresh: Task<Void, Never>?
     private var discovery: Task<Void, Never>?
-
     private var tiles = ExplorationScanQueue()
     private var focus = CGPoint.zero
     private var displays: [ExplorationDisplay] = []
@@ -136,17 +134,12 @@ private final class ExplorationMarkerView: NSView {
         refresh(useCurrentPointer: false)
     }
 
-    private func cancelDiscovery() {
-        discovery?.cancel(); discovery = nil
-        routeRefresh?.cancel(); routeRefresh = nil
-    }
-
     /// Cancel automatic reads, retaining cached/manual navigation. Generation
     /// gates reject late completions; interrupted jobs can be queued again.
     func suspend(clearAnchors: Bool = false) {
         automaticEnabled = false
         sessionGeneration += 1; geometryGeneration += 1
-        cancelDiscovery(); tiles = ExplorationScanQueue(); refreshAfter = nil
+        discovery?.cancel(); discovery = nil; tiles = ExplorationScanQueue(); refreshAfter = nil
         workers.values.forEach { $0.cancel() }; workers.removeAll(); manualRequests.removeAll()
         for id in jobs.keys where jobs[id]?.outcome == .resolving { jobs[id]?.outcome = .queued }
         hover = ExplorationHover(); hoveredAnchor = nil
@@ -157,6 +150,7 @@ private final class ExplorationMarkerView: NSView {
     /// Direct entry owns presentation until an explicit source selection.
     func holdPresentation() {
         presentationGeneration += 1
+        heldPointer = NSEvent.mouseLocation
         presentationHeld = true; selected = nil; promoted = nil
         renderMarkers()
     }
@@ -166,7 +160,7 @@ private final class ExplorationMarkerView: NSView {
         isActive = false; automaticEnabled = false; presentationHeld = false
         manualRequests.removeAll()
         sessionGeneration += 1; geometryGeneration += 1
-        cancelDiscovery()
+        discovery?.cancel(); discovery = nil
         workers.values.forEach { $0.cancel() }; workers.removeAll()
         jobs.removeAll(); occurrences.removeAll(); previousNavigationIDs.removeAll(); tiles = ExplorationScanQueue()
         refreshAfter = nil; selected = nil; selectedBounds = nil; promoted = nil
@@ -191,7 +185,7 @@ private final class ExplorationMarkerView: NSView {
     func invalidateGeometry() {
         guard isActive else { return }
         geometryGeneration += 1
-        cancelDiscovery()
+        discovery?.cancel(); discovery = nil
         if !occurrences.isEmpty { previousNavigationIDs = visibleJobIDs() }
         occurrences.removeAll(); tiles = ExplorationScanQueue(); hover = ExplorationHover(); hoveredAnchor = nil
         hideMarkers()
@@ -228,6 +222,9 @@ private final class ExplorationMarkerView: NSView {
     }
 
     private func updateHover(at point: CGPoint, now: Date, delay: TimeInterval) {
+        // Discovering an ID under a stationary cursor is not a new gesture.
+        if presentationHeld, heldPointer == point { return }
+        heldPointer = nil
         let candidate = occurrence(at: point)
         if candidate?.anchor.id != hoveredAnchor {
             hoveredAnchor = candidate?.anchor.id
@@ -397,7 +394,7 @@ private final class ExplorationMarkerView: NSView {
             suspend(clearAnchors: true); onPauseRequested?(); return
         }
         geometryGeneration += 1
-        cancelDiscovery()
+        discovery?.cancel()
         if !occurrences.isEmpty { previousNavigationIDs = visibleJobIDs() }
         occurrences.removeAll(); hideMarkers(); refreshAfter = nil
         for id in Array(markerSurfaces.keys) where !displays.contains(where: { $0.id == id }) {
@@ -415,13 +412,23 @@ private final class ExplorationMarkerView: NSView {
         onStateChange?(true, selected.flatMap { jobs[$0]?.outcome } == .matched, "Exploring outward from pointer…")
         discovery = Task { [weak self] in
             guard let self else { return }
-            Task { await TrackerDiscovery.shared.refresh() }
+            if TrackerDirectory.shared.projects.isEmpty { _ = await TrackerDiscovery.shared.refresh() }
+            else { Task { await TrackerDiscovery.shared.refresh() } }
             var contextReads = Set<String>()
-            while !tiles.isEmpty {
+            // At most one mixed tile can wait on catalog I/O while we scan
+            // ahead. Keep the existing single OCR pass per tile.
+            var deferred: Task<Void, Never>?
+            defer { deferred?.cancel() }
+            while !tiles.isEmpty || deferred != nil {
+                if tiles.isEmpty {
+                    await deferred?.value
+                    deferred = nil
+                    guard !Task.isCancelled, generation == geometryGeneration else { return }
+                    continue
+                }
                 guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
                 guard let tile = tiles.next(near: scanPointer()) else { break }
                 guard let capture = tile.display.capturePlan(for: tile.bounds) else { continue }
-                let content = tile.display.content
                 let windows = ScreenContextGeometry.windows(for: capture)
                 let recognized = await ocr.recognizeFragments(plan: capture)
                 guard !Task.isCancelled, generation == geometryGeneration else { return }
@@ -438,68 +445,12 @@ private final class ExplorationMarkerView: NSView {
                 })
                 let references = await planner.classifyScreen(input)
                 guard !Task.isCancelled, generation == geometryGeneration else { return }
-                var unknownProjects = Set<String>()
-                for reference in references where reference.isVisibleCandidate {
-                    let token = reference.token
-                    guard let anchor = ScanFeedbackAnchor(token: token, fragments: fragments), !overOwnWindow(anchor.bounds),
-                          ScreenContextGeometry.isCompleteIdentifier(anchor.bounds, in: capture.appKitRect(forQuartz: capture.rect)) else { continue }
-                    // Semantic identity, not literal equality: PR42 and run42 in
-                    // different repositories must never share a resolution job.
-                    let primary = reference.lookupSpecs
-                    let pending = reference.pendingIssue
-                    if let pending { unknownProjects.insert(pending.project) }
-                    if primary.isEmpty, reference.category != .unknown, contextReads.count < 8 {
-                        let ownerID = ScreenContextGeometry.owner(of: anchor.bounds, windows: windows)
-                        let owner = ownerID.flatMap { id in windows.first { $0.id == id } }
-                        let contextKey: String
-                        if (reference.category == .pullRequest || reference.category == .workflowRun), let ownerID {
-                            contextKey = "scope:\(ownerID)"
-                        } else {
-                            contextKey = "\(reference.category.rawValue):\(token.raw):\(Int(anchor.bounds.midX / 20)):\(Int(anchor.bounds.midY / 20))"
-                        }
-                        if contextReads.insert(contextKey).inserted {
-                            // A narrow crop recovers a --repo flag cut off the
-                            // same command. A pull or run rereads its window so
-                            // one GitHub URL can scope later mentions of that
-                            // number. A cropped repository is never guessed.
-                            let wider = ExplorationPolicy.contextRead(around: anchor.bounds, category: reference.category, owner: owner?.bounds, content: content)
-                            if wider.width > 20, wider.height > 20, !captureBounds.contains(wider) {
-                                tiles.requestContext(ExplorationTile(display: tile.display, bounds: wider))
-                            }
-                        }
-                    }
-                    let id = reference.spec?.cacheKey ?? "unresolved:\(reference.category.rawValue):\(anchor.id)"
-                    if jobs[id] == nil {
-                        guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
-                        jobs[id] = ExplorationJob(id: id, literal: token.raw, primary: primary, fallback: [], contextReason: reference.reason)
-                        let literal = token.raw
-                        let reason = reference.reason
-                        let used = reference.spec != nil
-                        Task { @MainActor in DeveloperLog.shared.recordDecision(token: literal, reason: reason, used: used) }
-                    }
-                    let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0,
-                                                          pendingIssue: pending)
-                    if let index = occurrences.firstIndex(where: { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }) {
-                        // Overlapping tiles may OCR one glyph differently. Keep
-                        // one marker, preferring a verified result then confidence.
-                        let previous = occurrences[index]
-                        let verified = jobs[previous.jobID]?.outcome == .matched
-                        let strongerScope = jobs[previous.jobID]?.primary.isEmpty == true && !primary.isEmpty
-                        if strongerScope || (!verified && candidate.confidence > previous.confidence) {
-                            occurrences[index] = candidate
-                            if selected == previous.jobID { selected = id }
-                        }
-                    } else { occurrences.append(candidate) }
-                }
-                renderMarkers(); pump()
-                refreshRoutes(unknownProjects, generation: generation)
-                if !presentationHeld, selected == nil, let nearest = occurrence(at: focus) ?? occurrences.min(by: { ExplorationPolicy.distance($0.anchor.bounds, to: self.focus) < ExplorationPolicy.distance($1.anchor.bounds, to: self.focus) }) {
-                    selectedBounds = nearest.anchor.bounds
-                    select(nearest.jobID, retry: false, near: focus)
+                deferred = await scheduleReferences(references, input: input, generation: generation, previous: deferred) { [self] ready in
+                    self.publish(ready, fragments: fragments, tile: tile, windows: windows,
+                                 captureBounds: captureBounds, contextReads: &contextReads)
                 }
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
             }
-            guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
             discovery = nil
             previousNavigationIDs = visibleJobIDs()
             if !presentationHeld, let selected, let current = jobs[selected] { present(current, near: focus) }
@@ -510,43 +461,87 @@ private final class ExplorationMarkerView: NSView {
         }
     }
 
-    // A project list covers all keys, including arrivals during this request.
-    // Keep scanning and dispatching known jobs without retaining OCR fragments.
-    private func refreshRoutes(_ projects: Set<String>, generation: Int, catalog: TrackerDiscovery = .shared) {
-        guard !projects.isEmpty, routeRefresh == nil else { return }
-        routeRefresh = Task { [weak self] in
-            await catalog.refreshUnknownProjects(projects)
-            guard !Task.isCancelled, let self, isActive, geometryGeneration == generation else { return }
-            routeRefresh = nil
-            if promoteDiscoveredIssues(directory: catalog.directory) {
-                renderMarkers(); pump()
-                if !presentationHeld, let selected, let job = jobs[selected] { present(job, near: focus) }
-            }
+    /// One pending tile overlaps later OCR. Never resolve a provisional ID,
+    /// lose bare labels or retain an unbounded queue of OCR context.
+    private func scheduleReferences(_ references: [ClassifiedScreenReference], input: OCRContextInput,
+                                    generation: Int, previous: Task<Void, Never>?,
+                                    catalog: TrackerDiscovery = .shared,
+                                    publish: @escaping @MainActor ([ClassifiedScreenReference]) -> Void) async -> Task<Void, Never>? {
+        let batch = ExplorationReferenceBatch(references)
+        guard !batch.projects.isEmpty else {
+            publish(references)
+            return previous
+        }
+        if !batch.immediate.isEmpty { publish(batch.immediate) }
+        await previous?.value
+        guard !Task.isCancelled, generation == geometryGeneration else { return nil }
+        return Task {
+            guard !Task.isCancelled, generation == geometryGeneration else { return }
+            await catalog.refreshUnknownProjects(batch.projects)
+            guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
+            let refreshed = await planner.classifyScreen(input)
+            guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
+            publish(batch.remaining(after: refreshed))
         }
     }
 
-    private func promoteDiscoveredIssues(directory: TrackerDirectory) -> Bool {
-        var changed = false
-        for index in occurrences.indices {
-            let occurrence = occurrences[index]
-            let previous = occurrence.jobID
-            guard let issue = occurrence.pendingIssue, let job = jobs[previous] else { continue }
-            let routes = issue.routes(in: directory)
-            guard let id = routes.first?.cacheKey else { continue }
-            // Replace the placeholder without spending a second candidate slot.
-            jobs.removeValue(forKey: previous)
-            if jobs[id] == nil {
-                jobs[id] = ExplorationJob(id: id, literal: job.literal, primary: routes, fallback: [],
-                                          contextReason: "Discovered \(issue.project) project")
+    private func publish(_ references: [ClassifiedScreenReference], fragments: [RecognizedTextFragment],
+                         tile: ExplorationTile, windows: [ScreenContextWindow], captureBounds: CGRect,
+                         contextReads: inout Set<String>) {
+        for reference in references where reference.isVisibleCandidate {
+            let token = reference.token
+            guard let anchor = ScanFeedbackAnchor(token: token, fragments: fragments), !overOwnWindow(anchor.bounds),
+                  ScreenContextGeometry.isCompleteIdentifier(anchor.bounds, in: captureBounds) else { continue }
+            // Semantic identity, not literal equality: PR42 and run42 in
+            // different repositories must never share a resolution job.
+            let primary = reference.lookupSpecs
+            if primary.isEmpty, reference.category != .unknown, contextReads.count < 8 {
+                let ownerID = ScreenContextGeometry.owner(of: anchor.bounds, windows: windows)
+                let owner = ownerID.flatMap { id in windows.first { $0.id == id } }
+                let contextKey: String
+                if (reference.category == .pullRequest || reference.category == .workflowRun), let ownerID {
+                    contextKey = "scope:\(ownerID)"
+                } else {
+                    contextKey = "\(reference.category.rawValue):\(token.raw):\(Int(anchor.bounds.midX / 20)):\(Int(anchor.bounds.midY / 20))"
+                }
+                if contextReads.insert(contextKey).inserted {
+                    // A narrow crop recovers a --repo flag cut off the
+                    // same command. A pull or run rereads its window so
+                    // one GitHub URL can scope later mentions of that
+                    // number. A cropped repository is never guessed.
+                    let wider = ExplorationPolicy.contextRead(around: anchor.bounds, category: reference.category, owner: owner?.bounds, content: tile.display.content)
+                    if wider.width > 20, wider.height > 20, !captureBounds.contains(wider) {
+                        tiles.requestContext(ExplorationTile(display: tile.display, bounds: wider))
+                    }
+                }
             }
-            occurrences[index] = ExplorationOccurrence(jobID: id, anchor: occurrence.anchor, confidence: occurrence.confidence)
-            if selected == previous { selected = id }
-            if promoted == previous { promoted = id }
-            if previousNavigationIDs.contains(id) { previousNavigationIDs.removeAll { $0 == previous } }
-            else if let position = previousNavigationIDs.firstIndex(of: previous) { previousNavigationIDs[position] = id }
-            changed = true
+            let id = reference.spec?.cacheKey ?? "unresolved:\(reference.category.rawValue):\(anchor.id)"
+            if jobs[id] == nil {
+                guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
+                jobs[id] = ExplorationJob(id: id, literal: token.raw, primary: primary, fallback: [], contextReason: reference.reason)
+                let literal = token.raw
+                let reason = reference.reason
+                let used = reference.spec != nil
+                Task { @MainActor in DeveloperLog.shared.recordDecision(token: literal, reason: reason, used: used) }
+            }
+            let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0)
+            if let index = occurrences.firstIndex(where: { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }) {
+                // Overlapping tiles may OCR one glyph differently. Keep
+                // one marker, preferring a verified result then confidence.
+                let previous = occurrences[index]
+                let verified = jobs[previous.jobID]?.outcome == .matched
+                let strongerScope = jobs[previous.jobID]?.primary.isEmpty == true && !primary.isEmpty
+                if strongerScope || (!verified && candidate.confidence > previous.confidence) {
+                    occurrences[index] = candidate
+                    if selected == previous.jobID { selected = id }
+                }
+            } else { occurrences.append(candidate) }
         }
-        return changed
+        renderMarkers(); pump()
+        if !presentationHeld, selected == nil, let nearest = occurrence(at: focus) ?? occurrences.min(by: { ExplorationPolicy.distance($0.anchor.bounds, to: self.focus) < ExplorationPolicy.distance($1.anchor.bounds, to: self.focus) }) {
+            selectedBounds = nearest.anchor.bounds
+            select(nearest.jobID, retry: false, near: focus)
+        }
     }
 
     private func occurrence(at point: CGPoint) -> ExplorationOccurrence? {
@@ -608,60 +603,48 @@ private final class ExplorationMarkerView: NSView {
     }
 
 #if DEBUG
-    /// Hold catalog discovery indefinitely until the known ticket has resolved.
-    /// No OCR, windows, process launches, saved settings or wall-clock race.
-    private static func checkDeferredRoutes() async -> [String] {
+    /// Hold a synthetic directory read open while known keys and the next
+    /// tile are dispatched. No timing assumptions or real tracker calls.
+    private static func checkRouteOrdering() async -> [String] {
+        let directory = TrackerDirectory.shared
+        let connections = directory.connections, projects = directory.projects
+        defer { directory.replace(connections: connections, projects: projects, persist: false) }
         var failures: [String] = []
         for cancel in [false, true] {
+            let known = ProjectDescriptor(key: "KNOWN", name: "Known", aliases: [], tracker: .ppm)
+            let connection = TrackerConnection.defaults[0]
+            directory.replace(connections: [connection], projects: [known], persist: false)
+            let isolated = TrackerDirectory(connections: [connection], projects: [], persists: false)
             var resume: AsyncStream<Void>.Continuation!
             let gate = AsyncStream<Void> { resume = $0 }
-            let directory = TrackerDirectory(connections: [TrackerConnection.defaults[0]], projects: [], persists: false)
-            let catalog = TrackerDiscovery(directory: directory) { _ in
+            let catalog = TrackerDiscovery(directory: isolated) { _ in
                 for await _ in gate {}
-                return Data(#"[{"key":"LATER","name":"Deferred"}]"#.utf8)
+                return nil
             }
-            let fixture = ExplorationLookupFixture()
-            let session = ExplorationSession(ocr: ScreenOCR(),
-                resolver: TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) }),
-                planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false))
-            session.isActive = true; session.automaticEnabled = true; session.presentationHeld = true
-            let known = CandidateSpec.issue(tracker: .ppm, key: "KNOWN-1")
-            let later = CandidateSpec.issue(tracker: .ppm, key: "LATER-2")
-            for index in 0...2 {
-                let key = index == 0 ? known.cacheKey : "waiting-\(index)"
-                let literal = index == 0 ? "KNOWN-1" : "LATER-2"
-                session.jobs[key] = ExplorationJob(id: key, literal: literal, primary: index == 0 ? [known] : [],
-                                                    fallback: [], contextReason: "Fixture")
-                let anchor = ScanFeedbackAnchor(literal: literal, bounds: CGRect(x: 0, y: index * 30, width: 80, height: 20))
-                session.occurrences.append(ExplorationOccurrence(jobID: key, anchor: anchor, confidence: 1,
-                    pendingIssue: index == 0 ? nil : .init(project: "LATER", number: 2)))
-            }
-            session.selected = "waiting-2"
-            session.promoted = "waiting-2"
-            session.previousNavigationIDs = ["waiting-1", known.cacheKey, "waiting-2"]
+            let session = ExplorationSession(ocr: ScreenOCR(), resolver: TicketResolver(lookupForTesting: { _ in nil }),
+                                             planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false))
+            session.isActive = true
+            let mixed = OCRContextInput(lines: ["KNOWN-1", "LATER-2", "LATER issue 3", "LATER 4"])
+            let next = OCRContextInput(lines: ["KNOWN-5"])
+            var seen: [CandidateSpec] = []
             let generation = session.geometryGeneration
-            session.refreshRoutes(["LATER"], generation: generation, catalog: catalog)
-            let flight = session.routeRefresh
-            session.pump()
-            await session.workers[known.cacheKey]?.value
-            if await fixture.calls != 1 || session.jobs[known.cacheKey]?.outcome != .matched
-                || session.jobs[later.cacheKey] != nil || session.routeRefresh == nil {
-                failures.append("a blocked catalog must not delay a known ticket or dispatch an unknown one")
+            let pending = await session.scheduleReferences(ScreenReferenceClassifier.classify(mixed),
+                input: mixed, generation: generation, previous: nil, catalog: catalog) {
+                seen += $0.flatMap(\.lookupSpecs)
             }
+            let flight = await session.scheduleReferences(ScreenReferenceClassifier.classify(next),
+                input: next, generation: generation, previous: pending, catalog: catalog) {
+                seen += $0.flatMap(\.lookupSpecs)
+            }
+            let early = ["KNOWN-1", "KNOWN-5"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
+            if seen != early || flight == nil { failures.append("known keys must start before catalog completion") }
             if cancel { session.invalidateGeometry() }
+            directory.replace(connections: [connection], projects: [known,
+                ProjectDescriptor(key: "LATER", name: "Later", aliases: [], tracker: .ppm)], persist: false)
             resume.finish()
             await flight?.value
-            await session.workers[later.cacheKey]?.value
-            if cancel {
-                if await fixture.calls != 1 || !session.occurrences.isEmpty || session.jobs[later.cacheKey] != nil {
-                    failures.append("a late route must not resurrect stale screen geometry")
-                }
-            } else if await fixture.calls != 2 || session.jobs[later.cacheKey]?.outcome != .matched
-                || session.jobs.count != 2 || session.selected != later.cacheKey || session.promoted != later.cacheKey
-                || session.occurrences.filter({ $0.jobID == later.cacheKey }).count != 2
-                || session.previousNavigationIDs != [later.cacheKey, known.cacheKey] {
-                failures.append("confirmed routes must preserve selection, coalesce duplicates and avoid repeat reads")
-            }
+            let late = ["LATER-2", "LATER-3", "LATER-4"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
+            if seen != early + (cancel ? [] : late) { failures.append("reclassification lost scope, duplicated a key or used stale geometry") }
             session.end()
         }
         return failures
@@ -670,7 +653,7 @@ private final class ExplorationMarkerView: NSView {
     /// Real queue/lifetime paths with synthetic jobs and an in-process resolver.
     /// No OCR, subprocess or network work is performed by this probe.
     static func checkInspectionLifetimes() async -> [String] {
-        var failures = await checkDeferredRoutes()
+        var failures = await checkRouteOrdering()
         let overlay = OverlayController(allowsCapture: true)
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
@@ -693,6 +676,13 @@ private final class ExplorationMarkerView: NSView {
         session.occurrences.append(ExplorationOccurrence(jobID: "fixture-1", anchor: ScanFeedbackAnchor(literal: "fixture-1", bounds: secondBounds), confidence: 1))
         session.selected = "fixture-1"
         session.pump(); session.holdPresentation()
+        let still = CGPoint(x: secondBounds.midX, y: secondBounds.midY)
+        session.heldPointer = still
+        session.updateHover(at: still, now: Date(), delay: 0)
+        if !session.presentationHeld || session.selected != nil {
+            failures.append("a late route under a stationary pointer cannot replace direct entry")
+        }
+        session.heldPointer = nil
         for _ in 0..<100 where !session.workers.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
         if overlay.isVisible || !session.automaticEnabled || session.jobs.values.contains(where: { $0.outcome != .matched }) {
             failures.append("editing must retain automatic discovery without late presentation")

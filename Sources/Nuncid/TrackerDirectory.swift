@@ -199,7 +199,7 @@ actor TrackerDiscovery {
     private var lastUnknownRefresh = Date.distantPast
     private var unknownMisses: [String: Date] = [:]
     private var lastRefreshComplete = false
-    let directory: TrackerDirectory
+    private let directory: TrackerDirectory
     private let read: @Sendable (Tracker) async -> Data?
 
     init(directory: TrackerDirectory = .shared,

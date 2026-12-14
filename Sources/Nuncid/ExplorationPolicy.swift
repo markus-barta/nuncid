@@ -87,6 +87,30 @@ struct ExplorationDisplay: Equatable {
     }
 }
 
+/// Only independent, explicit keys may start before a directory refresh.
+/// Inferred labels need the complete tile: a new project can change scope.
+struct ExplorationReferenceBatch {
+    let projects: Set<String>
+    let immediate: [ClassifiedScreenReference]
+
+    init(_ references: [ClassifiedScreenReference]) {
+        projects = Set(references.compactMap { reference in
+            guard reference.decision == .unresolved,
+                  case let .issueKey(project, _) = reference.token.kind else { return nil }
+            return project
+        })
+        immediate = projects.isEmpty ? [] : references.filter { reference in
+            guard case .issueKey = reference.token.kind, case .lookup = reference.decision else { return false }
+            return true
+        }
+    }
+
+    func remaining(after refresh: [ClassifiedScreenReference]) -> [ClassifiedScreenReference] {
+        let started = Set(immediate.map(\.token))
+        return refresh.filter { !started.contains($0.token) }
+    }
+}
+
 struct ExplorationTile: Equatable {
     let display: ExplorationDisplay
     let bounds: CGRect
