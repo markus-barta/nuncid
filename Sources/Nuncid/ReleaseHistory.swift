@@ -25,7 +25,7 @@ enum ReleaseHistory {
             version: "261214165723.0.0",
             isoDate: "2026-12-14",
             date: "14 December 2026",
-            theme: "Quieter detection",
+            theme: "Quiet scans",
             headline: "Known tickets get a head start.",
             intro: "Point at a familiar key on a page with several projects. Nuncid can start looking it up while it checks where the other keys belong.",
             items: [
