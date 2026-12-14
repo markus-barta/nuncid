@@ -1205,18 +1205,20 @@ struct SettingsView: View {
             }
             settingsFeedback
             SettingsCard {
-                SettingsCardHeader(icon: "computermouse", title: "Navigate in place", subtitle: "The pinned card stays focused while you browse or jump directly.")
+                SettingsCardHeader(icon: "computermouse", title: "Navigate in place", subtitle: "Scroll over the card to browse. Click the card before typing.")
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 12) {
                     interactionHint("Scroll", "Browse matches and pending IDs")
                     interactionHint("⌥ Scroll", "Include misses and retry")
-                    interactionHint("⇧ Scroll", "Try another project")
+                    interactionHint("⇧ Scroll", "Change projects over the card")
                     interactionHint("0–9", "Enter a ticket number")
                     interactionHint("A–Z", "Fuzzy-match a project")
                     interactionHint("Return", "Resolve your entry")
                     interactionHint("Esc", "Clear input, otherwise detection off")
                 }
                 Divider()
-                settingsRow("Scroll from anywhere", detail: "Hold this modifier to browse results. Magnified overflow scrolls natively; the header and arrow buttons always navigate results.") {
+                let modifier = state.popupInteractionPreferences.scrollModifier
+                let action = modifier == .option ? "browse results and retry misses" : "browse results"
+                settingsRow("Scroll outside the card", detail: "Hold \(modifier.title) and scroll to \(action). The app under the pointer may scroll too.") {
                     Picker("Global scroll modifier", selection: $state.popupInteractionPreferences.scrollModifier) {
                         ForEach(PopupScrollModifier.allCases) { modifier in
                             Text("\(modifier.symbol) \(modifier.title)").tag(modifier)

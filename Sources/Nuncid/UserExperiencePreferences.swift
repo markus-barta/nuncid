@@ -143,6 +143,17 @@ enum PopupScrollModifier: String, CaseIterable, Identifiable, Codable {
         switch self { case .option: return .option; case .control: return .control; case .shift: return .shift; case .command: return .command }
     }
 
+    func navigation(for event: NSEvent, pointerInside: Bool) -> (delta: CGFloat, shiftingProject: Bool, includeMisses: Bool)? {
+        let flags = event.modifierFlags
+        guard pointerInside || flags.contains(eventFlag) else { return nil }
+        // Shift can turn vertical wheel input into a horizontal delta. Outside
+        // the card, only opt in when Shift itself is the configured modifier.
+        let shift = flags.contains(.shift)
+        let x = event.scrollingDeltaX, y = event.scrollingDeltaY
+        let useX = shift && (pointerInside || self == .shift) && abs(x) > abs(y)
+        return (useX ? x : y, pointerInside && shift, flags.contains(.option))
+    }
+
     func matches(_ flags: NSEvent.ModifierFlags) -> Bool {
         flags.intersection([.option, .control, .shift, .command]) == eventFlag
     }

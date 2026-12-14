@@ -1492,11 +1492,7 @@ private struct OverlayRootView: View {
         if event.type == .scrollWheel {
             let pointerInside = event.window === panel || panel.frame.contains(NSEvent.mouseLocation)
             if !pointerInside { noteExternalScroll() }
-            let globalChord = event.modifierFlags.contains(interactionPreferences.scrollModifier.eventFlag)
-            guard pointerInside || globalChord else { return event }
-            let shiftingProject = pointerInside && event.modifierFlags.contains(.shift)
-            let delta = shiftingProject && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
-            navigateScroll(delta: delta, shiftingProject: shiftingProject, includeMisses: event.modifierFlags.contains(.option))
+            navigateScroll(event, pointerInside: pointerInside)
             return pointerInside ? nil : event
         }
         guard event.window === panel else { return event }
@@ -1524,18 +1520,17 @@ private struct OverlayRootView: View {
         guard panel.isVisible, !requiresPermissionGuide,
               !panel.frame.contains(NSEvent.mouseLocation) else { return }
         noteExternalScroll()
-        if event.modifierFlags.contains(interactionPreferences.scrollModifier.eventFlag) {
-            navigateScroll(delta: event.scrollingDeltaY, shiftingProject: false, includeMisses: event.modifierFlags.contains(.option))
-        }
+        navigateScroll(event, pointerInside: false)
         onExternalContentMayMove?()
     }
 
-    private func navigateScroll(delta: CGFloat, shiftingProject: Bool, includeMisses: Bool) {
-        guard abs(delta) > 0.1, Date().timeIntervalSince(lastScrollAt) > 0.10 else { return }
+    private func navigateScroll(_ event: NSEvent, pointerInside: Bool) {
+        guard let move = interactionPreferences.scrollModifier.navigation(for: event, pointerInside: pointerInside),
+              abs(move.delta) > 0.1, Date().timeIntervalSince(lastScrollAt) > 0.10 else { return }
         lastScrollAt = Date()
-        let direction = delta > 0 ? -1 : 1
-        if shiftingProject { cycleProject(direction) }
-        else if onExploreNavigation?(direction, includeMisses) != true { cycleResult(direction, explore: false) }
+        let direction = move.delta > 0 ? -1 : 1
+        if move.shiftingProject { cycleProject(direction) }
+        else if onExploreNavigation?(direction, move.includeMisses) != true { cycleResult(direction, explore: false) }
     }
 
     private func cycleResult(_ direction: Int, explore: Bool = true) {

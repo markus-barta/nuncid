@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Deterministic policy coverage; runtime UI probes additionally exercise the
 /// coordinator, native frame constraints, focus and scroll-event routing.
@@ -16,6 +16,34 @@ enum InspectionChecks {
         }
         mode.toggle(); mode.stop(); mode.stop()
         check(!mode.enabled, "close/escape stop is idempotent")
+
+        // In-memory wheel events only. Never post events to the desktop.
+        func wheel(_ x: Int32, _ y: Int32, _ flags: CGEventFlags) -> NSEvent? {
+            let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0)
+            input?.flags = flags
+            return input.flatMap { NSEvent(cgEvent: $0) }
+        }
+        guard let horizontal = wheel(7, 0, .maskShift), let reverse = wheel(-7, 1, .maskShift),
+              let vertical = wheel(2, -9, .maskShift), let plain = wheel(0, 7, []),
+              let option = wheel(0, 7, .maskAlternate), let retry = wheel(7, 0, [.maskShift, .maskAlternate]) else {
+            return failures + ["could not create synthetic wheel events"]
+        }
+        let outside = PopupScrollModifier.shift.navigation(for: horizontal, pointerInside: false)
+        check(outside?.delta == 7 && outside?.shiftingProject == false && outside?.includeMisses == false,
+              "Shift outside browses results using the horizontal wheel axis")
+        check(PopupScrollModifier.shift.navigation(for: reverse, pointerInside: false)?.delta == -7 &&
+              PopupScrollModifier.shift.navigation(for: vertical, pointerInside: false)?.delta == -9,
+              "shifted wheel uses the dominant axis and keeps direction")
+        let inside = PopupScrollModifier.option.navigation(for: horizontal, pointerInside: true)
+        check(inside?.shiftingProject == true && inside?.delta == 7, "Shift over the card changes projects")
+        check(PopupScrollModifier.shift.navigation(for: plain, pointerInside: false) == nil &&
+              PopupScrollModifier.option.navigation(for: horizontal, pointerInside: false) == nil &&
+              PopupScrollModifier.shift.navigation(for: plain, pointerInside: true)?.delta == 7,
+              "outside needs the chosen modifier while plain scrolling works inside")
+        check(PopupScrollModifier.option.navigation(for: option, pointerInside: false)?.includeMisses == true &&
+              PopupScrollModifier.shift.navigation(for: retry, pointerInside: false)?.includeMisses == true &&
+              PopupScrollModifier.option.navigation(for: retry, pointerInside: false)?.delta == 0,
+              "Option still includes misses without enabling global horizontal browsing for other modifiers")
 
         let start = Date(timeIntervalSince1970: 100)
         let point = CGPoint(x: 100, y: 100)
