@@ -173,6 +173,7 @@ Automatic discovery no longer uses global project history to turn unrelated numb
 - Bare numbers need attached reference evidence and a unique local scope; ordinary numbers receive no marker and no lookup.
 - GitHub lookups are limited to configured repositories or an explicit `github.com` URL. Ordinary OCR paths never become network targets.
 - Direct entry remembers the project and number after a verified match. You can also choose a project before entering a number. After a miss, the card keeps the attempted key temporarily so you can correct the number or try another project. If the next number would go to a different tracker, Nuncid asks you to confirm. Closing the card leaves your last confirmed selection intact.
+- If a manual lookup fails, choose **Retry** to check the same tracker and key or the same GitHub repository and pull request or run immediately. Retry skips only that destination’s cached miss. Typing a new key, leaving the failed result or changing trackers retires the button.
 
 ## Private by construction
 

@@ -245,6 +245,15 @@ private actor ResolverConcurrencyProbe {
             _ = await resolver.resolve(miss)
             guard await probe.calls[miss.cacheKey] == 2 else { return }
 
+            checking("manual retry stays on the exact failed destination")
+            let other = CandidateSpec.issue(tracker: .pma, key: "NUNCID-999999")
+            _ = await resolver.resolve(other)
+            _ = await resolver.resolve(miss, retryMiss: true)
+            _ = await resolver.resolve(other)
+            guard await resolver.resolve(key, retryMiss: true) == first else { return }
+            let retried = await probe.calls
+            guard retried[miss.cacheKey] == 3, retried[other.cacheKey] == 1, retried[key.cacheKey] == 1 else { return }
+
             checking("profile classification")
             let parallelProbe = ResolverConcurrencyProbe()
             let parallelResolver = TicketResolver(lookupForTesting: { await parallelProbe.lookup($0) })

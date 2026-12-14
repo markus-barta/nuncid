@@ -136,8 +136,12 @@ actor TicketResolver {
         }
     }
 
-    func resolve(_ spec: CandidateSpec) async -> TicketLine? {
-        await resolveEntry(spec, generation: cacheGeneration)?.line
+    func resolve(_ spec: CandidateSpec, retryMiss: Bool = false) async -> TicketLine? {
+        guard !Task.isCancelled else { return nil }
+        // Only a deliberate retry can retire this destination's cached miss.
+        // Verified entries and any in-flight read still win.
+        if retryMiss { forgetMisses(for: [spec]) }
+        return await resolveEntry(spec, generation: cacheGeneration)?.line
     }
 
     /// Return the original expiry with the exact result, even on a shared or persisted hit.

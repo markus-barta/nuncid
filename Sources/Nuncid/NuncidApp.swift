@@ -730,11 +730,16 @@ enum AutomatedWindowProbe {
                     switch CommandLine.arguments[index + 1] {
                     case "reading": message = "Reading text… · Esc to cancel"
                     case "checking": message = "Checking LONGPROJECT1-123456789…"
-                    case "miss": message = "No verified match for LONGPROJECT1-123456789 on sample-tracker"
+                    case "miss", "retry", "retrying": message = "No verified match for LONGPROJECT1-123456789 on sample-tracker"
                     case "context": message = "#123456789 · Reference type and scope needed. Add context or paste a complete reference."
                     default: message = "Ready for a ticket number"
                     }
                     overlay.replacePinnedResults([], status: message)
+                    if CommandLine.arguments[index + 1] == "retry" {
+                        overlay.offerRetry("LONGPROJECT1-123456789 on sample-tracker") {}
+                    } else if CommandLine.arguments[index + 1] == "retrying" {
+                        overlay.retryStarted("LONGPROJECT1-123456789")
+                    }
                 } else if CommandLine.arguments.contains("--overlay-first-probe") {
                     overlay.replacePinnedResults(Array(lines.prefix(1)))
                 } else if CommandLine.arguments.contains("--overlay-long-keys-probe") {
