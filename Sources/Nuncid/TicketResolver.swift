@@ -82,7 +82,8 @@ actor TicketResolver {
     private var cache: [String: CacheEntry] = [:]
     private var cacheGeneration = 0
     private var pendingSave: Task<Void, Never>?
-    private var resolvingKeys = Set<String>()
+    // A key is present for the full lifetime of its owner, even with no waiters.
+    private var inFlight: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
     private let defaultsKey = "resolutionCacheV1"
     private let cacheDefaults: UserDefaults?
 #if DEBUG
@@ -127,14 +128,16 @@ actor TicketResolver {
            !TrackerDirectory.shared.connections.contains(where: { $0.tracker == tracker }) { return nil }
         let key = spec.cacheKey
         if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry }
-        // A waiter may share a result but must never outlive a cache clear.
-        while resolvingKeys.contains(key) {
-            do { try await Task.sleep(nanoseconds: 20_000_000) } catch { return nil }
+        // Wake on completion, cancellation or clear. If the owner was cancelled,
+        // the first surviving caller takes over and the rest join that lookup.
+        while inFlight[key] != nil {
+            await waitForLookup(key, generation: generation)
             guard generation == cacheGeneration, !Task.isCancelled else { return nil }
             if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry }
         }
-        resolvingKeys.insert(key)
-        defer { resolvingKeys.remove(key) }
+        inFlight[key] = [:]
+        // A cache clear can retire this owner and start a new one for the same key.
+        defer { if generation == cacheGeneration { finishLookup(key) } }
         await TrackerReadBudget.shared.configure(ExplorationPreferences.load().parallelLookups)
         guard await TrackerReadBudget.shared.acquire() else { return nil }
         defer { Task { await TrackerReadBudget.shared.release() } }
@@ -152,6 +155,30 @@ actor TicketResolver {
         guard generation == cacheGeneration, !Task.isCancelled else { return nil }
         remember(line, for: key)
         return cache[key]
+    }
+
+    private func waitForLookup(_ key: String, generation: Int) async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, generation == cacheGeneration, inFlight[key] != nil else {
+                    continuation.resume()
+                    return
+                }
+                inFlight[key]?[id] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id, for: key) }
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID, for key: String) {
+        inFlight[key]?.removeValue(forKey: id)?.resume()
+    }
+
+    private func finishLookup(_ key: String) {
+        guard let waiters = inFlight.removeValue(forKey: key) else { return }
+        for waiter in waiters.values { waiter.resume() }
     }
 
     /// Resolves evidence-backed candidates first. The weight-1 namespace sweep is launched only
@@ -233,6 +260,7 @@ actor TicketResolver {
 
     func clearCache() {
         cacheGeneration += 1
+        for key in inFlight.keys { finishLookup(key) }
         pendingSave?.cancel()
         pendingSave = nil
         cache.removeAll()
@@ -340,6 +368,69 @@ actor TicketResolver {
         let first = pendingSave
         for i in 2...128 { remember(line, for: "issue:ppm:SAMPLE-\(i)") }
         return first != nil && pendingSave == first
+    }
+
+    private func waitForDuplicates(_ key: String, count: Int) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(1)
+        while inFlight[key]?.count != count && ContinuousClock.now < deadline { await Task.yield() }
+        return inFlight[key]?.count == count
+    }
+
+    private actor SharedReadFixture {
+        let started = AsyncStream<Void>.makeStream()
+        let old = AsyncStream<Void>.makeStream()
+        let fresh = AsyncStream<Void>.makeStream()
+        private(set) var calls = 0
+
+        func read() async -> TicketLine {
+            calls += 1
+            let first = calls == 1
+            started.continuation.finish()
+            for await _ in (first ? old.stream : fresh.stream) {}
+            return TicketLine(key: "SHARED-1", state: "open", title: first ? "Old" : "Fresh", source: "ppm")
+        }
+    }
+
+    static func checkSharedReads() async -> [String] {
+        let spec = CandidateSpec.issue(tracker: .ppm, key: "SHARED-1")
+        for clear in [true, false] {
+            let fixture = SharedReadFixture()
+            let old = fixture.old.continuation, fresh = fixture.fresh.continuation
+            defer { old.finish(); fresh.finish() }
+            let resolver = TicketResolver(lookupForTesting: { _ in await fixture.read() })
+            let owner = Task { await resolver.resolve(spec) }
+            for await _ in fixture.started.stream {}
+            let waiting = Task { await resolver.resolveWithExpiry(spec) }
+            let cancelled = Task { await resolver.resolve(spec) }
+            guard await resolver.waitForDuplicates(spec.cacheKey, count: 2) else { return ["duplicate lookup did not join"] }
+            cancelled.cancel()
+            guard await resolver.waitForDuplicates(spec.cacheKey, count: 1), await cancelled.value == nil else {
+                return ["cancelling one waiter must leave the owner and other waiters alone"]
+            }
+            if clear {
+                await resolver.clearCache()
+                guard await waiting.value == nil else { return ["retired waiter survived clear"] }
+                // A new flight may queue at the global limit while the old process retires.
+                let a = Task { await resolver.resolveWithExpiry(spec) }
+                let b = Task { await resolver.resolveWithExpiry(spec) }
+                guard await resolver.waitForDuplicates(spec.cacheKey, count: 1) else { return ["fresh lookup could not start"] }
+                old.finish()
+                guard await owner.value == nil, await resolver.inFlight[spec.cacheKey]?.count == 1 else {
+                    return ["retired owner affected a new lookup"]
+                }
+                fresh.finish()
+                guard let first = await a.value, let second = await b.value, first.line.title == "Fresh",
+                      first.line == second.line, first.expiresAt == second.expiresAt else { return ["shared result or expiry changed"] }
+            } else {
+                owner.cancel()
+                old.finish(); fresh.finish()
+                guard await owner.value == nil, await waiting.value?.line.title == "Fresh" else {
+                    return ["a surviving caller must retry a cancelled lookup"]
+                }
+            }
+            guard await fixture.calls == 2, await resolver.inFlight.isEmpty else { return ["duplicate reads or stranded waiters"] }
+        }
+        return []
     }
 
     static func checkCachePersistence() async -> [String] {
