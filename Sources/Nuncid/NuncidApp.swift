@@ -1449,22 +1449,30 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "clock.arrow.circlepath").font(.title3).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Cached titles & recent choices").fontWeight(.medium)
+                        if forgetFeedback.phase == .failed {
+                            Label("Couldn’t clear all titles and context", systemImage: "exclamationmark.triangle")
+                                .fontWeight(.medium)
+                        } else {
+                            Text("Cached titles & recent choices").fontWeight(.medium)
+                        }
                         Text("Forget clears cached titles, your pinned number, project, tracker and old per-app history. Changing a profile or link does the same. Both clear Developer notes, kept in memory only while Developer mode is on.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        if forgetFeedback.phase == .failed {
-                            Text("Couldn’t clear all titles and context. Try again.")
-                                .font(.callout).foregroundStyle(.red)
-                        }
                     }
                     Spacer()
-                    Button(action: state.clearCache) {
-                        ZStack {
-                            Text(ForgetFeedback.Phase.idle.rawValue).hidden().accessibilityHidden(true)
-                            Text(forgetFeedback.phase.rawValue)
+                    ZStack {
+                        // Keep the action slot stable without dimming the result as a disabled button.
+                        Button(ForgetFeedback.Phase.idle.rawValue) {}
+                            .hidden().accessibilityHidden(true)
+                        switch forgetFeedback.phase {
+                        case .idle, .failed:
+                            Button(forgetFeedback.phase.rawValue, action: state.clearCache)
+                        case .clearing:
+                            Label(forgetFeedback.phase.rawValue, systemImage: "hourglass")
+                        case .cleared:
+                            Label(forgetFeedback.phase.rawValue, systemImage: "checkmark.circle.fill")
+                                .symbolRenderingMode(.multicolor)
                         }
                     }
-                    .disabled(forgetFeedback.phase == .clearing || forgetFeedback.phase == .cleared)
                 }
             }
         }

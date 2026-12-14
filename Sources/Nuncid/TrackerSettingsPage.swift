@@ -78,7 +78,7 @@ struct TrackerSettingsPage: View {
             .disabled(setup.refreshing)
             if clearFailed {
                 HStack {
-                    Text("Couldn’t clear all titles and context.").foregroundStyle(.red)
+                    Label("Couldn’t clear all titles and context.", systemImage: "exclamationmark.triangle")
                     Button("Retry Forget", action: clearCache)
                 }
             }
