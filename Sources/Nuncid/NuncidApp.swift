@@ -1022,17 +1022,21 @@ struct SettingsView: View {
                         if selection != pane { recorderFeedback = nil }
                         selection = pane
                     } label: {
-                        Label(pane.title, systemImage: pane.icon)
-                            .font(.body.weight(selection == pane ? .semibold : .regular))
-                            .symbolRenderingMode(.hierarchical)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 8)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 8) {
+                            Image(systemName: pane.icon)
+                                .symbolRenderingMode(.hierarchical)
+                                .frame(width: 16, height: 18)
+                            Text(pane.title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        }
+                        .font(.body.weight(selection == pane ? .semibold : .regular))
+                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(selection == pane ? Color.white : Color.primary)
                     .background(selection == pane ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityLabel(pane.title)
                     .accessibilityAddTraits(selection == pane ? .isSelected : [])
                 }
             }
@@ -1213,41 +1217,19 @@ struct SettingsView: View {
     }
 
     private var appearancePage: some View {
-        SettingsPage(title: "Card Appearance", subtitle: "These settings define the 100% baseline. The inspection header independently remembers 30–300% zoom.") {
-            AppearanceCardPreview(preferences: state.presentationPreferences)
-                .frame(maxWidth: .infinity)
-
-            SettingsCard {
-                settingsRow("Visible neighbors", detail: "Shows prior and next wheel destinations around the fixed primary card.") {
-                    HStack(spacing: 8) {
-                        Text("\(state.presentationPreferences.alternativePreviews)").font(.body.monospacedDigit()).frame(width: 20)
-                        Stepper("Visible neighbors", value: $state.presentationPreferences.alternativePreviews, in: 0...6).labelsHidden()
-                    }
-                }
-                Divider()
-                presetPicker("Text size", selection: $state.presentationPreferences.textSize, values: CardTextSize.allCases)
-                Divider()
-                VStack(alignment: .leading, spacing: 7) {
-                    presetPicker("Card size", selection: $state.presentationPreferences.width, values: CardWidth.allCases)
-                    if state.presentationPreferences.width == .custom {
-                        Text("Custom · \(Int(state.presentationPreferences.customWidth.rounded())) × \(Int(state.presentationPreferences.customHeight.rounded())) pt")
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    } else {
-                        Text("Resize any popup from an edge or corner to create a remembered Custom size.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Divider()
-                presetPicker("Content", selection: $state.presentationPreferences.density, values: CardDensity.allCases)
-                Divider()
-                presetPicker("Surface", selection: $state.presentationPreferences.surface, values: CardSurface.allCases)
+        VStack(spacing: 0) {
+            SettingsPage(title: "Card Appearance", subtitle: "Set the default card style. Zoom (30–300%) is saved separately.",
+                         bottomPadding: 12) {
+                AppearanceCardPreview(preferences: state.presentationPreferences)
+                    .frame(maxWidth: .infinity)
+                appearanceControls
             }
             HStack {
                 if let previous = appearanceBeforeReset {
                     Label("Appearance defaults restored.", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
                     Button("Undo") { state.presentationPreferences = previous; appearanceBeforeReset = nil }
                 } else {
-                    Text("The preview uses sample data and never contacts a tracker.").font(.caption).foregroundStyle(.secondary)
+                    Text("The preview uses local sample data.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Restore Appearance Defaults") {
@@ -1256,11 +1238,41 @@ struct SettingsView: View {
                 }
                 .disabled(state.presentationPreferences == .defaults)
             }
+            .padding(.horizontal, 28)
+            .padding(.bottom, 24)
         }
         .onChange(of: state.presentationPreferences) { value in
             if !AppearanceResetPolicy.shouldKeepUndo(previous: appearanceBeforeReset, current: value) {
                 appearanceBeforeReset = nil
             }
+        }
+    }
+
+    private var appearanceControls: some View {
+        SettingsCard(padding: 12, spacing: 8) {
+            settingsRow("Visible neighbors", detail: "Previous and next results shown around the card.") {
+                HStack(spacing: 8) {
+                    Text("\(state.presentationPreferences.alternativePreviews)").font(.body.monospacedDigit()).frame(width: 20)
+                    Stepper("Visible neighbors", value: $state.presentationPreferences.alternativePreviews, in: 0...6).labelsHidden()
+                }
+            }
+            Divider()
+            presetPicker("Text size", selection: $state.presentationPreferences.textSize, values: CardTextSize.allCases)
+            Divider()
+            VStack(alignment: .leading, spacing: 7) {
+                presetPicker("Card size", selection: $state.presentationPreferences.width, values: CardWidth.allCases)
+                if state.presentationPreferences.width == .custom {
+                    Text("Custom · \(Int(state.presentationPreferences.customWidth.rounded())) × \(Int(state.presentationPreferences.customHeight.rounded())) pt")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                } else {
+                    Text("Drag any edge of the card to save a custom size.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            presetPicker("Content", selection: $state.presentationPreferences.density, values: CardDensity.allCases)
+            Divider()
+            presetPicker("Surface", selection: $state.presentationPreferences.surface, values: CardSurface.allCases)
         }
     }
 
@@ -1395,6 +1407,7 @@ private struct SettingsPage<Content: View>: View {
     let title: String
     let subtitle: String
     var status: String? = nil
+    var bottomPadding: CGFloat = 24
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -1417,24 +1430,26 @@ private struct SettingsPage<Content: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, 4)
             }
-            .scrollIndicators(.hidden)
         }
         .padding(.horizontal, 28)
-        .padding(.vertical, 24)
+        .padding(.top, 24)
+        .padding(.bottom, bottomPadding)
     }
 }
 
 struct SettingsCard<Content: View>: View {
     let padding: CGFloat
+    let spacing: CGFloat
     @ViewBuilder let content: Content
 
-    init(padding: CGFloat = 16, @ViewBuilder content: () -> Content) {
+    init(padding: CGFloat = 16, spacing: CGFloat = 14, @ViewBuilder content: () -> Content) {
         self.padding = padding
+        self.spacing = spacing
         self.content = content()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) { content }
+        VStack(alignment: .leading, spacing: spacing) { content }
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 11))
