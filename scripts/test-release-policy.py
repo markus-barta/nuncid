@@ -13,6 +13,20 @@ spec.loader.exec_module(p)
 
 
 class ReleasePolicyTests(unittest.TestCase):
+    def test_release_notes_use_exact_feed_metadata(self):
+        record = p.load()
+        prose = "## A better lookup\n\nCheck the project first.\n\n"
+        block = p.metadata(record)
+        notes = prose + block
+        p.check_notes(notes, record)
+        p.check_notes(notes.strip().replace("\n", "\r\n"), record)
+        other = dict(record, release_sequence=record["release_sequence"] - 1)
+        for invalid in [prose, block, "\n\n" + block, notes + block, notes + "extra",
+                        prose + p.metadata(other), notes.replace("stable", "preview"),
+                        notes.replace("-->", ""), "nuncid-release-metadata\n" + notes]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                p.check_notes(invalid, record)
+
     def test_v2_dates_and_mapping(self):
         for value in ["100101000000.0.0", "260911101807.0.0", "280229235959.0.0", "991231235959.0.0"]:
             self.assertEqual(p.canonical_version_v2(p.bundle_version_v2(value)), value)

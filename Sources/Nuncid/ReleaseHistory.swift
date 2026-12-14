@@ -22,6 +22,19 @@ struct ReleaseNote: Identifiable, Equatable {
 enum ReleaseHistory {
     static let notes: [ReleaseNote] = [
         ReleaseNote(
+            version: "261214224722.0.0",
+            isoDate: "2026-12-14",
+            date: "14 December 2026",
+            theme: "Tracker choice",
+            headline: "Choose where a ticket goes.",
+            intro: "Type a ticket key in a pinned card. If several trackers could handle it, Nuncid waits for you to choose one.",
+            items: [
+                ReleaseNoteItem(label: "Keep typing", detail: "See the full key before you submit it. If a lookup fails, retry it from the same card."),
+                ReleaseNoteItem(label: "Hidden menu icon?", detail: "Open Nuncid again from Spotlight or Finder to reach Settings without closing your pinned card.")
+            ],
+            versionScheme: .calVer3
+        ),
+        ReleaseNote(
             version: "261214165723.0.0",
             isoDate: "2026-12-14",
             date: "14 December 2026",
