@@ -209,6 +209,7 @@ private final class ExplorationMarkerView: NSView {
         defer { onStateChange?(false, false, "Ready") }
         guard isActive || presentationHeld else { return }
         isActive = false; automaticEnabled = false; presentationHeld = false
+        source = nil
         manualRequests.removeAll()
         sessionGeneration += 1
         cancelDiscovery()
@@ -255,8 +256,9 @@ private final class ExplorationMarkerView: NSView {
         }
         let now = Date()
         let preferences = ExplorationPreferences.load()
-        if preferences.refreshOnSourceWindowChanges,
-           now.timeIntervalSince(lastValidation) >= LookupSourceLifecyclePolicy.validationInterval {
+        if !preferences.refreshOnSourceWindowChanges {
+            source = nil
+        } else if now.timeIntervalSince(lastValidation) >= LookupSourceLifecyclePolicy.validationInterval {
             lastValidation = now
             updateSource(LookupSourceSnapshot.capture(), preferences: preferences)
         }
@@ -292,6 +294,12 @@ private final class ExplorationMarkerView: NSView {
             selectedBounds = candidate?.anchor.bounds
             select(id, retry: false, near: point, revisitAt: enteredByMovement ? now : nil)
         }
+    }
+
+    private func rememberSource(preferences: ExplorationPreferences) {
+        guard preferences.refreshOnSourceWindowChanges else { source = nil; return }
+        let current = LookupSourceSnapshot.capture()
+        if current?.processIdentifier != ProcessInfo.processInfo.processIdentifier, sourceIsOnDisplay(current) { source = current }
     }
 
     private func updateSource(_ current: LookupSourceSnapshot?, preferences: ExplorationPreferences) {
@@ -514,8 +522,7 @@ private final class ExplorationMarkerView: NSView {
         if jobs.count >= ExplorationPolicy.maximumCandidates {
             jobs = jobs.filter { workers[$0.key] != nil || $0.key == selected }
         }
-        let current = LookupSourceSnapshot.capture()
-        if current?.processIdentifier != ProcessInfo.processInfo.processIdentifier, sourceIsOnDisplay(current) { source = current }
+        rememberSource(preferences: .load())
         tiles.reset(displays: displays, focus: focus, pointer: useCurrentPointer ? scanPointer() : nil)
         let generation = geometryGeneration
         onStateChange?(true, selected.flatMap { jobs[$0]?.outcome } == .matched, "Exploring outward from pointer…")
@@ -1180,6 +1187,12 @@ private final class ExplorationMarkerView: NSView {
         session.displays = [ExplorationDisplay(id: 1, frame: frame, content: frame, quartzBounds: frame)]
         let sourceBounds = CGRect(x: 10, y: 20, width: 900, height: 700)
         let originalSource = LookupSourceSnapshot(processIdentifier: -1, windowIdentifier: 7, windowBounds: sourceBounds, windowTitle: "TUI idle")
+        let previousCaptures = LookupSourceSnapshot.captureCount
+        session.source = originalSource
+        session.rememberSource(preferences: ExplorationPreferences())
+        if session.source != nil || LookupSourceSnapshot.captureCount != previousCaptures {
+            failures.append("default discovery must skip source window titles and drop the previous snapshot")
+        }
         session.source = originalSource
         session.jobs["stable"] = ExplorationJob(id: "stable", literal: "NUNCID-77", specs: [], contextReason: "Fixture", outcome: .matched)
         session.occurrences = [ExplorationOccurrence(jobID: "stable", anchor: ScanFeedbackAnchor(literal: "NUNCID-77", bounds: sourceBounds), confidence: 1)]

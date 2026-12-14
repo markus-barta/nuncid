@@ -56,7 +56,7 @@ The active source remains emphasized for as long as its card is visible. All can
   <img src="docs/screenshots/lookup-highlight-261214165723.0.0.png" alt="Three badge-free detection styles: gray dashes, dark-gray diagonal, and green fill" width="100%">
 </p>
 
-Markers ignore mouse input, do not animate, and remain excluded from screen capture. Source scrolling or Space changes invalidate stale coordinates immediately. After a short settling delay, Nuncid rediscovers visible IDs and reanchors their markers while keeping the card and cached results. **Refresh when source window changes** in Detection settings is off by default, including after upgrades: changing terminal/TUI window titles no longer repeatedly restart discovery. Enable it to rescan on source-window changes, or toggle detection off and on for a fresh scan. Off-screen IDs lose only their outline after refresh.
+Markers ignore mouse input, do not animate, and remain excluded from screen capture. Source scrolling or Space changes invalidate stale coordinates immediately. After a short settling delay, Nuncid rediscovers visible IDs and reanchors their markers while keeping the card and cached results. **Refresh when the source window changes** in Detection settings is off by default, including after upgrades: changing terminal/TUI window titles no longer repeatedly restart discovery. Enable it to rescan on source-window changes, or toggle detection off and on for a fresh scan. Off-screen IDs lose only their outline after refresh.
 
 ## Your shortcuts. Your card.
 
@@ -167,7 +167,7 @@ Automatic discovery no longer uses global project history to turn unrelated numb
 - Explicit GitHub pull-request URLs route directly to their repository, and one unique URL covers the other mentions of that pull request in the same window.
 - Bare numbers need attached reference evidence and a unique local scope; ordinary numbers receive no marker and no lookup.
 - GitHub lookups are limited to configured repositories or an explicit `github.com` URL. Ordinary OCR paths never become network targets.
-- Only high-confidence or directly confirmed context is learned; weak guesses are not.
+- Direct entry remembers the pinned project and number. A single confirmed match also updates the last tracker and project for that tracker.
 
 ## Private by construction
 
@@ -182,7 +182,11 @@ gh pr view … --json …
 gh run view … --json …
 ```
 
-Those tools may contact their configured services using your existing credentials. Nuncid never writes to either service. Scan and lookup-marker panels opt out of screen capture, and the only learned hint is a bounded, decaying project association keyed by application bundle identifier. Settings can clear it together with cached titles.
+Those tools may contact their configured services using your existing credentials. Nuncid never writes to either service. Scan and lookup-marker panels opt out of screen capture.
+
+Detection scans awake displays in sections and may reread a wider area for context. It compares the front window’s title for changes only when **Refresh when the source window changes** is on. This option is off by default. Separately, the screen recording permission check tests whether macOS exposes window titles, without keeping the title text. Manual ticket entry uses no foreground app identifier or window title.
+
+Nuncid caches results locally and remembers the pinned number, project and last confirmed tracker. It no longer reads or adds to per-app project history. Existing history stays on your Mac until you choose **Settings → Privacy → Forget Titles & Context** or change a tracker profile or browser endpoint. Both actions also clear cached results and remembered choices.
 
 For updates, Sparkle fetches Nuncid’s signed update feed and release archive from GitHub over HTTPS. These requests include no screenshots, OCR text, ticket content or system profiles. You can turn off automatic checks in **Settings → Updates**.
 
@@ -230,7 +234,7 @@ swift build
 open dist/Nuncid.app
 ```
 
-The packaging script stages `dist/Nuncid.app` outside SwiftPM's cleanable build directory. It derives the build number from Git history and, by default, applies a stable local designated requirement so the ad-hoc identity stays the same across rebuilds. macOS can still leave the Screen Recording switch on for a binary it no longer authorizes; Nuncid compares other windows' titles, then asks you to remove Nuncid and allow it again. Developer ID signing is what makes that grant follow an update. If the default SDK needs the SwiftUI macro plugin and the selected toolchain does not include it, tests and packaging build against the newest older SDK that still declares `@State` as a type. Xcode’s toolchain plugin keeps the default SDK. The package records whether it was signed locally or with Developer ID; signature verification is not presented as notarization.
+The packaging script stages `dist/Nuncid.app` outside SwiftPM's cleanable build directory. It derives the build number from Git history and, by default, applies a stable local designated requirement so the ad-hoc identity stays the same across rebuilds. macOS can still leave the Screen Recording switch on for a binary it no longer authorizes; Nuncid checks whether macOS exposes titles for other windows. If access is stale, it asks you to remove Nuncid and allow it again. Developer ID signing is what makes that grant follow an update. If the default SDK needs the SwiftUI macro plugin and the selected toolchain does not include it, tests and packaging build against the newest older SDK that still declares `@State` as a type. Xcode’s toolchain plugin keeps the default SDK. The package records whether it was signed locally or with Developer ID; signature verification is not presented as notarization.
 
 All menu-bar states use native monochrome template rendering: macOS chooses
 contrast for the current menu-bar background and menu highlighting. Hover and

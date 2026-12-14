@@ -28,7 +28,13 @@ struct LookupSourceSnapshot: Equatable {
     let windowBounds: CGRect?
     let windowTitle: String?
 
-    static func capture() -> LookupSourceSnapshot? {
+#if DEBUG
+    @MainActor private(set) static var captureCount = 0
+#endif
+    @MainActor static func capture() -> LookupSourceSnapshot? {
+#if DEBUG
+        captureCount += 1
+#endif
         guard let application = NSWorkspace.shared.frontmostApplication else { return nil }
         let processIdentifier = application.processIdentifier
         let window = windowInfo(for: processIdentifier)
@@ -103,7 +109,7 @@ enum LookupSourceLifecyclePolicy {
 @MainActor final class HoverCoordinator {
     private weak var appState: AppState?
     private let ocr = ScreenOCR()
-    private let resolver = TicketResolver()
+    private let resolver: TicketResolver
     private let evidencePlanner = TicketEvidencePlanner()
     private let overlay: OverlayController
     private lazy var exploration = ExplorationSession(ocr: ocr, resolver: resolver, planner: evidencePlanner, overlay: overlay)
@@ -119,6 +125,7 @@ enum LookupSourceLifecyclePolicy {
     private var menuTargetGeneration = 0
     init(appState: AppState) {
         self.appState = appState
+        resolver = TicketResolver()
 #if DEBUG
         overlay = OverlayController(allowsCapture: CommandLine.arguments.contains("--capture-live"))
 #else
@@ -174,6 +181,58 @@ enum LookupSourceLifecyclePolicy {
     }
 
 #if DEBUG
+    private init(testResolver: TicketResolver) {
+        resolver = testResolver
+        overlay = OverlayController(allowsCapture: false)
+    }
+
+    static func checkManualPrivacy() async -> [String] {
+        let suite = "NuncidSelfTests.Manual.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite),
+              let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main else {
+            return ["manual privacy fixture unavailable"]
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = Data([0, 7, 9])
+        defaults.set(history, forKey: "applicationResolutionHistoryV1")
+        let project = ProjectDescriptor(key: "SAMPLE", name: "Synthetic", aliases: [], tracker: .pma)
+        let directory = TrackerDirectory(connections: TrackerConnection.defaults, projects: [project], persists: false)
+        let ticket = TicketLine(key: "SAMPLE-42", state: "open", title: "Synthetic", source: Tracker.pma.rawValue)
+        let resolver = TicketResolver(lookupForTesting: { spec in
+            spec == .issue(tracker: .pma, key: ticket.key) ? ticket : nil
+        }, cacheSuiteForTesting: suite)
+        let coordinator = HoverCoordinator(testResolver: resolver)
+        let center = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+        coordinator.overlay.showExploration([], status: "Manual entry", near: center)
+        defer { coordinator.overlay.hide() }
+        let before = LookupSourceSnapshot.captureCount
+        coordinator.resolveDirect(project: project, number: 42, directory: directory, defaults: defaults)
+        await coordinator.editTask?.value
+        guard coordinator.overlay.selectedLine == ticket, LookupSourceSnapshot.captureCount == before,
+              defaults.data(forKey: "applicationResolutionHistoryV1") == history else {
+            return ["manual entry must resolve without window metadata or per-app history"]
+        }
+        let context = ResolutionContext.load(defaults: defaults)
+        guard context.lastSeenTracker == .pma, context.pmaProject == project.key,
+              PinnedTicketContext.load(defaults: defaults, fallback: context) == .init(project: project.key, number: 42) else {
+            return ["manual entry must remember the pinned key and confirmed route"]
+        }
+
+        // Exercise the same save and clear actions as the Trackers pane.
+        defaults.set(Data([1]), forKey: "resolutionCacheV1")
+        var clearing: Task<Void, Never>?
+        TrackerSetup(connections: []).apply(to: directory) {
+            clearing = coordinator.clearCache(defaults: defaults)
+        }
+        await clearing?.value
+        guard directory.connections.isEmpty, !coordinator.overlay.isVisible, coordinator.overlay.selectedLine == nil,
+              ["resolutionCacheV1", "applicationResolutionHistoryV1", "lastSeenTracker", "lastPMAProject",
+               "pinnedProject", "pinnedNumber"].allSatisfy({ defaults.object(forKey: $0) == nil }) else {
+            return ["changing trackers must clear cached titles, hints and old per-app history"]
+        }
+        return []
+    }
+
     static func checkTimers() -> [String] {
         let timers = InspectionTimers()
         var detection = DetectionMode()
@@ -239,9 +298,12 @@ enum LookupSourceLifecyclePolicy {
         publishDetectionState(activity: overlay.isSticky ? "Detection off · Pinned" : "Detection off")
     }
 
-    func clearCache() {
+    @discardableResult
+    func clearCache(defaults: UserDefaults = .standard) -> Task<Void, Never> {
         endExploration()
-        Task { await resolver.clearCache() }
+        overlay.forgetResults()
+        LearnedContextStore.clear(defaults: defaults)
+        return Task { await resolver.clearCache() }
     }
 
     func setPinShortcutLabel(_ label: String?) {
@@ -575,16 +637,16 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
-    private func resolveDirect(project: ProjectDescriptor, number: Int) {
+    private func resolveDirect(project: ProjectDescriptor, number: Int,
+                               directory: TrackerDirectory = .shared, defaults: UserDefaults = .standard) {
         notePinnedEditing()
         editTask?.cancel(); directGeneration += 1
         let generation = directGeneration
         let key = "\(project.key)-\(number)"
-        PinnedTicketContext(project: project.key, number: number).persist()
+        PinnedTicketContext(project: project.key, number: number).persist(defaults: defaults)
         overlay.setInput(key); appState?.activity = "Resolving \(key)…"
-        let trackers = TrackerDirectory.shared.routes(for: project.key, preferred: project.tracker, allowUndiscovered: true)
+        let trackers = directory.routes(for: project.key, preferred: project.tracker, allowUndiscovered: true)
         let plan = DirectEntryResolutionPlanner.plan(project: project.key, key: key, trackers: trackers)
-        let foreground = ForegroundApplicationContext.capture()
         editTask = Task {
             let matches = await resolver.resolve(plan)
             guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
@@ -592,13 +654,11 @@ enum LookupSourceLifecyclePolicy {
                case let .issue(tracker, _) = resolved.proposal.spec {
                 let line = resolved.line
                 overlay.replacePinnedResults(matches.map(\.line), selecting: line.key)
-                if matches.count == 1, let decision = plan.learningDecision(for: resolved.proposal, userConfirmed: true) {
-                    ResolutionHistoryStore.record(decision, bundleIdentifier: foreground?.bundleIdentifier)
-                }
                 if matches.count == 1 {
-                    var context = ResolutionContext.load(); context.saw(project: project.key, on: tracker)
+                    var context = ResolutionContext.load(defaults: defaults)
+                    context.saw(project: project.key, on: tracker, defaults: defaults)
                 }
-                PinnedTicketContext(project: project.key, number: number).persist()
+                PinnedTicketContext(project: project.key, number: number).persist(defaults: defaults)
                 appState?.activity = line.title
             } else {
                 overlay.showPinnedStatus("No real match for \(key)")

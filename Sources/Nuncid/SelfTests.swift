@@ -1423,24 +1423,16 @@ private actor ResolverConcurrencyProbe {
         }), denseReferences.contains(where: { $0.token.raw == "GLINT-19" }) else {
             fputs("self-test failed: version text must not become a visible ticket\n", stderr); exit(1)
         }
-        let historyProposal = CandidateProposal(
-            spec: .issue(tracker: .ppm, key: "GLINT-24"), score: 100,
-            reasons: [.init(code: "test", label: "test", weight: 100, strength: .strong)],
-            sourceOrder: 0, inferredProject: "GLINT", learningEligibility: .userConfirmation
-        )
-        ResolutionHistoryStore.record(
-            .init(proposal: historyProposal, basis: .userConfirmed),
-            bundleIdentifier: "at.example.editor", defaults: defaults,
-            now: Date(timeIntervalSince1970: 1_000)
-        )
+        let legacyHistory = Data([0xff, 0x00, 0x03])
+        defaults.set(legacyHistory, forKey: "applicationResolutionHistoryV1")
         var learnedContext = ResolutionContext.load(defaults: defaults)
         learnedContext.saw(project: "GLINT", on: .ppm, defaults: defaults)
-        guard ResolutionHistoryStore.load(defaults: defaults).entries.count == 1,
+        guard defaults.data(forKey: "applicationResolutionHistoryV1") == legacyHistory,
               defaults.string(forKey: "lastPPMProject") == "GLINT" else {
             fputs("self-test failed: learned context round-trip\n", stderr); exit(1)
         }
         LearnedContextStore.clear(defaults: defaults)
-        guard ResolutionHistoryStore.load(defaults: defaults).entries.isEmpty,
+        guard defaults.object(forKey: "applicationResolutionHistoryV1") == nil,
               defaults.object(forKey: "lastSeenTracker") == nil,
               defaults.object(forKey: "lastPPMProject") == nil,
               defaults.object(forKey: "lastPMAProject") == nil,

@@ -1,28 +1,9 @@
-import AppKit
-import CoreGraphics
 import Foundation
 
 struct ForegroundApplicationContext: Hashable, Sendable {
     let bundleIdentifier: String?
     let applicationName: String?
     let windowTitle: String?
-
-    /// Uses only the frontmost process and the title already exposed by CoreGraphics. It never
-    /// asks for Accessibility access and deliberately returns nil when the title is unavailable.
-    static func capture() -> ForegroundApplicationContext? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        let pid = app.processIdentifier
-        let windowTitle = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]])?
-            .first(where: {
-                ($0[kCGWindowOwnerPID as String] as? pid_t) == pid &&
-                ($0[kCGWindowLayer as String] as? Int) == 0
-            })?[kCGWindowName as String] as? String
-        return ForegroundApplicationContext(
-            bundleIdentifier: app.bundleIdentifier,
-            applicationName: app.localizedName,
-            windowTitle: windowTitle?.isEmpty == false ? windowTitle : nil
-        )
-    }
 }
 
 enum EvidenceStrength: Int, Hashable, Sendable {
@@ -197,36 +178,11 @@ struct WeightedHistorySignal: Hashable, Sendable {
     let weight: Int
 }
 
-enum ResolutionHistoryStore {
-    private static let defaultsKey = "applicationResolutionHistoryV1"
-
-    static func load(defaults: UserDefaults = .standard) -> ApplicationResolutionHistory {
-        guard let data = defaults.data(forKey: defaultsKey),
-              let value = try? JSONDecoder().decode(ApplicationResolutionHistory.self, from: data) else { return .init() }
-        return value
-    }
-
-    /// The caller must supply a policy decision from the plan. Merely resolving a candidate is
-    /// intentionally insufficient, which prevents ambiguous bare numbers from poisoning context.
-    static func record(
-        _ decision: ResolutionLearningDecision,
-        bundleIdentifier: String?,
-        defaults: UserDefaults = .standard,
-        now: Date = Date()
-    ) {
-        var history = load(defaults: defaults)
-        history.record(decision, bundleIdentifier: bundleIdentifier, now: now)
-        if let data = try? JSONEncoder().encode(history) { defaults.set(data, forKey: defaultsKey) }
-    }
-
-    static func clear(defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: defaultsKey)
-    }
-}
-
 enum LearnedContextStore {
     static func clear(defaults: UserDefaults = .standard) {
-        ResolutionHistoryStore.clear(defaults: defaults)
+        // Legacy per-app hints are never read or rewritten. Existing clear
+        // actions must still remove them, even if the data is undecodable.
+        defaults.removeObject(forKey: "applicationResolutionHistoryV1")
         ResolutionContext.clear(defaults: defaults)
         PinnedTicketContext.clear(defaults: defaults)
     }

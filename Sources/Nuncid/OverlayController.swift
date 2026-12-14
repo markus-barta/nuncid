@@ -1429,6 +1429,15 @@ private struct OverlayRootView: View {
         displayedLines = []; selectedIndex = 0; statusText = status; renderPinned(useSavedPosition: false)
     }
 
+    /// Closing normally preserves the current selection. Forget also releases
+    /// the hidden card's copy of the results and any lookup status.
+    func forgetResults() {
+        displayedLines = []
+        selectedIndex = 0
+        statusText = nil
+        syncViewState()
+    }
+
     func closePinned() {
         guard isSticky else { return }
         onPinStateChange?(false)
