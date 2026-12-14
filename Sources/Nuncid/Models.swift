@@ -279,6 +279,7 @@ enum CandidateSpec: Hashable, Sendable {
 enum PinnedInputEvent {
     case digits(String)
     case letters(String)
+    case hyphen
     case backspace
     case submit
     case escape
@@ -342,25 +343,58 @@ enum PanelPlacement {
 }
 
 struct PinnedEditState: Equatable {
-    enum Channel { case number, project, none }
+    enum Channel { case number, project, literal, none }
 
     var numberBuffer: String?
     var projectQuery = ""
     var projectBeforeQuery: String?
-    var hasInput: Bool { numberBuffer != nil || !projectQuery.isEmpty }
+    private(set) var literal: String?
+    // A project may auto-apply between typing its prefix and the hyphen.
+    // Keep only that raw prefix in the current edit, never the fuzzy result.
+    private var appliedPrefix = ""
+    var hasInput: Bool { literal != nil || numberBuffer != nil || !projectQuery.isEmpty }
+
+    var completeKey: (project: String, number: Int)? {
+        guard let literal, literal.utf8.count <= 32,
+              let value = TokenParser.parse([literal]).first, value.raw == literal,
+              case let .issueKey(project, number) = value.kind, number > 0 else { return nil }
+        return (project, number)
+    }
+
+    mutating func rememberAppliedPrefix(_ input: String) {
+        appliedPrefix = input
+    }
+
+    mutating func appendHyphen() {
+        if literal != nil { literal?.append("-"); return }
+        let prefix = projectQuery.isEmpty ? appliedPrefix + (numberBuffer ?? "") : projectQuery
+        clear()
+        literal = prefix.uppercased() + "-"
+    }
 
     mutating func appendDigits(_ value: String) {
-        projectQuery = ""; projectBeforeQuery = nil
+        if literal != nil { literal?.append(value); return }
+        if !projectQuery.isEmpty { projectQuery += value; return }
+        projectBeforeQuery = nil
         numberBuffer = (numberBuffer ?? "") + value
     }
 
     mutating func appendLetters(_ value: String, currentProject: String) {
+        if literal != nil { literal?.append(value.uppercased()); return }
         numberBuffer = nil
-        if projectQuery.isEmpty { projectBeforeQuery = currentProject }
+        if projectQuery.isEmpty {
+            projectBeforeQuery = currentProject
+            appliedPrefix = ""
+        }
         projectQuery += value
     }
 
     mutating func backspace() -> Channel {
+        if var text = literal {
+            text.removeLast()
+            literal = text.isEmpty ? nil : text
+            return .literal
+        }
         if !projectQuery.isEmpty {
             projectQuery.removeLast(); return .project
         }
@@ -370,7 +404,7 @@ struct PinnedEditState: Equatable {
         return .none
     }
 
-    mutating func clear() { numberBuffer = nil; projectQuery = ""; projectBeforeQuery = nil }
+    mutating func clear() { self = Self() }
 }
 
 struct ProjectDescriptor: Hashable, Identifiable, Codable, Sendable {
@@ -410,6 +444,10 @@ enum ProjectMatcher {
     }
 
     static func bestMatch(for rawQuery: String, projects: [ProjectDescriptor] = ProjectDescriptor.selectable, current: String? = nil) -> ProjectDescriptor? {
+        if rawQuery.contains(where: \.isNumber) {
+            let exact = rawQuery.uppercased()
+            return projects.first { $0.key == exact }
+        }
         let query = normalize(rawQuery)
         guard !query.isEmpty else { return projects.first(where: { $0.key == current }) ?? projects.first }
         return projects.max { lhs, rhs in

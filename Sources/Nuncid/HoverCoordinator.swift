@@ -96,6 +96,7 @@ enum LookupSourceLifecyclePolicy {
     private var detection = DetectionMode()
     private var detectionOrigin = NSEvent.mouseLocation
     private let timers = InspectionTimers()
+    private let entryDefaults: UserDefaults
     private var editState = PinnedEditState()
     private var editTask: Task<Void, Never>?
     private var directGeneration = 0
@@ -104,6 +105,7 @@ enum LookupSourceLifecyclePolicy {
     private var menuTargetClickMonitor: Any?
     private var menuTargetGeneration = 0
     init(appState: AppState) {
+        entryDefaults = .standard
         self.appState = appState
         resolver = TicketResolver()
 #if DEBUG
@@ -115,6 +117,7 @@ enum LookupSourceLifecyclePolicy {
         overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
         overlay.onClose = { [weak self] in self?.closePinned() }
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
+        overlay.onLeaveInput = { [weak self] in self?.editState.rememberAppliedPrefix("") }
         overlay.onSelectionChange = { [weak self] _ in self?.syncSelectionContext() }
         overlay.onExternalContentMayMove = { [weak self] in
             self?.exploration.externalContentMayMove()
@@ -169,7 +172,8 @@ enum LookupSourceLifecyclePolicy {
     }
 
 #if DEBUG
-    private init(testResolver: TicketResolver) {
+    private init(testResolver: TicketResolver, defaults: UserDefaults) {
+        entryDefaults = defaults
         resolver = testResolver
         overlay = OverlayController(allowsCapture: false)
     }
@@ -189,7 +193,7 @@ enum LookupSourceLifecyclePolicy {
         let resolver = TicketResolver(lookupForTesting: { spec in
             spec == .issue(tracker: .pma, key: ticket.key) ? ticket : nil
         }, cacheSuiteForTesting: suite)
-        let coordinator = HoverCoordinator(testResolver: resolver)
+        let coordinator = HoverCoordinator(testResolver: resolver, defaults: defaults)
         let center = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
         coordinator.overlay.showExploration([], status: "Manual entry", near: center)
         defer { coordinator.overlay.hide() }
@@ -238,7 +242,7 @@ enum LookupSourceLifecyclePolicy {
         let owners = [Tracker.ppm, .pma].map { ProjectDescriptor(key: "SHARED", name: "Synthetic", aliases: [], tracker: $0) }
         shared.replace(connections: TrackerConnection.defaults, projects: owners, persist: false)
         let requests = Requests()
-        let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await requests.read($0) }))
+        let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await requests.read($0) }), defaults: defaults)
         coordinator.overlay.showExploration([], status: "Paste", near: center)
         defer { coordinator.overlay.hide() }
         var expected: [CandidateSpec] = []
@@ -339,6 +343,91 @@ enum LookupSourceLifecyclePolicy {
         coordinator.applyPaste("OTHER-87", defaults: defaults)
         guard coordinator.editTask == nil, overlay.debugChoice == nil, await requests.sent == expected else {
             return ["without configured trackers manual entry must issue no requests"]
+        }
+        // Send the same events as the focused panel, keeping all reads in
+        // the request fixture and resolving timers at explicit boundaries.
+        let typed = [
+            ProjectDescriptor(key: "SAMPLE", name: "Synthetic", aliases: [], tracker: .ppm),
+            ProjectDescriptor(key: "S2", name: "Second", aliases: [], tracker: .pma),
+            ProjectDescriptor(key: "OTHER", name: "Other", aliases: [], tracker: .pma)
+        ]
+        shared.replace(connections: TrackerConnection.defaults, projects: typed + owners, persist: false)
+        coordinator.handleInput(.paste("OTHER-3"))
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .pma, key: "OTHER-3"))
+        guard overlay.selectedLine?.key == "OTHER-3" else { return ["typed entry fixture missing previous result"] }
+        for letter in "sample" { coordinator.handleInput(.letters(String(letter))) }
+        guard let fuzzyTimer = coordinator.editTask else { return ["missing project pause"] }
+        coordinator.handleInput(.hyphen)
+        coordinator.handleInput(.digits("4"))
+        guard fuzzyTimer.isCancelled, coordinator.editTask == nil, overlay.debugInput == "SAMPLE-4" else {
+            return ["a literal key must cancel fuzzy completion and wait for Return"]
+        }
+        await fuzzyTimer.value
+        coordinator.handleInput(.digits("2"))
+        guard overlay.debugKeyHint == .submit, overlay.debugInput == "SAMPLE-42", await requests.sent == expected else {
+            return ["no partial lookups during literal entry"]
+        }
+        coordinator.handleInput(.submit)
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .ppm, key: "SAMPLE-42"))
+        guard await requests.sent == expected, overlay.selectedLine?.key == "SAMPLE-42" else {
+            return ["a literal key may never reuse the previous project's tracker or digits"]
+        }
+
+        coordinator.handleInput(.letters("other"))
+        // Simulate the pause winning the race with a hyphen, then type
+        // digits slowly. Only the original number may be used for the shortcut.
+        coordinator.commitEditing(automatic: true)
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .pma, key: "OTHER-42"))
+        coordinator.handleInput(.hyphen)
+        coordinator.handleInput(.digits("9"))
+        coordinator.commitEditing(automatic: true)
+        coordinator.handleInput(.digits("0"))
+        guard overlay.debugInput == "OTHER-90", coordinator.editTask == nil, await requests.sent == expected else {
+            return ["retain the typed prefix across an automatic project switch"]
+        }
+        coordinator.handleInput(.submit)
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .pma, key: "OTHER-90"))
+        coordinator.handleInput(.letters("s"))
+        coordinator.handleInput(.digits("2"))
+        coordinator.handleInput(.hyphen)
+        coordinator.handleInput(.digits("1"))
+        coordinator.handleInput(.backspace)
+        coordinator.handleInput(.submit)
+        guard coordinator.editTask == nil, overlay.debugKeyHint == .incomplete, await requests.sent == expected else {
+            return ["incomplete literal key cannot fall through to a number"]
+        }
+        coordinator.handleInput(.digits("123"))
+        coordinator.handleInput(.submit)
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .pma, key: "S2-123"))
+        coordinator.handleInput(.letters("shared"))
+        coordinator.handleInput(.hyphen)
+        coordinator.handleInput(.digits("91"))
+        coordinator.handleInput(.submit)
+        guard overlay.debugChoice?.options == [.ppm, .pma], coordinator.editTask == nil else {
+            return ["a complete typed key must respect tracker choice"]
+        }
+        coordinator.handleInput(.escape)
+        coordinator.handleInput(.letters("sample"))
+        guard let cancelled = coordinator.editTask else { return ["missing backspace timer"] }
+        coordinator.handleInput(.backspace)
+        guard let replacement = coordinator.editTask else { return ["missing replacement preview"] }
+        coordinator.handleInput(.escape)
+        await cancelled.value
+        await replacement.value
+        coordinator.handleInput(.letters("other"))
+        coordinator.handleInput(.hyphen)
+        coordinator.handleInput(.hyphen)
+        coordinator.handleInput(.digits("5"))
+        coordinator.handleInput(.submit)
+        coordinator.handleInput(.escape)
+        guard cancelled.isCancelled, replacement.isCancelled, coordinator.editTask == nil, !coordinator.editState.hasInput,
+              overlay.debugInput == nil, overlay.selectedLine?.key == "S2-123", await requests.sent == expected else {
+            return ["a cancelled or malformed edit must leave the previous result intact"]
         }
         return []
     }
@@ -613,15 +702,16 @@ enum LookupSourceLifecyclePolicy {
     private var currentProject: String {
         get {
             if let (project, _) = overlay.selectedLine.flatMap({ Self.projectAndNumber(from: $0.key) }) { return project }
-            return PinnedTicketContext.load().project
+            return PinnedTicketContext.load(defaults: entryDefaults, fallback: .load(defaults: entryDefaults)).project
         }
         set {
-            var context = PinnedTicketContext.load(); context.project = newValue; context.persist()
+            var context = PinnedTicketContext.load(defaults: entryDefaults, fallback: .load(defaults: entryDefaults))
+            context.project = newValue; context.persist(defaults: entryDefaults)
         }
     }
     private var currentNumber: Int? {
         if let (_, number) = overlay.selectedLine.flatMap({ Self.projectAndNumber(from: $0.key) }) { return number }
-        return PinnedTicketContext.load().number
+        return PinnedTicketContext.load(defaults: entryDefaults, fallback: .load(defaults: entryDefaults)).number
     }
 
     private func syncSelectionContext() {
@@ -638,59 +728,71 @@ enum LookupSourceLifecyclePolicy {
         switch event {
         case let .digits(value):
             editState.appendDigits(value)
-            overlay.setInput("\(currentProject)-\(editState.numberBuffer ?? "")")
-            scheduleResolve(after: 0.25)
         case let .letters(value):
             editState.appendLetters(value, currentProject: currentProject)
-            previewProjectAndSchedule()
+        case .hyphen:
+            editState.appendHyphen()
         case .backspace:
-            switch editState.backspace() {
-            case .project:
-                previewProjectAndSchedule()
-            case .number:
-                let value = editState.numberBuffer ?? ""
-                overlay.setInput(value.isEmpty ? nil : "\(currentProject)-\(value)")
-                if !value.isEmpty { scheduleResolve(after: 0.25) }
-            case .none:
-                break
-            }
+            guard editState.backspace() != .none else { return }
         case .submit:
             editTask?.cancel(); commitEditing()
+            return
         case .escape:
             escapeInspection()
+            return
         case let .paste(value):
-            applyPaste(value)
+            applyPaste(value, defaults: entryDefaults)
+            return
         }
+        previewEditing()
     }
 
-    private func previewProjectAndSchedule() {
+    private func previewEditing() {
         editTask?.cancel()
-        guard !editState.projectQuery.isEmpty else { overlay.setInput(nil); return }
-        let match = ProjectMatcher.bestMatch(for: editState.projectQuery, current: currentProject)
-        overlay.setInput(editState.projectQuery, projectPreview: match?.key)
-        scheduleResolve(after: 0.32)
+        editTask = nil
+        if let literal = editState.literal {
+            // An explicit key waits for Return. A pause between digits must
+            // never send half a key or fall back to the previous project.
+            overlay.setInput(literal, keyHint: editState.completeKey == nil ? .incomplete : .submit)
+        } else if !editState.projectQuery.isEmpty {
+            let match = ProjectMatcher.bestMatch(for: editState.projectQuery, current: currentProject)
+            overlay.setInput(editState.projectQuery, projectPreview: match?.key)
+            scheduleResolve(after: 0.32)
+        } else if let value = editState.numberBuffer, !value.isEmpty {
+            overlay.setInput("\(currentProject)-\(value)")
+            scheduleResolve(after: 0.25)
+        } else {
+            overlay.setInput(nil)
+        }
     }
 
     private func scheduleResolve(after delay: TimeInterval) {
-        editTask?.cancel()
+        let generation = directGeneration
         editTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { self?.commitEditing() }
+            guard !Task.isCancelled, let self, generation == directGeneration else { return }
+            commitEditing(automatic: true)
         }
     }
 
-    private func commitEditing() {
+    private func commitEditing(automatic: Bool = false) {
+        if editState.literal != nil {
+            guard !automatic, let key = editState.completeKey else { return }
+            resolveDirect(project: key.project, number: key.number, defaults: entryDefaults)
+            return
+        }
         if !editState.projectQuery.isEmpty {
-            guard let match = ProjectMatcher.bestMatch(for: editState.projectQuery, current: currentProject) else { return }
+            let query = editState.projectQuery
+            guard let match = ProjectMatcher.bestMatch(for: query, current: currentProject) else { return }
             let number = currentNumber
             editState.clear()
-            if let number { resolveDirect(project: match.key, number: number) }
+            if let number { resolveDirect(project: match.key, number: number, defaults: entryDefaults) }
             else { currentProject = match.key; overlay.setInput(match.key) }
+            if automatic, query.utf8.count <= 12 { editState.rememberAppliedPrefix(query) }
             return
         }
         guard let numberBuffer = editState.numberBuffer, let number = Int(numberBuffer), number > 0 else { return }
-        resolveDirect(project: currentProject, number: number, continuingNumber: true)
+        resolveDirect(project: currentProject, number: number, continuingNumber: true, defaults: entryDefaults)
     }
 
     private func applyPaste(_ raw: String, defaults: UserDefaults = .standard) {

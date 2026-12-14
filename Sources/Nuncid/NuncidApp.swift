@@ -711,6 +711,9 @@ enum AutomatedWindowProbe {
             if CommandLine.arguments.contains("--overlay-header-context-probe") {
                 overlay.setInput("HAUSVERW", projectPreview: "HAUSVERW")
             }
+            if CommandLine.arguments.contains("--overlay-typed-key-probe") {
+                overlay.setInput("SAMPLE2-42", keyHint: .submit)
+            }
             if CommandLine.arguments.contains("--overlay-tracker-choice-probe") {
                 if CommandLine.arguments.contains("--overlay-choice-light-probe") {
                     NSApp.appearance = NSAppearance(named: .aqua)
