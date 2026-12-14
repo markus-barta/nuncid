@@ -1081,7 +1081,10 @@ private final class ExplorationMarkerView: NSView {
         let slow = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay)
         failures += slow.checkSlowReads(near: center)
         failures += overlay.checkBackgroundRefresh(near: center)
-        failures += overlay.checkLocalInput(near: center)
+        let suite = "NuncidSelfTests.CardInput.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return failures + ["missing card input fixture"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        failures += OverlayController(windowDefaults: defaults).checkLocalInput(near: center)
         // Both synthetic displays stay inside the chosen probe screen. Offset and
         // negative desktop geometry is covered without windows in ExplorationDisplayChecks.
         let firstFrame = CGRect(x: frame.minX, y: frame.minY, width: frame.width / 2, height: frame.height)

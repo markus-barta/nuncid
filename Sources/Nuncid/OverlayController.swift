@@ -1284,13 +1284,13 @@ private struct OverlayContent: View {
                     .clipped()
                 HStack(spacing: 6) {
                     Text("Zoom").font(.caption2).foregroundStyle(.secondary)
-                    GhostNavigationButton(systemName: "minus", label: "Zoom out", enabled: zoomPercent > 30) { onZoom(-1) }
+                    GhostNavigationButton(systemName: "minus", label: "Zoom out (⌘−)", enabled: zoomPercent > 30) { onZoom(-1) }
                     Button("\(zoomPercent)%") { onZoom(0) }
                         .buttonStyle(.plain).font(.caption.monospacedDigit())
                         .frame(width: 42, height: 24)
-                        .help("Reset zoom to 100%")
+                        .help("Reset zoom to 100% (⌘0)")
                         .accessibilityLabel("Zoom \(zoomPercent) percent; reset to 100 percent")
-                    GhostNavigationButton(systemName: "plus", label: "Zoom in", enabled: zoomPercent < 300) { onZoom(1) }
+                    GhostNavigationButton(systemName: "plus", label: "Zoom in (⌘+)", enabled: zoomPercent < 300) { onZoom(1) }
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .measureForCardProbe("zoom")
@@ -1649,7 +1649,8 @@ private struct OverlayRootView: View {
     private var opacityAnimation: Task<Void, Never>?
     private var isPositioningProgrammatically = false
     private var anchorNextFrameToTopRight = false
-    private var zoom = InspectionZoom.load()
+    private let windowDefaults: UserDefaults
+    private var zoom: InspectionZoom
     private var presentationPreferences = PresentationPreferences.load()
     private var interactionPreferences = PopupInteractionPreferences.load()
     private(set) var isSticky = false
@@ -1692,6 +1693,7 @@ private struct OverlayRootView: View {
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
     /// Call the exact closure handed to AppKit. No system events are posted.
     func checkLocalInput(near point: CGPoint) -> [String] {
+        guard windowDefaults !== UserDefaults.standard else { return ["input test requires isolated preferences"] }
         let saved = onInput, originalPaste = readPaste
         var reads = 0
         readPaste = { reads += 1; return "SAMPLE-42" }
@@ -1719,10 +1721,37 @@ private struct OverlayRootView: View {
               let next = key(125, "\u{F701}"), let tab = key(48, "\t"), let quit = key(12, "q", .command),
               let unrelated = key(0, "a", window: 0), a.window === panel else { return ["missing local key fixture"] }
         guard let paste = key(9, "v", .command), let otherPaste = key(9, "v", .command, window: 0),
-              !panel.isKeyWindow, localEvent(a) === a, localEvent(paste) === paste,
+              let plus = key(24, "+", [.command, .shift]), let direct = key(30, "+", .command),
+              let equal = key(24, "=", .command), let minus = key(27, "-", [.command, .capsLock]),
+              let reset = key(29, "0", .command), let keypad = key(82, "0", [.command, .numericPad]),
+              !panel.isKeyWindow, localEvent(plus) === plus, localEvent(a) === a, localEvent(paste) === paste,
               reads == 0, entries.isEmpty else { return ["inactive card consumed a key or read the clipboard"] }
         panel.makeKeyAndOrderFront(nil)
         guard panel.isKeyWindow, debugOnProbeDisplay else { return ["missing focused card for input test"] }
+        let editor = NSTextView(frame: .zero)
+        panel.contentView?.addSubview(editor)
+        guard panel.makeFirstResponder(editor), localEvent(plus) === plus, panel.makeFirstResponder(nil) else {
+            return ["a text editor lost its own zoom command"]
+        }
+        editor.removeFromSuperview()
+        guard let other = key(24, "+", .command, window: 0), localEvent(other) === other,
+              let system = key(27, "-", [.command, .option]), localEvent(system) === system,
+              let control = key(29, "0", [.command, .control]), localEvent(control) === control,
+              zoom.percent == 100, windowDefaults.object(forKey: InspectionZoom.key) == nil else {
+            return ["zoom consumed another command or changed settings without focus"]
+        }
+        pin()
+        setInput("SAMPLE-42", keyHint: .submit)
+        let frame = panel.frame
+        guard localEvent(minus) == nil, zoom.percent == 90,
+              abs(frame.maxX - panel.frame.maxX) < 1, abs(frame.maxY - panel.frame.maxY) < 1,
+              localEvent(plus) == nil, zoom.percent == 100, localEvent(direct) == nil, zoom.percent == 110,
+              localEvent(keypad) == nil, zoom.percent == 100, localEvent(equal) == nil, zoom.percent == 110,
+              InspectionZoom.load(defaults: windowDefaults) == zoom, debugInput == "SAMPLE-42",
+              debugOnProbeDisplay, panel.isKeyWindow, entries.isEmpty, reads == 0 else {
+            return ["focused zoom lost the draft, focus, anchor or saved percentage"]
+        }
+        setInput(nil)
         for event in [a, dash, digit, delete, submit, esc] {
             guard localEvent(event) == nil else { return ["handled key returned to AppKit"] }
         }
@@ -1762,6 +1791,10 @@ private struct OverlayRootView: View {
         guard chooseTracker(for: "SAMPLE-42", options: [.ppm, .pma], verified: true, completion: {
             if let tracker = $0 { choices.append(tracker) }
         }), let pending = debugChoice else { return ["missing pending tracker choice"] }
+        guard localEvent(reset) == nil, zoom.percent == 100, debugChoice?.id == pending.id,
+              debugChoice?.highlighted == pending.highlighted, choices.isEmpty else {
+            return ["zoom reset disturbed a pending tracker choice"]
+        }
         for chord in unrelatedChords {
             for caps in [NSEvent.ModifierFlags(), .capsLock] {
                 for repeated in [false, true] {
@@ -1782,8 +1815,15 @@ private struct OverlayRootView: View {
               localEvent(releaseReturn) === releaseReturn, debugChoice?.highlighted == 1, localEvent(submit) == nil,
               choices == [.pma], entries == expected else { return ["picker must own scroll and handle selection once"] }
         hide()
-        guard localEvent(a) === a, localEvent(scroll) === scroll, localEvent(paste) === paste, reads == 6, entries == expected else {
+        guard localEvent(plus) === plus, localEvent(a) === a, localEvent(scroll) === scroll,
+              localEvent(paste) === paste, reads == 6, entries == expected else {
             return ["hidden card intercepted an event"]
+        }
+        configurePermissionGuide(ScreenRecordingPermissionFlow(granted: false, appURL: nil))
+        showExploration([], status: "Ready", near: point)
+        panel.makeKeyAndOrderFront(nil)
+        guard panel.isKeyWindow, requiresPermissionGuide, localEvent(plus) === plus, zoom.percent == 100 else {
+            return ["zoom intercepted a key in the permission guide"]
         }
         return []
     }
@@ -1949,7 +1989,9 @@ private struct OverlayRootView: View {
     }
 #endif
 
-    init(allowsCapture: Bool = false) {
+    init(allowsCapture: Bool = false, windowDefaults: UserDefaults = .standard) {
+        self.windowDefaults = windowDefaults
+        zoom = InspectionZoom.load(defaults: windowDefaults)
         panel = FocusablePanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         super.init()
 #if DEBUG
@@ -2073,8 +2115,10 @@ private struct OverlayRootView: View {
 #endif
 
     private func changeZoom(_ steps: Int) {
-        zoom = steps == 0 ? InspectionZoom() : zoom.changed(by: steps)
-        zoom.persist()
+        let next = steps == 0 ? InspectionZoom() : zoom.changed(by: steps)
+        guard next != zoom else { return }
+        zoom = next
+        zoom.persist(defaults: windowDefaults)
         anchorNextFrameToTopRight = panel.isVisible
         renderInspection()
     }
@@ -2431,6 +2475,20 @@ private struct OverlayRootView: View {
         guard event.window === panel else { return event }
         guard panel.isKeyWindow, !(panel.firstResponder is NSTextView) else { return event }
         guard event.type == .keyDown else { return event }
+        if event.modifierFlags.contains(.command) {
+            // Use the produced symbol, not US key positions. Shift can be
+            // required for plus on one keyboard, or zero on another.
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad])
+            if flags == .command || flags == [.command, .shift] {
+                switch event.charactersIgnoringModifiers {
+                case "+": changeZoom(1); return nil
+                case "=" where flags == .command: changeZoom(1); return nil
+                case "-": changeZoom(-1); return nil
+                case "0": changeZoom(0); return nil
+                default: break
+                }
+            }
+        }
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "v" {
             // A paste can start a tracker lookup. Other Command-V chords
             // belong to the responder chain, even during tracker selection.
@@ -2608,7 +2666,7 @@ private struct OverlayRootView: View {
     private func screenID(_ screen: NSScreen) -> String { String((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0) }
     private func savedOrigin(for screen: NSScreen, size: CGSize) -> CGPoint {
         let key = "pinnedOrigin.\(screenID(screen))"
-        if let value = UserDefaults.standard.string(forKey: key) {
+        if let value = windowDefaults.string(forKey: key) {
             let parts = value.split(separator: ",").compactMap { Double($0) }
             if parts.count == 2 { return PanelPlacement.clamped(origin: CGPoint(x: parts[0], y: parts[1]), size: size, visibleFrame: screen.visibleFrame) }
         }
@@ -2616,6 +2674,6 @@ private struct OverlayRootView: View {
     }
     private func savePinnedOrigin() {
         guard let screen = panel.screen else { return }
-        UserDefaults.standard.set("\(panel.frame.origin.x),\(panel.frame.origin.y)", forKey: "pinnedOrigin.\(screenID(screen))")
+        windowDefaults.set("\(panel.frame.origin.x),\(panel.frame.origin.y)", forKey: "pinnedOrigin.\(screenID(screen))")
     }
 }
