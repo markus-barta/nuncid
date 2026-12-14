@@ -317,6 +317,11 @@ import SwiftUI
         #endif
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: captureHeight), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Nuncid Settings"
+#if DEBUG
+        if CommandLine.arguments.contains("--settings-capture-probe") {
+            window.appearance = NSAppearance(named: CommandLine.arguments.contains("--settings-dark-probe") ? .darkAqua : .aqua)
+        }
+#endif
         window.titlebarSeparatorStyle = .line
         window.minSize = NSSize(width: 760, height: 650)
         window.isReleasedWhenClosed = false
@@ -930,7 +935,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .scanning: return "Scanning"
+        case .scanning: return "Detection"
         case .markers: return "Detection Frames"
         case .pinned: return "Pinned Card"
         case .appearance: return "Appearance"
@@ -956,7 +961,12 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @ObservedObject var state: AppState
+    @ObservedObject private var permissionFlow: ScreenRecordingPermissionFlow
     @State private var selection: SettingsPane = .scanning
+    @State private var confirmDetectionReset = false
+    private static let defaultShortcutConflict = PreferenceFeedback.problem(
+        "Pinned Card uses \(HotKey.inspect.label). Change its shortcut before restoring detection defaults."
+    )
     @FocusState private var historyFocused: Bool
     @State private var recorderFeedback: PreferenceFeedback?
     @State private var cacheCleared = false
@@ -971,7 +981,12 @@ struct SettingsView: View {
 
     init(state: AppState) {
         self.state = state
+        self.permissionFlow = state.permissionFlow
 #if DEBUG
+        if CommandLine.arguments.contains("--settings-capture-probe"),
+           CommandLine.arguments.contains("--settings-conflict-probe") {
+            _recorderFeedback = State(initialValue: Self.defaultShortcutConflict)
+        }
         if CommandLine.arguments.contains("--settings-appearance-probe") { _selection = State(initialValue: .appearance) }
         else if CommandLine.arguments.contains("--settings-pinned-probe") { _selection = State(initialValue: .pinned) }
         else if CommandLine.arguments.contains("--settings-markers-probe") { _selection = State(initialValue: .markers) }
@@ -1009,7 +1024,10 @@ struct SettingsView: View {
 
             VStack(spacing: 4) {
                 ForEach(SettingsPane.allCases) { pane in
-                    Button { selection = pane } label: {
+                    Button {
+                        if selection != pane { recorderFeedback = nil }
+                        selection = pane
+                    } label: {
                         Label(pane.title, systemImage: pane.icon)
                             .font(.body.weight(selection == pane ? .semibold : .regular))
                             .symbolRenderingMode(.hierarchical)
@@ -1163,44 +1181,86 @@ struct SettingsView: View {
         }
     }
 
+    private var detectionStatus: String {
+        guard state.hoverScanningEnabled else { return "Off" }
+        return permissionFlow.captureAllowed ? "On" : "Paused"
+    }
+
+    private var detectionHint: String {
+        if state.hoverScanningEnabled && permissionFlow.needsGuidance {
+            return "\(permissionFlow.blockedStatus). See Privacy for help."
+        }
+        if state.inspectHotKey == nil || state.hotKeyError != nil {
+            return "Click the menu bar icon to start or stop detection."
+        }
+        return "Click the menu bar icon or use your shortcut to start or stop detection."
+    }
+
     private var scanningPage: some View {
-        SettingsPage(title: "Detection", subtitle: "Click the menu icon or use the activation shortcut to toggle detection. ON keeps the inspection window visible.") {
+        SettingsPage(title: "Detection", subtitle: detectionHint, status: detectionStatus) {
             SettingsCard(padding: 0) {
-                shortcutRow(icon: "cursorarrow.rays", title: "Activation shortcut", subtitle: "Toggle detection on or off. OFF keeps a pinned window.", hotKey: $state.inspectHotKey, forbidden: state.pinHotKey)
+                VStack(alignment: .leading, spacing: 0) {
+                    shortcutRow(icon: "cursorarrow.rays", title: "Activation shortcut",
+                                subtitle: "Pinned cards stay open when detection stops.",
+                                hotKey: $state.inspectHotKey, forbidden: state.pinHotKey)
+                    settingsFeedback
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding([.horizontal, .bottom], 16)
+                }
             }
 
             SettingsCard {
-                SettingsCardHeader(icon: "cursorarrow.motionlines", title: "Persistent detection", subtitle: "The menu icon waits for content without a timeout. Sleep or permission loss pauses detection, not your ON intent.")
-                Stepper("Hover delay: \(state.explorationPreferences.hoverMilliseconds) ms", value: $state.explorationPreferences.hoverMilliseconds, in: 0...500, step: 25)
-                Text("Hovering prioritizes a pending ID and opens its cached card after this short delay.").font(.caption).foregroundStyle(.secondary)
-                Divider()
-                Stepper("Parallel lookups: \(state.explorationPreferences.parallelLookups)", value: $state.explorationPreferences.parallelLookups, in: 1...5)
-                Text("Unchecked and checking IDs share gray dashes; unmatched IDs are dark gray with a diagonal; matches are green. Customize these in Detection Frames.").font(.caption).foregroundStyle(.secondary)
-                Divider()
-                Toggle("Refresh when source window changes", isOn: $state.explorationPreferences.refreshOnSourceWindowChanges)
-                Text("Off by default to keep detection steady in live terminals and text UIs. Turn on to rescan automatically when the source window or its title changes. Scrolling still refreshes markers; toggle detection off and on for a fresh scan.").font(.caption).foregroundStyle(.secondary)
-            }
-
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "sparkles").foregroundStyle(.tint).font(.title3)
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("Your setup").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    setupRow("Behavior", "Persistent ON/OFF toggle")
-                    setupRow("Shortcut", state.inspectHotKey?.label ?? "Not set")
-                    setupRow("Session", state.hoverScanningEnabled ? "Exploring" : "Idle")
-                    setupRow("Navigation", "Scroll matches and pending IDs; ⌥ also retries misses")
+                settingsRow("Hover delay", detail: "How long to point at an ID before its card opens.") {
+                    Stepper(value: $state.explorationPreferences.hoverMilliseconds, in: 0...500, step: 25) {
+                        Text("\(state.explorationPreferences.hoverMilliseconds) ms").monospacedDigit()
+                    }
+                    .accessibilityLabel("Hover delay")
+                    .accessibilityValue("\(state.explorationPreferences.hoverMilliseconds) milliseconds")
                 }
-                Spacer()
+                Divider()
+                settingsRow("Parallel lookups", detail: "How many requests can run at once across your trackers.") {
+                    Stepper(value: $state.explorationPreferences.parallelLookups, in: 1...5) {
+                        Text("\(state.explorationPreferences.parallelLookups)").monospacedDigit()
+                    }
+                    .accessibilityLabel("Parallel lookups")
+                    .accessibilityValue("\(state.explorationPreferences.parallelLookups)")
+                }
+                Divider()
+                settingsRow("Refresh when the source window changes",
+                            detail: "Rescan when you switch windows or the title changes. Leave this off for busy terminals. Scrolling still refreshes markers.") {
+                    Toggle("Refresh when the source window changes", isOn: $state.explorationPreferences.refreshOnSourceWindowChanges)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }
             }
-            .padding(15)
-            .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 11))
-            .accessibilityElement(children: .combine)
 
-            settingsFeedback
+            VStack(alignment: .leading, spacing: 8) {
+                Label("After turning detection on, move from the menu bar onto the window to scan.", systemImage: "cursorarrow.motionlines")
+                Label("Scroll through results. Hold Option while scrolling to retry missed IDs.", systemImage: "computermouse")
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+
             HStack {
-                Text("Changes apply immediately—there is no Save button.").font(.caption).foregroundStyle(.secondary)
+                Text("Changes apply immediately.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Restore Activation Defaults") { state.resetActivation(); recorderFeedback = .success("Activation defaults restored.") }
+                Button("Restore Detection Defaults…") {
+                    if NuncidPreferences.shortcutsConflict(inspect: .inspect, pin: state.pinHotKey) {
+                        recorderFeedback = Self.defaultShortcutConflict
+                    } else {
+                        confirmDetectionReset = true
+                    }
+                }
+                .disabled(state.inspectHotKey == .inspect && state.activationPreferences == .defaults
+                          && state.explorationPreferences == ExplorationPreferences())
+                .alert("Restore detection defaults?", isPresented: $confirmDetectionReset) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Restore Defaults") {
+                        state.resetActivation()
+                        recorderFeedback = .success("Detection defaults restored.")
+                    }
+                } message: {
+                    Text("The shortcut will return to \(HotKey.inspect.label). Activation, hover delay, parallel lookups and window refresh will return to their defaults.")
+                }
             }
         }
     }
@@ -1233,7 +1293,7 @@ struct SettingsView: View {
                     interactionHint("Esc", "Clear input, otherwise detection off")
                 }
                 Divider()
-                appearanceRow("Scroll from anywhere", detail: "Hold this modifier to browse results. Magnified overflow scrolls natively; the header and arrow buttons always navigate results.") {
+                settingsRow("Scroll from anywhere", detail: "Hold this modifier to browse results. Magnified overflow scrolls natively; the header and arrow buttons always navigate results.") {
                     Picker("Global scroll modifier", selection: $state.popupInteractionPreferences.scrollModifier) {
                         ForEach(PopupScrollModifier.allCases) { modifier in
                             Text("\(modifier.symbol) \(modifier.title)").tag(modifier)
@@ -1257,7 +1317,7 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity)
 
             SettingsCard {
-                appearanceRow("Visible neighbors", detail: "Shows prior and next wheel destinations around the fixed primary card.") {
+                settingsRow("Visible neighbors", detail: "Shows prior and next wheel destinations around the fixed primary card.") {
                     HStack(spacing: 8) {
                         Text("\(state.presentationPreferences.alternativePreviews)").font(.body.monospacedDigit()).frame(width: 20)
                         Stepper("Visible neighbors", value: $state.presentationPreferences.alternativePreviews, in: 0...6).labelsHidden()
@@ -1343,12 +1403,16 @@ struct SettingsView: View {
 
     @ViewBuilder private var settingsFeedback: some View {
         if let feedback = PreferenceFeedback.resolved(local: recorderFeedback, globalError: state.hotKeyError) {
-            Label(feedback.message, systemImage: feedback.severity == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.callout)
-                .foregroundStyle(feedback.severity == .success ? Color.green : Color.orange)
+            Label {
+                Text(feedback.message)
+            } icon: {
+                Image(systemName: feedback.severity == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(feedback.severity == .success ? Color.green : Color.orange)
+            }
+            .font(.callout)
         } else {
-            Text("Click the shortcut, press a new combination, or press Delete to clear it. Esc keeps the current value.")
-                .font(.caption).foregroundStyle(.secondary)
+            Text("Click the shortcut, then press new keys. Delete clears it. Esc cancels.")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -1371,20 +1435,11 @@ struct SettingsView: View {
         .padding(16)
     }
 
-    private func setupRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Circle().fill(Color.accentColor).frame(width: 5, height: 5)
-            Text(label).foregroundStyle(.secondary)
-            Text(value).fontWeight(.semibold)
-        }
-        .font(.callout)
-    }
-
-    private func appearanceRow<Content: View>(_ title: String, detail: String, @ViewBuilder control: () -> Content) -> some View {
+    private func settingsRow<Content: View>(_ title: String, detail: String, @ViewBuilder control: () -> Content) -> some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).fontWeight(.medium)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(detail).font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 10)
             control()
@@ -1438,12 +1493,22 @@ struct SettingsView: View {
 private struct SettingsPage<Content: View>: View {
     let title: String
     let subtitle: String
+    var status: String? = nil
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.largeTitle.weight(.bold))
+                HStack(spacing: 10) {
+                    Text(title).font(.largeTitle.weight(.bold))
+                    if let status {
+                        Text(status)
+                            .font(.callout.weight(.semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 3)
+                            .background(.quaternary, in: Capsule())
+                            .accessibilityLabel("\(title) \(status)")
+                    }
+                }
                 Text(subtitle).font(.title3).foregroundStyle(.secondary)
             }
             ScrollView {
