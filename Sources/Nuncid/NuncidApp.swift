@@ -820,9 +820,11 @@ enum AutomatedWindowProbe {
                     NSApp.appearance = NSAppearance(named: .aqua)
                 }
                 let changed = CommandLine.arguments.contains("--overlay-changed-owner-probe")
-                let options: [Tracker] = changed ? [.pma] : minimumStress
-                    ? [Tracker(rawValue: String(repeating: "long-name-", count: 6))!, .pma, .ppm] : [.ppm, .pma]
-                overlay.chooseTracker(for: "SAMPLE-42", options: options, verified: !minimumStress) { _ in }
+                let long = Tracker(rawValue: String(repeating: "W", count: 64))!
+                let key = minimumStress ? "LONGPROJECT1-\(Int.max)" : "SAMPLE-42"
+                let options: [Tracker] = changed ? [.pma] : minimumStress ? [long, .pma, .ppm] : [.ppm, .pma]
+                overlay.chooseTracker(for: key, options: options, verified: changed || !minimumStress,
+                                      previousTracker: changed ? (minimumStress ? long : .ppm) : nil) { _ in }
                 if CommandLine.arguments.contains("--overlay-choice-highlight-probe") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { _ = overlay.debugChoiceKey(126) }
                 }

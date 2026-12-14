@@ -1715,9 +1715,9 @@ enum LookupSourceLifecyclePolicy {
             activity.status(status)
         case let .choose(options, verified):
             let connections = directory.connections
-            let prompt = "Choose a tracker for \(key)"
+            let prompt = options.count == 1 ? "Confirm tracker for \(key)" : "Choose a tracker for \(key)"
             let presented = overlay.chooseTracker(for: key, options: options, verified: verified,
-                                                   replacingProject: replacingProject) { [weak self] tracker in
+                                                   replacingProject: replacingProject, previousTracker: previous) { [weak self] tracker in
                 guard let self else { return }
                 guard let tracker else {
                     editState.endContinuation()

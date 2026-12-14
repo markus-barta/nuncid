@@ -692,6 +692,7 @@ struct TrackerChoice {
     let options: [Tracker]
     let verified: Bool
     var replacingProject: String?
+    var previousTracker: Tracker?
     var highlighted: Int?
     let answer: (UUID, Tracker?) -> Void
 
@@ -712,12 +713,32 @@ struct TrackerChoice {
 private struct TrackerChoiceView: View {
     let choice: TrackerChoice
     let compact: Bool
-    private var title: String {
-        if let old = choice.replacingProject {
-            if choice.key.hasPrefix(old + "-") { return "Confirm tracker for \(choice.key)" }
-            return "\(old) → \(choice.key)"
+    private var sole: Bool { choice.options.count == 1 }
+    private var previous: Tracker? {
+        guard sole, choice.previousTracker != choice.options.first else { return nil }
+        return choice.previousTracker
+    }
+
+    private var cue: String {
+        if let old = choice.replacingProject, !choice.key.hasPrefix(old + "-") {
+            return sole ? "Replacing \(old)" : "Replacing \(old) (\(choice.options.count))"
         }
-        return compact ? "Tracker for \(choice.key)" : "Choose a tracker for \(choice.key)"
+        if !sole { return "Choose a tracker (\(choice.options.count))" }
+        return previous == nil ? "Confirm tracker" : "Confirm tracker change"
+    }
+
+    private var explanation: String {
+        if choice.replacingProject != nil { return "The project list changed. Confirm where to look up this ticket." }
+        if sole {
+            if let previous {
+                if let next = choice.options.first, next.rawValue.count <= 24 {
+                    return "Use \(next.rawValue) instead of \(previous.rawValue)?"
+                }
+                return "Use the tracker below instead of \(previous.rawValue)?"
+            }
+            return "Confirm where to look up this ticket."
+        }
+        return choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?"
     }
 
     private var columns: [GridItem] {
@@ -727,19 +748,23 @@ private struct TrackerChoiceView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 8) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(compact ? .callout.weight(.semibold) : .headline)
-                    .lineLimit(1).minimumScaleFactor(0.75)
-                    .truncationMode(.head).help(title)
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(cue)
+                        .font(compact ? .caption.weight(.medium) : .callout.weight(.medium))
+                        .lineLimit(1).measureForCardProbe("choiceCue")
+                    // Even a 12-character project and Int.max fit beside Cancel.
+                    Text(choice.key)
+                        .font((compact ? Font.callout : Font.headline).monospaced().weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .measureForCardProbe("choiceKey")
+                }
                 Spacer(minLength: 0)
-                Button("Cancel") { choice.answer(choice.id, nil) }.controlSize(.small)
+                Button("Cancel") { choice.answer(choice.id, nil) }
+                    .controlSize(.small).fixedSize().measureForCardProbe("choiceCancel")
             }
             if !compact {
-                Text(choice.replacingProject != nil ? "The project list changed. Confirm where to look up this ticket." :
-                     choice.options.count == 1 ? "Confirm the change of tracker before sending the key." :
-                     choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?")
-                    .font(.callout).foregroundStyle(.secondary)
+                Text(explanation).font(.callout).foregroundStyle(.secondary)
             }
             ScrollViewReader { reader in
                 ScrollView {
@@ -752,7 +777,7 @@ private struct TrackerChoiceView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
-                                    Text(tracker.rawValue)
+                                    Text(sole && tracker.rawValue.count <= 24 ? "Use \(tracker.rawValue)" : tracker.rawValue)
                                         .font((compact ? Font.caption : Font.body).monospaced().weight(.medium))
                                         .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.leading)
                                     Spacer(minLength: 0)
@@ -766,6 +791,7 @@ private struct TrackerChoiceView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
                             .accessibilityAddTraits(active ? .isSelected : [])
+                            .measureForCardProbe("option\(index)")
                             .id(index)
                         }
                     }
@@ -2069,12 +2095,13 @@ private struct OverlayRootView: View {
 
     @discardableResult
     func chooseTracker(for key: String, options: [Tracker], verified: Bool, replacingProject: String? = nil,
-                       completion: @escaping (Tracker?) -> Void) -> Bool {
+                       previousTracker: Tracker? = nil, completion: @escaping (Tracker?) -> Void) -> Bool {
         guard isVisible, !requiresPermissionGuide, !options.isEmpty else { return false }
         resetResultInteraction()
         setInput(nil)
         viewState.trackerChoice = TrackerChoice(key: key, options: options, verified: verified,
-                                               replacingProject: replacingProject) { [weak self] id, tracker in
+                                               replacingProject: replacingProject,
+                                               previousTracker: previousTracker) { [weak self] id, tracker in
             guard let self, viewState.trackerChoice?.id == id else { return }
             viewState.trackerChoice = nil
             completion(isVisible && !requiresPermissionGuide ? tracker : nil)
