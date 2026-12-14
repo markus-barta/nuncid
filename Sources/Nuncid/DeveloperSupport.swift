@@ -46,16 +46,25 @@ struct LookupFailure: Equatable, Sendable {
         self.tool = tool
         self.status = status
         self.signalled = signalled
-        let text = String(decoding: stderr.prefix(Self.byteLimit), as: UTF8.self).lowercased()
         if timedOut { reason = .timeout }
         else if signalled { reason = .signal }
-        else if text.contains("rate limit") || text.contains("http 429") { reason = .rateLimit }
-        else if ["http 401", "authentication required", "unauthorized", "auth login", "not logged in"].contains(where: text.contains) { reason = .signIn }
-        else if text.contains("http 403") || text.contains("forbidden") { reason = .denied }
-        else if ["could not resolve", "no such host", "network is unreachable", "connection refused", "connection reset"].contains(where: text.contains) { reason = .offline }
-        else if text.contains("timed out") || text.contains("deadline exceeded") { reason = .timeout }
-        else if text.contains("http 404") || text.contains("not found") { reason = .missing }
-        else { reason = .other }
+        else { reason = Self.classify(stderr) }
+    }
+
+    private static func classify(_ data: Data) -> Reason {
+        let text = String(decoding: data.prefix(byteLimit), as: UTF8.self).lowercased()
+        func contains(_ phrases: String...) -> Bool { phrases.contains(where: text.contains) }
+        if contains("rate limit", "http 429", "too many requests") { return .rateLimit }
+        if contains("http 401", "authentication required", "requires authentication", "authentication failed",
+                    "bad credentials", "unauthorized", "auth login", "not logged in") { return .signIn }
+        if contains("http 403", "forbidden", "resource not accessible") { return .denied }
+        // GraphQL "Could not resolve to a Repository" is a resource lookup,
+        // distinct from a network failure such as "Could not resolve host".
+        if contains("could not resolve to ", "http 404", "not found") { return .missing }
+        if contains("timed out", "deadline exceeded", "i/o timeout") { return .timeout }
+        if contains("could not resolve host", "no such host", "network is unreachable", "connection refused",
+                    "connection reset", "error connecting to", "failed to connect", "could not connect") { return .offline }
+        return .other
     }
 
     var message: String {

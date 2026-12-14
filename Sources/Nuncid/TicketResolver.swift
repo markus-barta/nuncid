@@ -461,11 +461,15 @@ actor TicketResolver {
         stderr?.fileHandleForReading.readabilityHandler = nil
         guard outcome.succeeded else {
             if !Task.isCancelled, let diagnostics, let stderr {
-                if let tail = try? stderr.fileHandleForReading.read(upToCount: LookupFailure.byteLimit) {
+                let signalled = process.terminationReason == .uncaughtSignal
+                // A helper can still hold the pipe open after termination. A
+                // timeout or signal already determines the message completely.
+                if !outcome.timedOut, !signalled,
+                   let tail = try? stderr.fileHandleForReading.read(upToCount: LookupFailure.byteLimit) {
                     errorOutput.appendCapped(tail, limit: LookupFailure.byteLimit)
                 }
                 let failure = LookupFailure(tool: diagnostics, status: process.terminationStatus,
-                                            signalled: process.terminationReason == .uncaughtSignal,
+                                            signalled: signalled,
                                             timedOut: outcome.timedOut, stderr: errorOutput.snapshot(appending: Data()))
                 Task { @MainActor in DeveloperLog.shared.recordError(failure) }
             }

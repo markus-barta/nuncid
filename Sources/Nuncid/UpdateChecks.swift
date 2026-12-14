@@ -56,6 +56,10 @@ import Sparkle
         let marker = "private-fixture-marker"
         for (text, reason) in [("HTTP 401", LookupFailure.Reason.signIn), ("HTTP 403", .denied),
                                ("HTTP 404", .missing), ("HTTP 403 rate limit", .rateLimit),
+                               ("GraphQL: Could not resolve to a PullRequest with the number of 1", .missing),
+                               ("GraphQL: Could not resolve to a Repository with the name fixture", .missing),
+                               ("could not resolve host", .offline), ("error connecting to example.invalid", .offline),
+                               ("Bad credentials", .signIn), ("resource not accessible", .denied),
                                ("no such host", .offline), ("", .other), ("unrecognized", .other)] {
             let item = failure("\(marker) \(text)\n\(marker)")
             expect(item.reason == reason && item.message == "gh · exit 1 · \(reason.rawValue)",
