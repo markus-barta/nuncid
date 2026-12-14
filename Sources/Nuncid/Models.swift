@@ -222,12 +222,7 @@ struct ResolutionContext: Equatable, Sendable {
         )
     }
 
-    static func clear(defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: "lastSeenTracker")
-        defaults.removeObject(forKey: "lastPPMProject")
-        defaults.removeObject(forKey: "lastPMAProject")
-        defaults.removeObject(forKey: "lastAdditionalProjects")
-    }
+    static let storedKeys = ["lastSeenTracker", "lastPPMProject", "lastPMAProject", "lastAdditionalProjects"]
 
     func project(for tracker: Tracker) -> String {
         if tracker == .ppm { return ppmProject }
@@ -269,10 +264,7 @@ struct PinnedTicketContext: Equatable, Sendable {
         else { defaults.removeObject(forKey: "pinnedNumber") }
     }
 
-    static func clear(defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: "pinnedProject")
-        defaults.removeObject(forKey: "pinnedNumber")
-    }
+    static let storedKeys = ["pinnedProject", "pinnedNumber"]
 }
 
 enum CandidateSpec: Hashable, Sendable {

@@ -179,12 +179,13 @@ struct WeightedHistorySignal: Hashable, Sendable {
 }
 
 enum LearnedContextStore {
-    static func clear(defaults: UserDefaults = .standard) {
+    @discardableResult
+    static func clear(defaults: UserDefaults = .standard) -> Bool {
         // Legacy per-app hints are never read or rewritten. Existing clear
         // actions must still remove them, even if the data is undecodable.
-        defaults.removeObject(forKey: "applicationResolutionHistoryV1")
-        ResolutionContext.clear(defaults: defaults)
-        PinnedTicketContext.clear(defaults: defaults)
+        let keys = ResolutionContext.storedKeys + PinnedTicketContext.storedKeys + ["applicationResolutionHistoryV1"]
+        for key in keys { defaults.removeObject(forKey: key) }
+        return keys.allSatisfy { defaults.object(forKey: $0) == nil }
     }
 }
 
