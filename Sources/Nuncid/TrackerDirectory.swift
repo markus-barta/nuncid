@@ -216,11 +216,10 @@ actor TrackerDiscovery {
         guard !CommandLine.arguments.contains(where: { $0.hasSuffix("self-test") || $0.contains("capture-probe") }) else { return nil }
         return await TicketResolver.readPaimos(tracker, ["project", "list", "--all"])
     })
-    private var lastRefresh = Date.distantPast
+    private var lastRefresh: (date: Date, connections: [TrackerConnection], summary: String, complete: Bool)?
     private var inFlight: (id: UUID, connections: [TrackerConnection], task: Task<String, Never>)?
     private var lastUnknownRefresh = Date.distantPast
     private var unknownMisses: [String: Date] = [:]
-    private var lastRefreshComplete = false
     private let directory: TrackerDirectory
     private let read: @Sendable (Tracker) async -> Data?
 
@@ -230,15 +229,15 @@ actor TrackerDiscovery {
         self.read = read
     }
 
-    func refreshUnknownProjects(_ keys: Set<String>) async {
-        let now = Date()
+    func refreshUnknownProjects(_ keys: Set<String>, clock: @Sendable () -> Date = { Date() }) async {
+        let now = clock()
         unknownMisses = unknownMisses.filter { now.timeIntervalSince($0.value) < 300 }
         let missing = keys.filter { directory.routes(for: $0).isEmpty && unknownMisses[$0] == nil }
         guard !missing.isEmpty, now.timeIntervalSince(lastUnknownRefresh) >= 30 else { return }
         _ = await refresh(force: true)
-        lastUnknownRefresh = Date()
-        if lastRefreshComplete {
-            for key in missing where directory.routes(for: key).isEmpty { unknownMisses[key] = Date() }
+        lastUnknownRefresh = clock()
+        if let lastRefresh, lastRefresh.complete, lastRefresh.connections == directory.connections {
+            for key in missing where directory.routes(for: key).isEmpty { unknownMisses[key] = lastUnknownRefresh }
         }
     }
 
@@ -250,8 +249,10 @@ actor TrackerDiscovery {
             if directory.connections != flight.connections { return await refresh(force: true) }
             return result
         }
-        guard force || Date().timeIntervalSince(lastRefresh) >= 300 else { return "Projects are up to date." }
-        let id = UUID(), connections = directory.connections
+        let connections = directory.connections
+        if !force, let lastRefresh, lastRefresh.connections == connections,
+           Date().timeIntervalSince(lastRefresh.date) < 300 { return lastRefresh.summary }
+        let id = UUID()
         // This task is shared and unstructured: cancellation of one OCR viewport
         // must not discard discovery needed by a newer viewport or Settings.
         let task = Task { await self.performRefresh(connections: connections) }
@@ -266,46 +267,66 @@ actor TrackerDiscovery {
         var projects = directory.projects
         var failures: [String] = []
         let read = self.read
-        let foundByTracker = await withTaskGroup(of: (Tracker, [ProjectDescriptor]?).self) { group in
+        let foundByTracker = await withTaskGroup(of: (Tracker, ProjectList).self) { group in
             for connection in connections {
                 group.addTask {
-                    let data = await read(connection.tracker)
-                    return (connection.tracker, data.flatMap { Self.decodeProjects($0, tracker: connection.tracker) })
+                    let tracker = connection.tracker
+                    return (tracker, Self.decodeProjects(await read(tracker), tracker: tracker))
                 }
             }
-            var found: [Tracker: [ProjectDescriptor]] = [:]
-            for await (tracker, projects) in group {
-                if let projects { found[tracker] = projects }
-            }
+            var found: [Tracker: ProjectList] = [:]
+            for await (tracker, result) in group { found[tracker] = result }
             return found
         }
-        // Keep instance order stable, regardless of which concurrent read finishes first.
+        // Replace only complete profiles, in configuration order.
         for connection in connections {
-            guard let found = foundByTracker[connection.tracker] else {
-                failures.append(connection.id); continue
+            switch foundByTracker[connection.tracker] ?? .unavailable {
+            case .projects(let found):
+                projects.removeAll { $0.tracker == connection.tracker }
+                projects.append(contentsOf: found)
+            case .unavailable: failures.append("Could not read \(connection.id). Check your local paimos sign-in.")
+            case .malformed: failures.append("Invalid project list from \(connection.id).")
+            case .unsupported: failures.append("No supported project keys in \(connection.id).")
             }
-            projects.removeAll { $0.tracker == connection.tracker }
-            projects.append(contentsOf: found)
         }
         // A settings edit during a read must not resurrect removed instances.
         guard directory.commit(projects: projects, ifConnections: connections) else { return "Instances changed; refresh again." }
         NotificationCenter.default.post(name: .nuncidProjectsRefreshed, object: nil)
-        lastRefresh = Date()
-        lastRefreshComplete = failures.isEmpty
-        let summary = "\(projects.count) available projects; refreshed \(connections.count - failures.count) instances."
-        return failures.isEmpty ? summary : summary + " Could not read: \(failures.joined(separator: ", ")). Check local paimos authentication."
+        let count = projects.count == 1 ? "1 project" : "\(projects.count) projects"
+        let status: String
+        switch connections.count {
+        case 0: status = "No profiles selected."
+        case 1: status = failures.isEmpty ? "\(count) available. Profile refreshed." : "\(count) available."
+        default: status = "\(count) available · \(connections.count - failures.count) of \(connections.count) profiles refreshed."
+        }
+        let summary = ([status] + failures).joined(separator: " ")
+        lastRefresh = (Date(), connections, summary, failures.isEmpty)
+        return summary
     }
 
-    static func decodeProjects(_ data: Data, tracker: Tracker) -> [ProjectDescriptor]? {
-        guard let values = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+    enum ProjectList {
+        case projects([ProjectDescriptor]), unavailable, malformed, unsupported
+    }
+
+    static func decodeProjects(_ data: Data?, tracker: Tracker) -> ProjectList {
+        guard let data else { return .unavailable }
+        guard let values = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return .malformed }
         var seen = Set<String>()
-        return values.compactMap { project in
-            guard let rawKey = project["key"] as? String else { return nil }
+        var projects: [ProjectDescriptor] = []
+        for project in values {
+            // A missing key breaks the response contract. Well-formed strings
+            // outside the parser's supported grammar can coexist with usable keys.
+            guard let rawKey = project["key"] as? String,
+                  !rawKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .malformed }
             let key = rawKey.uppercased()
             guard key.range(of: #"\A[A-Z][A-Z0-9]{1,11}\z"#, options: .regularExpression) != nil,
-                  seen.insert(key).inserted else { return nil }
+                  seen.insert(key).inserted else { continue }
             let hints = ProjectDescriptor.presentationHints.first { $0.key == key }
-            return ProjectDescriptor(key: key, name: String((project["name"] as? String ?? key).prefix(200)), aliases: hints?.aliases ?? [], tracker: tracker)
-        }.sorted { $0.key < $1.key }
+            let name = String((project["name"] as? String ?? key).prefix(200))
+            projects.append(ProjectDescriptor(key: key, name: name, aliases: hints?.aliases ?? [], tracker: tracker))
+        }
+        // Only a genuinely empty list may clear a previously usable catalog.
+        if projects.isEmpty && !values.isEmpty { return .unsupported }
+        return .projects(projects.sorted { $0.key < $1.key })
     }
 }
