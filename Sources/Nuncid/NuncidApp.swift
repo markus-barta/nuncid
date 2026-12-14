@@ -204,6 +204,9 @@ enum AutomatedWindowProbe {
     }
     func openSettings() {
         if settingsWindowController == nil { settingsWindowController = SettingsWindowController(state: self) }
+        if let window = settingsWindowController?.window, window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
         settingsWindowController?.showWindow(nil)
         settingsWindowController?.window?.makeKeyAndOrderFront(nil)
         if NuncidWindowPlacement.probeScreen == nil { NSApp.activate(ignoringOtherApps: true) }
@@ -519,6 +522,18 @@ enum AutomatedWindowProbe {
         NSApp.mainMenu = menu
     }
 
+    // Finder and Spotlight can reopen a running menu-bar app even when
+    // its icon is hidden. A visible inspection panel is not Settings.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if let dialog = sender.modalWindow ?? sender.windows.first(where: { $0.isVisible && $0.attachedSheet != nil }) {
+            dialog.makeKeyAndOrderFront(nil)
+            if NuncidWindowPlacement.probeScreen == nil { sender.activate(ignoringOtherApps: true) }
+        } else {
+            state?.openSettings()
+        }
+        return false
+    }
+
     @objc private func openSettings() { state?.openSettings() }
     @objc private func openAbout() { state?.openAbout() }
 #if DEBUG
@@ -669,28 +684,7 @@ enum AutomatedWindowProbe {
         if CommandLine.arguments.contains("--settings-window-self-test") {
             AppState.checkDetectionReset()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                func settingsWindows() -> [NSWindow] { NSApp.windows.filter { $0.title.contains("Settings") } }
-                guard settingsWindows().isEmpty else {
-                    fputs("self-test failed: settings window opened at startup\n", stderr); Darwin.exit(1)
-                }
-                guard let menu = NSApp.mainMenu?.items.first?.submenu,
-                      let settingsIndex = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) else {
-                    fputs("self-test failed: Settings command missing\n", stderr); Darwin.exit(1)
-                }
-                menu.performActionForItem(at: settingsIndex)
-                guard settingsWindows().count == 1, let window = settingsWindows().first,
-                      window.title == "Nuncid Settings", window.isVisible,
-                      window.contentView is NSHostingView<SettingsView> else {
-                    fputs("self-test failed: settings must contain the real settings view\n", stderr); Darwin.exit(1)
-                }
-                window.close()
-                menu.performActionForItem(at: settingsIndex)
-                guard settingsWindows().count == 1, settingsWindows().first === window, window.isVisible else {
-                    fputs("self-test failed: reopening settings must reuse its populated window\n", stderr); Darwin.exit(1)
-                }
-                window.close()
-                print("Nuncid settings startup and reopen checks passed")
-                Darwin.exit(0)
+                Task { await SettingsWindowChecks.run(state) }
             }
             return
         }

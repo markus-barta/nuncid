@@ -60,6 +60,8 @@ Markers ignore mouse input, do not animate, and remain excluded from screen capt
 
 ## Your shortcuts. Your card.
 
+**Can’t see the menu icon?** If Nuncid is running, open it again from Spotlight or Finder to bring Settings forward. The first launch stays quiet.
+
 Left-click the menu icon to **turn detection ON**: the window appears immediately, then scanning waits until you leave the menu bar and pause over content for 0.35 seconds or click it. Menu-bar numbers never become the target, and the wait does not expire. A second left-click turns detection OFF. Right-click still opens the menu without changing detection. Target clicks pass through, so hover over links you do not want to activate. The shortcut uses the same toggle and starts at the pointer when it is over eligible content.
 
 Detection settings expose the shortcut, **hover delay (default 100 ms, 0–500 ms)** and **parallel lookups (default 3, 1–5)**. Upgrades keep your shortcuts and unrelated preferences. A legacy Off setting disables the shortcut once on upgrade. **Restore Detection Defaults** resets the shortcut, hover delay, parallel lookups and window refresh. It leaves detection on or off as you chose and keeps your pinned card open. Close stops detection and closes even a pinned window. Escape clears active text entry first; otherwise it turns detection OFF while respecting pin. Typing, scrolling, no-match results and completed discovery never disable detection. Sleep or permission loss pauses work; ON intent survives and resumes with fresh geometry. App launch starts OFF. Settings apply immediately, and appearance previews use only local sample data.
