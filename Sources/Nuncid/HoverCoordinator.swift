@@ -167,9 +167,6 @@ enum LookupSourceLifecyclePolicy {
         overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         connectNavigation()
         exploration.onPauseRequested = { [weak self] in self?.publishDetectionState(activity: "Detection paused · Waiting for capture access/display") }
-        exploration.onStateChange = { [weak self] _, found, activity in
-            self?.publishDetectionState(found: found, activity: activity)
-        }
         overlay.onTogglePin = { [weak self] in self?.togglePinFromOverlay() }
         overlay.onScrollActivityChange = { [weak self] in self?.updatePointerTimer() }
         overlay.onPinStateChange = { [weak self] pinned in
@@ -187,6 +184,9 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func connectNavigation() {
+        exploration.onStateChange = { [weak self] _, found, activity in
+            self?.publishDetectionState(found: found, activity: activity)
+        }
         overlay.onSelectionChange = { [weak self] line in
             self?.syncSelectionContext()
             self?.activity.selectionChanged(to: line)
@@ -540,7 +540,8 @@ enum LookupSourceLifecyclePolicy {
             coordinator.closePinned()
             guard !overlay.isVisible else { return ["manual lookup did not close"] }
             coordinator.performManualLookup()
-            guard !overlay.debugPermissionGuideVisible, overlay.selectedLine == nil,
+            guard overlay.debugOnProbeDisplay, overlay.isVisible, overlay.isSticky, overlay.isActive,
+                  !overlay.debugPermissionGuideVisible, overlay.selectedLine == nil,
                   overlay.debugInput == nil, !coordinator.detection.enabled else {
                 return ["manual lookup did not reopen cleanly"]
             }
