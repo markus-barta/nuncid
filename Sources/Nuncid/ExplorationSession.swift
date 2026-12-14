@@ -35,8 +35,10 @@ private final class ExplorationMarkerPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+private typealias ExplorationMarker = (CGRect, ExplorationOutcome, Bool)
+
 private final class ExplorationMarkerView: NSView {
-    var markers: [(CGRect, ExplorationOutcome, Bool)] = [] { didSet { needsDisplay = true } }
+    var markers: [ExplorationMarker] = [] { didSet { needsDisplay = true } }
     var appearancePreferences = MarkerAppearancePreferences() {
         didSet { if oldValue != appearancePreferences { needsDisplay = true } }
     }
@@ -52,6 +54,9 @@ private final class ExplorationMarkerView: NSView {
 @MainActor private final class ExplorationMarkerSurface {
     let panel: ExplorationMarkerPanel
     let view = ExplorationMarkerView()
+#if DEBUG
+    private(set) var updates = 0
+#endif
 
     init() {
         panel = ExplorationMarkerPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -65,6 +70,24 @@ private final class ExplorationMarkerView: NSView {
 #endif
         view.appearancePreferences = MarkerAppearancePreferences.load()
         panel.contentView = view
+    }
+
+    /// Keep hit testing live while avoiding window-server work on a steady frame.
+    func apply(frame: CGRect, markers: [ExplorationMarker]) {
+        let resize = panel.frame != frame
+        let redraw = !view.markers.elementsEqual(markers, by: ==)
+        let show = !markers.isEmpty
+        let reorder = panel.isVisible != show
+        guard resize || redraw || reorder else { return }
+#if DEBUG
+        updates += 1
+#endif
+        if resize { panel.setFrame(frame, display: false) }
+        if redraw { view.markers = markers }
+        if reorder {
+            if show { panel.orderFrontRegardless() }
+            else { panel.orderOut(nil) }
+        }
     }
 }
 
@@ -541,7 +564,7 @@ private final class ExplorationMarkerView: NSView {
     }
 
     private func hideMarkers() {
-        for surface in markerSurfaces.values { surface.panel.orderOut(nil) }
+        for surface in markerSurfaces.values where surface.panel.isVisible { surface.panel.orderOut(nil) }
     }
 
     private func renderMarkers() {
@@ -549,18 +572,23 @@ private final class ExplorationMarkerView: NSView {
         let selectedOccurrence = occurrences.filter { $0.jobID == selected }.min {
             ExplorationPolicy.distance($0.anchor.bounds, to: selectedBounds.map { CGPoint(x: $0.midX, y: $0.midY) } ?? focus) < ExplorationPolicy.distance($1.anchor.bounds, to: selectedBounds.map { CGPoint(x: $0.midX, y: $0.midY) } ?? focus)
         }
+        let blockers = NSApp.windows.filter { !$0.ignoresMouseEvents && $0.isVisible }.map(\.frame)
+        let selectedID = overlay.isVisible ? selectedOccurrence?.anchor.id : nil
         for display in displays {
-            let surface = markerSurfaces[display.id] ?? ExplorationMarkerSurface()
-            markerSurfaces[display.id] = surface
-            surface.panel.setFrame(display.frame, display: false)
-            surface.view.markers = occurrences.compactMap { occurrence in
+            let markers: [ExplorationMarker] = occurrences.compactMap { occurrence in
                 guard let localBounds = ExplorationPolicy.localMarker(occurrence.anchor.bounds, on: display.frame),
-                      let job = jobs[occurrence.jobID], !overOwnWindow(occurrence.anchor.bounds),
-                      automaticEnabled || (overlay.isVisible && occurrence.anchor.id == selectedOccurrence?.anchor.id) else { return nil }
-                return (localBounds, job.outcome, occurrence.anchor.id == selectedOccurrence?.anchor.id && overlay.isVisible)
+                      let job = jobs[occurrence.jobID],
+                      !blockers.contains(where: { $0.intersects(occurrence.anchor.bounds) }),
+                      automaticEnabled || occurrence.anchor.id == selectedID else { return nil }
+                return (localBounds, job.outcome, occurrence.anchor.id == selectedID)
             }
-            if surface.view.markers.isEmpty { surface.panel.orderOut(nil) }
-            else { surface.panel.orderFrontRegardless() }
+            if let surface = markerSurfaces[display.id] {
+                surface.apply(frame: display.frame, markers: markers)
+            } else if !markers.isEmpty {
+                let surface = ExplorationMarkerSurface()
+                markerSurfaces[display.id] = surface
+                surface.apply(frame: display.frame, markers: markers)
+            }
         }
     }
 
@@ -599,6 +627,32 @@ private final class ExplorationMarkerView: NSView {
             || session.markerSurfaces[2]?.view.markers.count != 1 || session.navigationIDs().count != 2 {
             failures.append("multiple displays retain separate markers but share duplicate ticket lookups and navigation")
         }
+        let panels = Array(session.markerSurfaces.values)
+        let before = panels.map(\.updates)
+        for _ in 0..<120 { session.renderMarkers() }
+        if panels.map(\.updates) != before { failures.append("unchanged marker ticks must leave all surfaces untouched") }
+        session.jobs["fixture-2"]?.outcome = .missed
+        session.renderMarkers()
+        if session.markerSurfaces[1]?.view.markers.last?.1 != .missed ||
+            zip(before, panels).filter({ $1.updates != $0 }).count != 1 {
+            failures.append("a lookup change should redraw only its own display")
+        }
+        session.jobs["fixture-2"]?.outcome = .matched
+        session.renderMarkers()
+        let blocker = NSPanel(contentRect: secondBounds, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        blocker.orderFrontRegardless()
+        session.renderMarkers()
+        if session.markerSurfaces[2]?.panel.isVisible != false || session.markerSurfaces[1]?.panel.isVisible != true {
+            failures.append("a covering window should hide only the obscured marker")
+        }
+        blocker.orderOut(nil)
+        session.renderMarkers()
+        if session.markerSurfaces[2]?.panel.isVisible != true { failures.append("uncovered markers must return") }
+        session.hideMarkers()
+        if panels.contains(where: { $0.panel.isVisible }) { failures.append("hidden markers must order out") }
+        session.renderMarkers()
+        if !panels.allSatisfy({ $0.panel.isVisible }) { failures.append("unchanged markers must resume after hiding") }
         let firstBounds = session.occurrences.first!.anchor.bounds
         let firstPoint = CGPoint(x: firstBounds.midX, y: firstBounds.midY)
         let secondPoint = CGPoint(x: secondBounds.midX, y: secondBounds.midY)
