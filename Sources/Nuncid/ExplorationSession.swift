@@ -2,6 +2,19 @@ import AppKit
 import CoreGraphics
 import SwiftUI
 
+/// Keep at least 100 ms between serial OCR starts. For brief reads, rest
+/// at least as long as the work took. Heavy reads and constrained systems
+/// retain the full pause. Each deadline belongs to one read, with no catch-up.
+enum ExplorationReadPacing {
+    static func nextStart(after start: ContinuousClock.Instant, finished: ContinuousClock.Instant,
+                          constrained: Bool) -> ContinuousClock.Instant {
+        let interval = Duration.milliseconds(100)
+        let work = finished - start
+        let pause = constrained ? interval : min(interval, max(work, interval - work))
+        return finished + pause
+    }
+}
+
 private struct ExplorationJob {
     let id: String
     let literal: String
@@ -512,6 +525,7 @@ private final class ExplorationMarkerView: NSView {
             // At most one mixed tile can wait on catalog I/O while we scan
             // ahead. Keep the existing single OCR pass per tile.
             var deferred = initialCatalogLoad()
+            var nextStart: ContinuousClock.Instant?
             defer { deferred?.cancel() }
             while !tiles.isEmpty || deferred != nil {
                 if tiles.isEmpty {
@@ -520,12 +534,17 @@ private final class ExplorationMarkerView: NSView {
                     guard !Task.isCancelled, generation == geometryGeneration else { return }
                     continue
                 }
+                // Wait only when there is another tile, including any context
+                // reread queued by the final deferred classification.
+                if let nextStart, nextStart > .now {
+                    do { try await Task.sleep(until: nextStart, clock: .continuous) } catch { return }
+                }
                 guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
                 guard let tile = tiles.next(near: scanPointer()) else { break }
                 guard let capture = tile.display.capturePlan(for: tile.bounds) else { continue }
                 readStarted = .now
                 let windows = ScreenContextGeometry.windows(for: capture)
-                let recognized = await ocr.recognizeFragments(plan: capture)
+                let (started, recognized) = await ocr.recognizeFragments(plan: capture)
                 guard acceptRead(generation: generation, retried: retried, retry: retrySlowRead) else { return }
                 let fragments = recognized.filter { !self.overOwnWindow($0.screenBounds) && ScreenContextGeometry.owner(of: $0.screenBounds, windows: windows) != nil }
                 let captureBounds = capture.appKitRect(forQuartz: capture.rect)
@@ -544,7 +563,10 @@ private final class ExplorationMarkerView: NSView {
                     self.publish(ready, phase: phase, fragments: fragments, tile: tile, windows: windows,
                                  captureBounds: captureBounds, contextReads: &contextReads)
                 }
-                do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+                guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
+                let system = ProcessInfo.processInfo
+                nextStart = ExplorationReadPacing.nextStart(after: started, finished: .now,
+                    constrained: system.isLowPowerModeEnabled || system.thermalState != .nominal)
             }
             discovery = nil
             previousNavigationIDs = visibleJobIDs()
@@ -884,6 +906,20 @@ private final class ExplorationMarkerView: NSView {
         return failures
     }
 
+    private static func checkReadPacing() -> [String] {
+        let start = ContinuousClock.now
+        for (elapsed, pause) in [(0, 100), (1, 99), (49, 51), (50, 50), (51, 51), (99, 99), (100, 100), (1900, 100)] {
+            let finished = start + .milliseconds(elapsed)
+            let next = ExplorationReadPacing.nextStart(after: start, finished: finished, constrained: false)
+            let limited = ExplorationReadPacing.nextStart(after: start, finished: finished, constrained: true)
+            guard next - start >= .milliseconds(100), next - finished == .milliseconds(pause),
+                  limited - finished == .milliseconds(100) else {
+                return ["conserve serial OCR cadence and rest time across light, slow and constrained reads"]
+            }
+        }
+        return []
+    }
+
     private func checkVisibleOrder() -> [String] {
         defer { occurrences.removeAll(); focus = .zero }
         func occurrence(_ id: String, _ x: CGFloat) -> ExplorationOccurrence {
@@ -979,6 +1015,7 @@ private final class ExplorationMarkerView: NSView {
         if stops != 1 || session.isActive || session.automaticEnabled || session.discovery != nil {
             failures.append("closing before the first scan must disarm the menu and Escape")
         }
+        failures += checkReadPacing()
         failures += session.checkVisibleOrder()
         session.isActive = true; session.automaticEnabled = true
         let frame = NuncidWindowPlacement.probeScreen?.frame ?? NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1000, height: 800)
