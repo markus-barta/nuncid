@@ -1074,6 +1074,10 @@ private struct OverlayRootView: View {
     var containsPointer: Bool { panel.isVisible && panel.frame.contains(NSEvent.mouseLocation) }
 
 #if DEBUG
+    var debugOnProbeDisplay: Bool {
+        guard let target = NuncidWindowPlacement.probeScreen else { return true }
+        return panel.isVisible && panel.screen.map(screenID) == screenID(target) && target.frame.contains(panel.frame)
+    }
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
     func checkBackgroundRefresh(near point: CGPoint) -> [String] {
         let first = TicketLine(key: "FIX-1", state: "open", title: "First", source: "ppm")
@@ -1581,7 +1585,8 @@ private struct OverlayRootView: View {
 
     private func renderInspection(useSavedPosition: Bool = false) {
         let shouldRemainFocused = panel.isKeyWindow
-        guard let targetScreen = panel.isVisible ? (panel.screen ?? screen(containing: anchorMouse)) : screen(containing: anchorMouse) else { return }
+        let probe = NuncidWindowPlacement.probeScreen
+        guard let targetScreen = probe ?? (panel.isVisible ? panel.screen : nil) ?? screen(containing: anchorMouse) else { return }
         let visible = targetScreen.visibleFrame
         let size = InspectionZoom.bounded(requiresPermissionGuide ? CGSize(width: 580, height: 500) : zoom.requestedSize(baseline: requestedBaseline), visible: visible)
         var origin = panel.frame.origin
@@ -1601,6 +1606,12 @@ private struct OverlayRootView: View {
         updatePanelSizeLimits(for: targetScreen)
         syncViewState()
         panel.setFrame(CGRect(origin: origin, size: size), display: true)
+#if DEBUG
+        if let probe, !probe.frame.contains(panel.frame) {
+            fputs("Inspection panel would leave the probe display.\n", stderr)
+            Darwin.exit(2)
+        }
+#endif
         isPositioningProgrammatically = false
         if anchorTopRight, isSticky { savePinnedOrigin() }
         if shouldRemainFocused { panel.makeKey() }

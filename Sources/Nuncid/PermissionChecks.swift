@@ -114,9 +114,11 @@ import Darwin
         check(ScreenRecordingApprovalReset.arguments(bundleIdentifier: AppIdentity.bundleIdentifier) == ["reset", "ScreenCapture", AppIdentity.bundleIdentifier],
               "approval reset targets only this app's screen recording entry")
 #if DEBUG
+        let point = NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation
         let overlay = OverlayController()
         overlay.configurePermissionGuide(flow)
-        overlay.showExploration([], status: "Should be replaced", near: NSEvent.mouseLocation)
+        overlay.showExploration([], status: "Should be replaced", near: point)
+        check(overlay.debugOnProbeDisplay, "permission guide stays on the probe display")
         check(overlay.debugPermissionGuideVisible, "inspection window replaces normal UI while blocked")
         let ready = ScreenRecordingPermissionFlow(granted: true, appURL: nil)
         overlay.configurePermissionGuide(ready)
@@ -124,7 +126,8 @@ import Darwin
         overlay.hide()
         let labeled = OverlayController()
         labeled.setShortcutLabel("F19")
-        labeled.showExploration([], status: "Detection on", near: .zero)
+        labeled.showExploration([], status: "Detection on", near: point)
+        check(labeled.debugOnProbeDisplay, "shortcut card stays on the probe display")
         check(labeled.debugShortcutLabel == "F19", "exploration footer keeps the saved pin shortcut")
         labeled.hide()
 #endif

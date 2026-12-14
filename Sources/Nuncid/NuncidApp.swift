@@ -295,12 +295,26 @@ import SwiftUI
 @MainActor enum NuncidWindowPlacement {
     static var probeScreen: NSScreen? {
 #if DEBUG
-        if let raw = ProcessInfo.processInfo.environment["NUNCID_PROBE_DISPLAY_ID"], let id = UInt32(raw) {
-            return NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id }
+        guard let raw = ProcessInfo.processInfo.environment["NUNCID_PROBE_DISPLAY_ID"] else { return nil }
+        // Recheck at placement, too. The laptop may have closed since launch.
+        guard let id = UInt32(raw), CGDisplayIsBuiltin(id) != 0, CGDisplayIsActive(id) != 0,
+              CGDisplayIsAsleep(id) == 0, let screen = NSScreen.screens.first(where: {
+                  ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
+              }) else {
+            fputs("The requested built-in probe display is unavailable.\n", stderr)
+            Darwin.exit(2)
         }
-#endif
+        return screen
+#else
         return nil
+#endif
     }
+
+#if DEBUG
+    static var probeCenter: CGPoint? {
+        probeScreen.map { CGPoint(x: $0.visibleFrame.midX, y: $0.visibleFrame.midY) }
+    }
+#endif
 
     static func center(_ window: NSWindow) {
         guard let screen = probeScreen else { window.center(); return }
@@ -447,6 +461,9 @@ import SwiftUI
     private var probeLookupWindow: NSWindow?
 #endif
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if DEBUG
+        _ = NuncidWindowPlacement.probeScreen // Reject invalid targets before creating any windows.
+#endif
         if CommandLine.arguments.contains("--self-test") { SelfTests.runAndExit() }
 #if DEBUG
         if let index = CommandLine.arguments.firstIndex(of: "--menu-update-icon-probe"), CommandLine.arguments.indices.contains(index + 1) {
@@ -490,7 +507,7 @@ import SwiftUI
             if !helper {
                 let overlay = OverlayController(allowsCapture: true)
                 overlay.configurePermissionGuide(flow)
-                overlay.showExploration([], status: nil, near: NuncidWindowPlacement.probeScreen?.visibleFrame.origin ?? NSEvent.mouseLocation)
+                overlay.showExploration([], status: nil, near: NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     overlay.captureProbe(to: output)
                     Darwin.exit(FileManager.default.fileExists(atPath: output.path) ? 0 : 1)
@@ -647,7 +664,7 @@ import SwiftUI
                 TicketLine(key: "NUNCID-35", state: "done", title: "Open the ticket source directly", source: "ppm", metadata: "ticket · medium priority", detail: "The source label is now a clear, quiet link."),
                 TicketLine(key: "NUNCID-33", state: "done", title: "Pin without racing the popup", source: "ppm", metadata: "ticket · high priority", detail: "Move into the card and pin it directly.")
             ]
-            let point = NuncidWindowPlacement.probeScreen.map { CGPoint(x: $0.visibleFrame.midX, y: $0.visibleFrame.midY) } ?? NSEvent.mouseLocation
+            let point = NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation
             overlay.setDetectionEnabled(true)
             overlay.show(lines, near: point, shortcutLabel: "⌥⇧Space")
             if !CommandLine.arguments.contains("--overlay-temporary-probe") {
@@ -720,7 +737,7 @@ import SwiftUI
 
     @MainActor
     private func showScanFeedbackProbe() {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        guard let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let size = CGSize(width: min(1120, screen.visibleFrame.width - 40), height: 280)
         let frame = CGRect(
             x: screen.visibleFrame.midX - size.width / 2,
