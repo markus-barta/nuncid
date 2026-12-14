@@ -120,6 +120,7 @@ private final class ExplorationMarkerView: NSView {
     private var previousNavigationIDs: [String] = []
     private var workers: [String: Task<Void, Never>] = [:]
     private var discovery: Task<Void, Never>?
+    private var readStarted: ContinuousClock.Instant?
     private var tiles = ExplorationScanQueue()
     private var focus = CGPoint.zero {
         didSet { if focus != oldValue { cachedVisibleIDs = nil } }
@@ -172,8 +173,8 @@ private final class ExplorationMarkerView: NSView {
     /// gates reject late completions; interrupted jobs can be queued again.
     func suspend(clearAnchors: Bool = false) {
         automaticEnabled = false
-        sessionGeneration += 1; geometryGeneration += 1
-        discovery?.cancel(); discovery = nil; tiles = ExplorationScanQueue(); refreshAfter = nil
+        sessionGeneration += 1
+        cancelDiscovery(); tiles = ExplorationScanQueue(); refreshAfter = nil
         workers.values.forEach { $0.cancel() }; workers.removeAll(); manualRequests.removeAll()
         for id in jobs.keys where jobs[id]?.outcome == .resolving { jobs[id]?.outcome = .queued }
         hover = ExplorationHover(); hoveredAnchor = nil
@@ -196,8 +197,8 @@ private final class ExplorationMarkerView: NSView {
         guard isActive || presentationHeld else { return }
         isActive = false; automaticEnabled = false; presentationHeld = false
         manualRequests.removeAll()
-        sessionGeneration += 1; geometryGeneration += 1
-        discovery?.cancel(); discovery = nil
+        sessionGeneration += 1
+        cancelDiscovery()
         workers.values.forEach { $0.cancel() }; workers.removeAll()
         jobs.removeAll(); occurrences.removeAll(); previousNavigationIDs.removeAll(); tiles = ExplorationScanQueue()
         refreshAfter = nil; selected = nil; selectedBounds = nil; promoted = nil
@@ -221,8 +222,7 @@ private final class ExplorationMarkerView: NSView {
 
     func invalidateGeometry() {
         guard isActive else { return }
-        geometryGeneration += 1
-        discovery?.cancel(); discovery = nil
+        cancelDiscovery()
         if !occurrences.isEmpty { previousNavigationIDs = visibleJobIDs() }
         occurrences.removeAll(); tiles = ExplorationScanQueue(); hover = ExplorationHover(); hoveredAnchor = nil
         hideMarkers()
@@ -252,6 +252,7 @@ private final class ExplorationMarkerView: NSView {
             if now >= deadline { refresh(useCurrentPointer: true) }
             return
         }
+        if readStarted != nil { updateReadProgress() }
         let point = NSEvent.mouseLocation
         updateHover(at: point, now: now, delay: Double(preferences.hoverMilliseconds) / 1_000)
         renderMarkers()
@@ -442,14 +443,54 @@ private final class ExplorationMarkerView: NSView {
         return point
     }
 
-    private func refresh(useCurrentPointer: Bool) {
+    private func cancelDiscovery() {
+        geometryGeneration += 1
+        discovery?.cancel(); discovery = nil
+        readStarted = nil
+        overlay.setReadStatus(nil)
+    }
+
+    private func updateReadProgress(at now: ContinuousClock.Instant = .now) {
+        guard let readStarted, now - readStarted >= .seconds(1),
+              !presentationHeld, selected == nil else { return }
+        overlay.setReadStatus("Reading text… · Esc to cancel")
+    }
+
+    /// The window snapshot predates the actor hop. Include queueing and sleep
+    /// in its age, and reject late results before classification or lookup.
+    private func acceptRead(generation: Int, retried: Bool, at now: ContinuousClock.Instant = .now,
+                            retry: () -> Void) -> Bool {
+        guard !Task.isCancelled, generation == geometryGeneration, automaticEnabled, isActive,
+              let started = readStarted else { return false }
+        readStarted = nil
+        overlay.setReadStatus(nil)
+        if now - started < .seconds(2) { return true }
+        if !retried {
+            retry()
+        } else {
+            discovery = nil
+            let status = "Read timed out · Toggle detection to retry"
+            if !presentationHeld, selected == nil { overlay.setReadStatus(status) }
+            onStateChange?(true, selected.flatMap { jobs[$0]?.outcome } == .matched, status)
+        }
+        return false
+    }
+
+    private func retrySlowRead() {
+        guard CGPreflightScreenCaptureAccess() else {
+            suspend(clearAnchors: true); onPauseRequested?(); return
+        }
+        if let point = scanPointer() { focus = point }
+        refresh(useCurrentPointer: false, retried: true)
+    }
+
+    private func refresh(useCurrentPointer: Bool, retried: Bool = false) {
         guard isActive, automaticEnabled else { return }
         displays = Self.currentDisplays()
         guard !displays.isEmpty else {
             suspend(clearAnchors: true); onPauseRequested?(); return
         }
-        geometryGeneration += 1
-        discovery?.cancel()
+        cancelDiscovery()
         if !occurrences.isEmpty { previousNavigationIDs = visibleJobIDs() }
         occurrences.removeAll(); hideMarkers(); refreshAfter = nil
         for id in Array(markerSurfaces.keys) where !displays.contains(where: { $0.id == id }) {
@@ -484,9 +525,10 @@ private final class ExplorationMarkerView: NSView {
                 guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
                 guard let tile = tiles.next(near: scanPointer()) else { break }
                 guard let capture = tile.display.capturePlan(for: tile.bounds) else { continue }
+                readStarted = .now
                 let windows = ScreenContextGeometry.windows(for: capture)
                 let recognized = await ocr.recognizeFragments(plan: capture)
-                guard !Task.isCancelled, generation == geometryGeneration else { return }
+                guard acceptRead(generation: generation, retried: retried, retry: retrySlowRead) else { return }
                 let fragments = recognized.filter { !self.overOwnWindow($0.screenBounds) && ScreenContextGeometry.owner(of: $0.screenBounds, windows: windows) != nil }
                 let captureBounds = capture.appKitRect(forQuartz: capture.rect)
                 let input = OCRContextInput(fragments: fragments.enumerated().map { index, fragment in
@@ -796,6 +838,59 @@ private final class ExplorationMarkerView: NSView {
         return visibleJobIDs().isEmpty ? [] : ["clearing geometry retained stale IDs"]
     }
 
+    /// Exercise the real read gate with a synthetic clock. No permissions,
+    /// live capture or tracker access, including on the retry path.
+    private func checkSlowReads(near point: CGPoint) -> [String] {
+        let start = ContinuousClock.now
+        let prompt = "Detection on · Point at an ID"
+        overlay.setDetectionEnabled(true)
+        overlay.showExploration([], status: prompt, near: point)
+        defer { end(); overlay.setDetectionEnabled(false); overlay.hide() }
+        isActive = true; automaticEnabled = true
+        var retries = 0
+        func accept(after duration: Duration, retried: Bool = false) -> Bool {
+            acceptRead(generation: geometryGeneration, retried: retried, at: start + duration) { retries += 1 }
+        }
+        readStarted = start
+        updateReadProgress(at: start + .milliseconds(999))
+        guard overlay.debugVisibleStatus == prompt, accept(after: .milliseconds(999)), retries == 0 else {
+            return ["warm reads must complete without progress UI or retry"]
+        }
+        readStarted = start
+        updateReadProgress(at: start + .seconds(1))
+        guard overlay.debugVisibleStatus == "Reading text… · Esc to cancel" else { return ["missing slow read status"] }
+        overlay.setInput("42", projectPreview: "FIX")
+        guard overlay.debugVisibleStatus == prompt else { return ["progress covered direct entry"] }
+        overlay.setInput(nil)
+        guard !accept(after: .seconds(40)), retries == 1, overlay.debugVisibleStatus == prompt else {
+            return ["a stale read must be discarded and retried once"]
+        }
+        readStarted = start
+        guard !accept(after: .seconds(2), retried: true), retries == 1,
+              overlay.debugVisibleStatus?.hasPrefix("Read timed out") == true else { return ["unbounded slow read retry"] }
+        let old = geometryGeneration
+        invalidateGeometry()
+        readStarted = start
+        updateReadProgress(at: start + .seconds(1))
+        guard !acceptRead(generation: old, retried: false, at: start + .seconds(40), retry: { retries += 1 }),
+              readStarted == start, overlay.debugVisibleStatus?.hasPrefix("Reading") == true else {
+            return ["a previous scan must not clear its successor"]
+        }
+        suspend()
+        guard !accept(after: .seconds(40)), retries == 1, overlay.debugVisibleStatus == prompt else {
+            return ["a paused read must not retry"]
+        }
+        automaticEnabled = true
+        readStarted = start
+        overlay.hide()
+        updateReadProgress(at: start + .seconds(1))
+        end()
+        guard !overlay.isVisible, !accept(after: .seconds(40)), retries == 1 else {
+            return ["cancelled reads must not reopen a card or retry"]
+        }
+        return []
+    }
+
     /// Real queue/lifetime paths with synthetic jobs and an in-process resolver.
     /// No OCR, subprocess or network work is performed by this probe.
     static func checkInspectionLifetimes() async -> [String] {
@@ -817,7 +912,10 @@ private final class ExplorationMarkerView: NSView {
         failures += session.checkVisibleOrder()
         session.isActive = true; session.automaticEnabled = true
         let frame = NuncidWindowPlacement.probeScreen?.frame ?? NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1000, height: 800)
-        failures += overlay.checkBackgroundRefresh(near: CGPoint(x: frame.midX, y: frame.midY))
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        let slow = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay)
+        failures += slow.checkSlowReads(near: center)
+        failures += overlay.checkBackgroundRefresh(near: center)
         // Both synthetic displays stay inside the chosen probe screen. Offset and
         // negative desktop geometry is covered without windows in ExplorationDisplayChecks.
         let firstFrame = CGRect(x: frame.minX, y: frame.minY, width: frame.width / 2, height: frame.height)
