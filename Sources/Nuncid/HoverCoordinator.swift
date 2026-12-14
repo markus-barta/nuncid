@@ -296,6 +296,7 @@ enum LookupSourceLifecyclePolicy {
         let generation = coordinator.directGeneration
         coordinator.handleInput(.letters("pma"))
         coordinator.handleInput(.digits("2"))
+        coordinator.handleInput(.hyphen)
         guard coordinator.directGeneration == generation, coordinator.editTask == nil, !coordinator.editState.hasInput,
               overlay.isChoosingTracker, await requests.sent == expected else {
             coordinator.resetEditing()
@@ -479,6 +480,41 @@ enum LookupSourceLifecyclePolicy {
             return ["unmatched alphanumeric input must stay editable without a lookup"]
         }
         coordinator.handleInput(.escape)
+        coordinator.handleInput(.letters("sam"))
+        coordinator.commitEditing(automatic: true)
+        coordinator.handleInput(.digits("4"))
+        coordinator.handleInput(.backspace)
+        coordinator.leaveInput()
+        guard coordinator.editState.appliedProject == nil else { return ["empty number retained a project on blur"] }
+        coordinator.handleInput(.escape)
+        coordinator.handleInput(.letters("shared"))
+        coordinator.commitEditing(automatic: true)
+        guard overlay.isChoosingTracker else { return ["shared prefix did not prompt"] }
+        coordinator.handleInput(.hyphen)
+        coordinator.handleInput(.digits("92"))
+        guard !overlay.isChoosingTracker, overlay.debugInput == "SHARED-92" else {
+            return ["an automatic project pause swallowed a literal hyphen"]
+        }
+        coordinator.handleInput(.submit)
+        guard let sharedTicket = overlay.debugChoice else { return ["literal shared key did not prompt"] }
+        sharedTicket.answer(sharedTicket.id, .ppm)
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .ppm, key: "SHARED-92"))
+        for pasteNumber in [false, true] {
+            coordinator.handleInput(.letters("shared"))
+            coordinator.commitEditing(automatic: true)
+            guard let switchTracker = overlay.debugChoice else { return ["missing tracker switch"] }
+            switchTracker.answer(switchTracker.id, .pma)
+            guard let pending = coordinator.editTask else { return ["missing pending tracker lookup"] }
+            if pasteNumber { coordinator.handleInput(.paste("5")) }
+            else { coordinator.handleInput(.digits("5")); coordinator.handleInput(.submit) }
+            await pending.value
+            guard pending.isCancelled, overlay.debugChoice?.key == "SHARED-5", coordinator.editTask == nil,
+                  overlay.selectedLine?.source == Tracker.ppm.rawValue, await requests.sent == expected else {
+                return ["a number cannot silently return to the previous tracker while switching"]
+            }
+            coordinator.handleInput(.escape)
+        }
         return []
     }
 
@@ -785,6 +821,9 @@ enum LookupSourceLifecyclePolicy {
         if overlay.isChoosingTracker {
             switch event {
             case .letters, .digits, .submit, .backspace: return
+            // Only a project pause can be interrupted by its literal hyphen.
+            // A hyphen in an unrelated picker must leave the choice alone.
+            case .hyphen where !editState.canContinueWithHyphen: return
             default: break
             }
         }
@@ -862,17 +901,18 @@ enum LookupSourceLifecyclePolicy {
         }
         guard let numberBuffer = editState.numberBuffer, let number = Int(numberBuffer), number > 0 else { return }
         let project = editState.appliedProject ?? currentProject
-        resolveDirect(project: project, number: number, continuingNumber: project == currentProject, defaults: entryDefaults)
+        resolveDirect(project: project, number: number, continuingNumber: editState.appliedProject == nil, defaults: entryDefaults)
     }
 
     private func applyPaste(_ raw: String, defaults: UserDefaults = .standard) {
+        let pendingProject = editState.appliedProject
         resetEditing()
         switch ScreenReferenceClassifier.paste(raw) {
         case let .rejected(message):
             overlay.setInput(message)
         case let .issue(project, number, tracker):
-            resolveDirect(project: project ?? currentProject, number: number, explicitTracker: tracker,
-                          continuingNumber: project == nil, defaults: defaults)
+            resolveDirect(project: project ?? pendingProject ?? currentProject, number: number, explicitTracker: tracker,
+                          continuingNumber: project == nil && pendingProject == nil, defaults: defaults)
         case let .github(spec):
             let label: String
             switch spec {
@@ -938,12 +978,13 @@ enum LookupSourceLifecyclePolicy {
                     appState?.activity = status
                     return
                 }
-                let continuingProject = editState.appliedProject
                 resolveDirect(project: project, number: number, explicitTracker: tracker, directory: directory, defaults: defaults)
-                if let continuingProject { editState.rememberProject(continuingProject) }
             }
             appState?.activity = presented ? prompt : "Ready"
         case let .direct(tracker):
+            // Until this result is visible, even the same project may be
+            // switching trackers. Re-check ownership for a new number.
+            if !continuingNumber { editState.rememberProject(project) }
             PinnedTicketContext(project: project, number: number).persist(defaults: defaults)
             overlay.setInput(key)
             appState?.activity = "Resolving \(key)…"
@@ -952,6 +993,7 @@ enum LookupSourceLifecyclePolicy {
                 let line = await resolver.resolve(.issue(tracker: tracker, key: key))
                 guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
                 if let line {
+                    editState.didVerifyProject()
                     overlay.replacePinnedResults([line], selecting: line.key)
                     var context = ResolutionContext.load(defaults: defaults)
                     context.saw(project: project, on: tracker, defaults: defaults)

@@ -365,6 +365,7 @@ struct PinnedEditState: Equatable {
     // Digits follow that match. A hyphen must reuse only what was typed.
     private(set) var appliedProject: String?
     private var appliedPrefix = ""
+    var canContinueWithHyphen: Bool { !appliedPrefix.isEmpty }
     var hasInput: Bool { literal != nil || numberBuffer != nil || !projectQuery.isEmpty }
 
     var completeKey: (project: String, number: Int)? {
@@ -379,9 +380,11 @@ struct PinnedEditState: Equatable {
         appliedPrefix = typedPrefix
     }
 
+    mutating func didVerifyProject() { appliedProject = nil }
+
     mutating func endContinuation() {
         appliedPrefix = ""
-        if numberBuffer == nil { appliedProject = nil }
+        if numberBuffer?.isEmpty != false { appliedProject = nil }
     }
 
     mutating func appendHyphen() {
