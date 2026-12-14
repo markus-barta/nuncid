@@ -840,7 +840,7 @@ private struct PinnedContext: View {
         let inputText = entry.draft.text
         let projectPreview = entry.draft.preview
         if entry.draft.active {
-            HStack(spacing: 5) {
+            HStack(spacing: keyHint == .reviewProject ? 4 : 5) {
                 if let projectPreview {
                     match(ProjectMatchLabel(input: inputText, key: projectPreview))
                 } else if let inputText, !inputText.isEmpty {
