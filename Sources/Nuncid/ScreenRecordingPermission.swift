@@ -80,7 +80,13 @@ import SwiftUI
         return true
     }
 
+    private func clearFeedback() {
+        if verification != nil { verification = nil }
+        if error != nil { error = nil }
+    }
+
     func pauseChecks() {
+        clearFeedback()
         invalidateRemoval()
         lastDetail = nil
         consecutiveStaleSamples = 0
@@ -111,19 +117,21 @@ import SwiftUI
     }
 
     func noteVerification() {
+        let result: ScreenRecordingVerification?
         switch access {
-        case .ready: verification = .confirmed
-        case .unconfirmed: verification = .needAnotherWindow
-        case .stale: verification = .stillBlocked
-        case .missing: verification = nil
+        case .ready: result = .confirmed
+        case .unconfirmed: result = .needAnotherWindow
+        case .stale: result = .stillBlocked
+        case .missing: result = nil
         }
+        if verification != result { verification = result }
     }
 
     func record(preflightGranted: Bool, access next: ScreenRecordingAccess) {
         let previouslyAllowed = captureAllowed
-        if access != next, next == .stale || next == .missing, verification != nil { verification = nil }
         if granted != preflightGranted { granted = preflightGranted }
         if access != next {
+            clearFeedback()
             invalidateRemoval()
             access = next
         }
@@ -179,6 +187,13 @@ import SwiftUI
         }
     }
 
+    func noteUnchangedApproval(read: ScreenSession.Read) {
+        // A recheck can replace the diagnosis while the sheet is open.
+        // Leave the new instructions or confirmation visible in that case.
+        guard read.current, access == .stale, !removingApproval else { return }
+        error = "Approval unchanged. Verify access again."
+    }
+
     func requestRemoval(on window: NSWindow?) {
         guard let window, window.isVisible, window.attachedSheet == nil, approvalSheet?.sheetParent == nil,
               !removingApproval, !restarting, access == .stale else { return }
@@ -193,13 +208,13 @@ import SwiftUI
         let read = ScreenSession.shared.read
         guard let authorize = prepareRemoval(read: read, preflight: CGPreflightScreenCaptureAccess,
                                              windows: ScreenCaptureAccessProbe.currentWindows) else {
-            if access == .stale { error = "Approval unchanged. Verify access again." }
+            noteUnchangedApproval(read: read)
             return
         }
         approvalSheet = Self.removalConfirmation.present(on: window) { [weak self] in
             guard let self else { return }
             guard authorize() else {
-                if !removingApproval { error = "Approval unchanged. Verify access again." }
+                noteUnchangedApproval(read: read)
                 return
             }
             removeStaleApproval(read: read)
@@ -211,7 +226,7 @@ import SwiftUI
             guard let self else { return }
             guard read.current, access == .stale, !restarting else {
                 removingApproval = false
-                error = "Approval unchanged. Verify access again."
+                noteUnchangedApproval(read: read)
                 return
             }
             let outcome = await Task.detached {
@@ -222,11 +237,12 @@ import SwiftUI
             switch outcome {
             case .cancelled:
                 checkAccess(.verify, read: read)
-                error = "Approval unchanged. Verify access again."
+                noteUnchangedApproval(read: read)
             case .removed:
                 self.record(preflightGranted: false, access: .missing)
                 self.openSystemSettings()
             case .failed:
+                guard checkAccess(.verify, read: read), access == .stale else { return }
                 self.openSystemSettings()
                 self.error = "Couldn’t remove the old approval. In Screen Recording, select Nuncid and click the minus button."
             }
@@ -248,7 +264,8 @@ import SwiftUI
 
     func settingsOpened() {
         let previouslyAllowed = captureAllowed
-        restartRequired = true
+        clearFeedback()
+        if !restartRequired { restartRequired = true }
         if previouslyAllowed { onCaptureChange?(false) }
     }
 
@@ -355,11 +372,7 @@ struct PermissionGuideView: View {
                             .buttonStyle(.bordered).controlSize(.large).disabled(flow.restarting || flow.removingApproval)
                     }
                 }
-                if let verification = flow.verification {
-                    Text(verification.message).font(.callout)
-                        .foregroundStyle(verification == .confirmed ? Color.green : Color.secondary)
-                }
-                if let error = flow.error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                PermissionFeedback(error: flow.error, message: flow.verification?.message)
             }
             .padding(26)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -539,44 +552,73 @@ private struct PermissionHelperView: View {
                 Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
                     .disabled(flow.restarting || flow.removingApproval)
             }
-            if let error = flow.error { Text(error).font(.caption).foregroundStyle(.red) }
+            PermissionFeedback(error: flow.error)
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }.background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
+private struct PermissionFeedback: View {
+    let error: String?
+    var message: String?
+
+    var body: some View {
+        Group {
+            if let error {
+                Label {
+                    Text(error)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                }
+            } else if let message {
+                Text(message)
+            }
+        }
+        .font(.callout).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct PermissionPrivacyStatus: View {
     @ObservedObject var flow: ScreenRecordingPermissionFlow
+    @ScaledMetric(relativeTo: .callout) private var detailHeight: CGFloat = 32
+    private var icon: (name: String, color: Color) {
+        if flow.needsGuidance { return ("exclamationmark.shield.fill", .orange) }
+        if flow.access == .ready { return ("checkmark.shield.fill", .green) }
+        return ("shield", .secondary)
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: flow.needsGuidance ? "exclamationmark.shield.fill" : "checkmark.shield.fill")
+            Image(systemName: icon.name)
                 .font(.system(size: 34)).symbolRenderingMode(.hierarchical)
-                .foregroundStyle(flow.needsGuidance ? Color.orange : Color.green)
+                .foregroundStyle(icon.color)
             VStack(alignment: .leading, spacing: 8) {
                 Text(ScreenRecordingAccessCopy.settingsTitle(access: flow.access, restartRequired: flow.restartRequired))
                     .font(.headline)
-                Text(ScreenRecordingAccessCopy.settingsDetail(access: flow.access, restartRequired: flow.restartRequired))
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                // Replace the hint in place. Allow two lines before moving the actions.
+                let detail = ScreenRecordingAccessCopy.settingsDetail(access: flow.access,
+                                                                      restartRequired: flow.restartRequired,
+                                                                      verification: flow.verification)
+                PermissionFeedback(error: flow.error, message: detail)
+                    .frame(minHeight: detailHeight, alignment: .leading)
                 HStack {
-                    if flow.needsGuidance {
-                        Button("Open System Settings…") { flow.openSystemSettings() }
-                        if flow.access == .stale {
-                            ApprovalRemovalButton(flow: flow).fixedSize()
-                        }
-                        if flow.restartRequired {
-                            Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }.disabled(flow.restarting || flow.removingApproval)
-                        }
-                    }
                     if flow.access != .missing {
                         Button("Verify access") { flow.verifyAccess() }
                             .help("Check whether Nuncid can see other windows, not only the Screen Recording switch.")
                     }
+                    if flow.needsGuidance {
+                        Button("Open System Settings…") { flow.openSystemSettings() }
+                        if flow.restartRequired {
+                            Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
+                                .disabled(flow.restarting || flow.removingApproval)
+                        }
+                    }
                 }
-                if let verification = flow.verification {
-                    Text(verification.message).font(.callout)
-                        .foregroundStyle(verification == .confirmed ? Color.green : Color.secondary)
+                // The four actions together exceed the available width.
+                // Keep the destructive option separate from the checks.
+                if flow.access == .stale {
+                    ApprovalRemovalButton(flow: flow).fixedSize()
                 }
-                if let error = flow.error { Text(error).font(.callout).foregroundStyle(.red) }
             }
         }
     }

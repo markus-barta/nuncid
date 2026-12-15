@@ -109,18 +109,34 @@ enum ScreenRecordingAccessCopy {
         case .stale: return "Screen Recording needs to be allowed again"
         case .missing: return "Allow Screen Recording"
         case .ready, .unconfirmed:
-            return restartRequired ? "Restart to finish setup" : "Screen Recording is allowed"
+            if restartRequired { return "Restart to finish setup" }
+            return access == .ready ? "Screen Recording is allowed" : "Screen Recording is on"
         }
     }
 
-    static func settingsDetail(access: ScreenRecordingAccess, restartRequired: Bool) -> String {
+    static func settingsDetail(access: ScreenRecordingAccess, restartRequired: Bool,
+                               verification: ScreenRecordingVerification? = nil) -> String {
         switch access {
         case .stale:
-            return "macOS still shows Nuncid as allowed, but this version can’t read other windows. Remove Nuncid from Screen Recording, add it again, then restart."
-        case .missing, .ready, .unconfirmed:
-            return restartRequired || access == .missing
-                ? "Open settings, drag Nuncid into the list, enable it, then restart."
-                : "Nuncid is ready to recognize references on your screen."
+            if verification == .stillBlocked {
+                return "Nuncid still can’t read other windows. Remove its old approval, add it again in System Settings, then restart."
+            }
+            return "Screen Recording is on, but Nuncid can’t read other windows. Remove its old approval, add it again, then restart."
+        case .missing:
+            return "Open settings, drag Nuncid into the list, enable it, then restart."
+        case .ready, .unconfirmed:
+            if restartRequired {
+                if verification == .needAnotherWindow {
+                    return "Restart Nuncid to apply the change. To verify first, open another app’s window."
+                }
+                return "Restart Nuncid to apply the change."
+            }
+            if access == .ready {
+                if verification == .confirmed { return "Access confirmed. Nuncid can read other windows." }
+                return "Nuncid is ready to recognize references on your screen."
+            }
+            if verification == .needAnotherWindow { return "Nuncid couldn’t verify access. Open another app’s window and try again." }
+            return "Open another app’s window to verify access."
         }
     }
 }

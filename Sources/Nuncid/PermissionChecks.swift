@@ -177,7 +177,8 @@ import Darwin
             session.set(blocker, active: true)
             guard request(flow) == nil else { return ["unavailable desktop offered removal"] }
             session.set(blocker, active: false)
-            guard !mayStart(), !confirm(), evidence.checks == original, !flow.removingApproval else {
+            flow.noteUnchangedApproval(read: read)
+            guard !mayStart(), !confirm(), flow.error == nil, evidence.checks == original, !flow.removingApproval else {
                 return ["removal crossed a screen session"]
             }
         }
@@ -197,8 +198,59 @@ import Darwin
         return []
     }
 
+    static func checkVerification() -> [String] {
+        let cases: [(ScreenRecordingAccess, ScreenRecordingVerification?)] = [
+            (.missing, nil), (.ready, .confirmed), (.unconfirmed, .needAnotherWindow), (.stale, .stillBlocked)
+        ]
+        let session = ScreenSession(probe: { true })
+        for (start, result) in cases {
+            for (end, _) in cases {
+                let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
+                flow.record(preflightGranted: start != .missing, access: start)
+                flow.noteVerification()
+                var changes = 0
+                let listener = flow.objectWillChange.sink { changes += 1 }
+                flow.noteVerification()
+                listener.cancel()
+                guard changes == 0, flow.verification == result else { return ["repeated verification changed feedback"] }
+                flow.error = "Old instructions"
+                flow.record(preflightGranted: end != .missing, access: end)
+                guard flow.error == (start == end ? "Old instructions" : nil),
+                      flow.verification == (start == end ? result : nil),
+                      flow.captureAllowed == (end == .ready || end == .unconfirmed) else {
+                    return ["access change retained old feedback or changed detection"]
+                }
+                flow.error = nil
+                flow.noteUnchangedApproval(read: session.read)
+                guard (flow.error != nil) == (end == .stale) else { return ["obsolete removal error hid current instructions"] }
+                flow.noteVerification()
+                flow.pauseChecks()
+                guard flow.verification == nil, flow.error == nil else { return ["feedback crossed a session boundary"] }
+                flow.noteVerification()
+                flow.error = "Old instructions"
+                flow.settingsOpened()
+                guard flow.verification == nil, flow.error == nil, !flow.captureAllowed, flow.restartRequired else {
+                    return ["verification crossed a new setup"]
+                }
+            }
+        }
+        let hint = ScreenRecordingAccessCopy.settingsDetail(access: .unconfirmed, restartRequired: false)
+        let retry = ScreenRecordingAccessCopy.settingsDetail(access: .unconfirmed, restartRequired: false,
+                                                             verification: .needAnotherWindow)
+        let restart = ScreenRecordingAccessCopy.settingsDetail(access: .unconfirmed, restartRequired: true,
+                                                               verification: .needAnotherWindow)
+        let stale = ScreenRecordingAccessCopy.settingsDetail(access: .stale, restartRequired: true, verification: .stillBlocked)
+        let ready = ScreenRecordingAccessCopy.settingsDetail(access: .ready, restartRequired: false, verification: .confirmed)
+        guard ready.contains("Access confirmed"), stale.contains("still can’t read"), stale.contains("restart"),
+              restart.contains("Restart"), restart.contains("another app’s window"),
+              hint.contains("another app’s window"), retry.contains("try again"), hint != retry,
+              ScreenRecordingAccessCopy.settingsTitle(access: .unconfirmed, restartRequired: true) == "Restart to finish setup"
+        else { return ["access feedback must preserve the result and the next step"] }
+        return []
+    }
+
     static func run() -> [String] {
-        var failures = checkSession() + checkIdleAccess() + checkRemoval()
+        var failures = checkSession() + checkIdleAccess() + checkRemoval() + checkVerification()
         func check(_ value: Bool, _ name: String) { if !value { failures.append(name) } }
         let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
         check(flow.needsGuidance, "denied permission gates detection")
@@ -284,17 +336,6 @@ import Darwin
               "confirmed access keeps the allowed title")
         check(ScreenRecordingAccessCopy.settingsDetail(access: .ready, restartRequired: false) == "Nuncid is ready to recognize references on your screen.",
               "confirmed access keeps the ready detail")
-        let unconfirmed = ScreenRecordingPermissionFlow(granted: true, appURL: nil)
-        unconfirmed.record(preflightGranted: true, access: .unconfirmed)
-        unconfirmed.noteVerification()
-        check(unconfirmed.verification == .needAnotherWindow, "verify asks for another window when nothing can be compared")
-        unconfirmed.record(preflightGranted: true, access: .ready)
-        unconfirmed.noteVerification()
-        check(unconfirmed.verification == .confirmed, "verify confirms a live grant")
-        unconfirmed.record(preflightGranted: true, access: .stale)
-        check(unconfirmed.verification == nil, "a stale result clears a previous confirmation")
-        unconfirmed.noteVerification()
-        check(unconfirmed.verification == .stillBlocked, "verify explains a confirmed stale grant")
         let held = ScreenRecordingPermissionFlow(granted: true, appURL: nil)
         held.record(preflightGranted: true, access: .ready)
         held.applyLiveVerdict(.stale, preflightGranted: true, confirmStaleImmediately: false)
