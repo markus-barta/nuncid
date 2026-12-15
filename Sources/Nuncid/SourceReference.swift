@@ -158,9 +158,13 @@ private struct CopyMenu: ViewModifier {
         } else {
             content
                 .help(caption.help(for: target))
-                .opacity(notice == nil ? 1 : 0.01)
                 .contextMenu { commands }
                 .accessibilityActions { commands }
+                // Reserve the label's space while the notice replaces it.
+                .opacity(notice == nil ? 1 : 0)
+                .disabled(notice != nil)
+                .allowsHitTesting(notice == nil)
+                .accessibilityHidden(notice != nil)
                 .overlay(alignment: .trailing) {
                     if let notice {
                         Text(notice).font(.system(size: 11, weight: .semibold).width(.condensed))
@@ -210,7 +214,7 @@ extension ReferenceCopy {
         panel.orderBack(nil)
         defer { panel.orderOut(nil) }
         var counts: [Int] = []
-        for message in [nil, "Copied", "Copy failed", "Not copied", nil] {
+        for message in [nil, "Copied", "Copy failed", "Not copied"] {
             var requests = 0
             let modifier = CopyMenu(copy: ReferenceCopy(), target: target, caption: SourceCaption(line)).seeded(message)
             let root = Link(destination: URL(string: "#fixture")!) {
@@ -227,20 +231,30 @@ extension ReferenceCopy {
             host.layoutSubtreeIfNeeded()
             try? await Task.sleep(nanoseconds: 80_000_000)
             let center = host.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
-            for i in 1...4 {
-                func event(_ type: NSEvent.EventType) -> NSEvent {
-                    NSEvent.mouseEvent(with: type, location: center, modifierFlags: [],
-                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
-                                       context: nil, eventNumber: i, clickCount: 1, pressure: 1)!
+            func click() async -> Int {
+                let previous = requests
+                for i in 1...4 {
+                    func event(_ type: NSEvent.EventType) -> NSEvent {
+                        NSEvent.mouseEvent(with: type, location: center, modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                                           context: nil, eventNumber: i, clickCount: 1, pressure: 1)!
+                    }
+                    NSApp.postEvent(event(.leftMouseUp), atStart: true)
+                    NSApp.postEvent(event(.leftMouseDown), atStart: true)
+                    try? await Task.sleep(nanoseconds: 20_000_000)
                 }
-                NSApp.postEvent(event(.leftMouseUp), atStart: true)
-                NSApp.postEvent(event(.leftMouseDown), atStart: true)
-                try? await Task.sleep(nanoseconds: 20_000_000)
+                return requests - previous
             }
-            counts.append(requests)
+            counts.append(await click())
+            if message == "Not copied" {
+                // Let the real feedback timer restore this very same link.
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                counts.append(await click())
+            }
         }
         print("Copy feedback link counts", counts)
-        guard counts.first == 4, counts.last == 4 else { return ["copy feedback link control did not activate"] }
+        guard counts == [4, 0, 0, 0, 4] else { return ["unexpected link activation during or after copy feedback"] }
+        print("Copy notices blocked source clicks and restored the link after feedback")
         return []
     }
 }
