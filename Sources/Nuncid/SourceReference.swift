@@ -183,6 +183,69 @@ private struct CopyMenu: ViewModifier {
     }
 }
 
+#if DEBUG
+private extension CopyMenu {
+    func seeded(_ message: String?) -> CopyMenu {
+        var menu = self
+        menu._feedback = State(initialValue: message)
+        return menu
+    }
+}
+
+extension ReferenceCopy {
+    /// Isolate the modifier on a local fragment. The link never launches
+    /// a browser, and no clipboard command is invoked.
+    static func checkFeedbackLink() async -> [String] {
+        guard ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+              ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted",
+              NuncidWindowPlacement.probeScreen == nil else { return [] }
+        let line = TicketLine(key: "#42", state: "open", title: "Test", source: "gh", metadata: "example/sample · Test")
+        guard let target = SourceReference(line) else { return ["missing copy fixture"] }
+        let rect = CGRect(x: 0, y: 0, width: 220, height: 80)
+        let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.alphaValue = 0
+        panel.sharingType = .none
+        panel.ignoresMouseEvents = true
+        panel.center()
+        panel.orderBack(nil)
+        defer { panel.orderOut(nil) }
+        var counts: [Int] = []
+        for message in [nil, "Copied", "Copy failed", "Not copied", nil] {
+            var requests = 0
+            let modifier = CopyMenu(copy: ReferenceCopy(), target: target, caption: SourceCaption(line)).seeded(message)
+            let root = Link(destination: URL(string: "#fixture")!) {
+                Text("source").frame(width: 44, height: 20).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .modifier(modifier)
+            .frame(width: rect.width, height: rect.height)
+            .environment(\.openURL, OpenURLAction { _ in requests += 1; return .handled })
+            let host = NSHostingView(rootView: root)
+            host.sizingOptions = []
+            panel.contentView = host
+            host.frame = rect
+            host.layoutSubtreeIfNeeded()
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            let center = host.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+            for i in 1...4 {
+                func event(_ type: NSEvent.EventType) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: center, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                                       context: nil, eventNumber: i, clickCount: 1, pressure: 1)!
+                }
+                NSApp.postEvent(event(.leftMouseUp), atStart: true)
+                NSApp.postEvent(event(.leftMouseDown), atStart: true)
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            counts.append(requests)
+        }
+        print("Copy feedback link counts", counts)
+        guard counts.first == 4, counts.last == 4 else { return ["copy feedback link control did not activate"] }
+        return []
+    }
+}
+#endif
+
 /// Reserve the link's visible width before the card scales down. Keep
 /// the row's original height and center the link in its vertical padding.
 private struct SourceLinkLayout: Layout {
