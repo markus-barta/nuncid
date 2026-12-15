@@ -270,6 +270,20 @@ enum ScreenReferenceChecks {
         let run = ScreenReferenceClassifier.Paste.github(.workflowRun(id: 8, repo: "example/project"))
         check(paste("gh pr view 7 -Rgithub.com/example/project") == pastedPull && paste("https://github.com/example/project/pull/7/files") == pastedPull,
               "pasted PR command and link")
+        let review = "https://github.com/example/project/pull/7/"
+        let hash = String(repeating: "abcDEF0123", count: 4)
+        for tab in ["changes", "commits"] {
+            let path = review + tab
+            for suffix in ["", "/", "?w=1", "/\(hash)", "/\(hash)/#diff-123", "/\(hash)?w=1#r248"] {
+                check(paste(path + suffix) == pastedPull, "review link did not identify only its pull request")
+            }
+            for invalid in [hash + "0", String(hash.dropLast()), hash + ".." + hash, "x" + hash.dropFirst(),
+                            "%61" + hash.dropFirst(), "/" + hash, hash + "/more", hash + ".", hash + "/..",
+                            hash + "?next=" + review, hash + " PR 8"] {
+                if case .rejected = paste(path + "/" + invalid) { continue }
+                failures.append("a malformed or ambiguous review link supplied a pull request")
+            }
+        }
         check(paste("gh run view 8 --repo github.com/example/project --attempt 2") == run
             && paste("https://github.com/example/project/actions/runs/8/job/123") == run, "pasted run command and link")
         for bad in ["0", "#0", "SAMPLE-0", "SAMPLE-1 SAMPLE-2", "#2 3", "7.0.2", "issue_id: 7",

@@ -170,7 +170,11 @@ enum ScreenReferenceClassifier {
             if let match = url.firstMatch(in: path, options: .anchored, range: fullRange(path)) {
                 let suffix = (path as NSString).substring(from: NSMaxRange(match.range))
                 let pull = (path as NSString).substring(with: match.range(at: 2)).lowercased() == "pull"
-                let extra = pull ? #"^/(?:files|checks|commits)/?$"# : #"^/job/[0-9]+/?$"#
+                // A review URL identifies the PR. Its optional full commit
+                // hash is path syntax only and never becomes a lookup target.
+                let extra = pull
+                    ? #"^/(?:files|checks|(?:changes|commits)(?:/[0-9a-fA-F]{40})?)/?$"#
+                    : #"^/job/[0-9]+/?$"#
                 guard suffix.isEmpty || suffix == "/" || suffix.range(of: extra, options: .regularExpression) != nil else {
                     return incomplete
                 }

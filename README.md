@@ -175,6 +175,9 @@ Paste one reference at a time. A Paimos link uses only the tracker configured
 for that address, including its aliases. Unrecognized or mixed links stop with
 a message. GitHub PR and run links and scoped `gh` commands use the same
 classification rules as screen references.
+You can paste a GitHub **Files changed** link, including a link to a single
+commit in a pull request. The card shows the pull request. Nuncid skips the
+commit hash and does not verify which commits belong to the pull request.
 Run, PR and repository cache identities are distinct.
 On a GitHub card or while a GitHub lookup is pending or unsuccessful, enter a full ticket key or paste a GitHub link. A bare number or project arrow cannot reuse a previously saved ticket. You can still choose a project first and then enter its number. If typing digits cancels a pending GitHub lookup, dismiss the hint before typing a new number on the previous card.
 
