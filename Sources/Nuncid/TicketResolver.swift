@@ -102,11 +102,6 @@ private final class ProcessOutputBuffer: @unchecked Sendable {
     }
 }
 
-struct ResolvedCandidate: Hashable, Sendable {
-    let proposal: CandidateProposal
-    let line: TicketLine
-}
-
 actor TicketResolver {
     private var cache: [String: CacheEntry] = [:]
     // Register the boundary synchronously. An actor hop from a later lookup
@@ -276,75 +271,6 @@ actor TicketResolver {
     private func finishLookup(_ key: String) {
         guard let waiters = inFlight.removeValue(forKey: key) else { return }
         for waiter in waiters.values { waiter.resume() }
-    }
-
-    /// Resolves evidence-backed candidates first. The weight-1 namespace sweep is launched only
-    /// when that phase produced no real ticket, keeping common scans from fanning out broadly.
-    func resolve(_ plan: ResolutionPlan) async -> [ResolvedCandidate] {
-        guard !Task.isCancelled else { return [] }
-        applyPendingClear()
-        let generation = cacheGeneration
-        let phases = plan.lookupPhases
-        let maximumResults = HoverResultPolicy.maximumResults
-        let primary = await resolvePhase(phases.primary, maximumResults: maximumResults, generation: generation)
-        guard generation == cacheGeneration, !Task.isCancelled else { return [] }
-        guard ResolutionLookupPolicy.shouldResolveFallback(primaryResolvedCount: primary.count) else { return primary }
-        return await resolvePhase(phases.fallback, maximumResults: maximumResults, generation: generation)
-    }
-
-    private func resolvePhase(
-        _ proposals: [CandidateProposal],
-        maximumResults: Int,
-        generation: Int
-    ) async -> [ResolvedCandidate] {
-        let bounded = Array(proposals.prefix(ResolutionPlan.maximumCandidates))
-        guard !bounded.isEmpty, !Task.isCancelled else { return [] }
-        let resolved = await withTaskGroup(of: (Int, TicketLine?).self, returning: [(Int, TicketLine?)].self) { group in
-            var launched = ResolutionLookupPolicy.initialCount(total: bounded.count)
-            for index in 0..<launched {
-                let proposal = bounded[index]
-                group.addTask { [weak self] in
-                    guard let self, !Task.isCancelled else { return (index, nil) }
-                    return (index, await self.resolveEntry(proposal.spec, generation: generation)?.line)
-                }
-            }
-            var values: [(Int, TicketLine?)] = []
-            var realIDs = Set<String>()
-            while let value = await group.next() {
-                guard !Task.isCancelled else {
-                    group.cancelAll()
-                    break
-                }
-                values.append(value)
-                if let line = value.1 { realIDs.insert(line.id) }
-                if ResolutionLookupPolicy.shouldLaunchNext(
-                    launched: launched,
-                    total: bounded.count,
-                    resolvedCount: realIDs.count,
-                    maximumResults: maximumResults,
-                    isCancelled: Task.isCancelled
-                ) {
-                    let index = launched
-                    let proposal = bounded[index]
-                    launched += 1
-                    group.addTask { [weak self] in
-                        guard let self, !Task.isCancelled else { return (index, nil) }
-                        return (index, await self.resolveEntry(proposal.spec, generation: generation)?.line)
-                    }
-                }
-            }
-            return values
-        }
-        guard generation == cacheGeneration else { return [] }
-        var seen = Set<String>()
-        return resolved
-            .sorted { $0.0 < $1.0 }
-            .compactMap { index, line -> ResolvedCandidate? in
-                guard let line, seen.insert(line.id).inserted else { return nil }
-                return ResolvedCandidate(proposal: bounded[index], line: line)
-            }
-            .prefix(maximumResults)
-            .map { $0 }
     }
 
     func forgetMisses(for specs: [CandidateSpec]) {

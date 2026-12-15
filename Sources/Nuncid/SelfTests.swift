@@ -1144,13 +1144,6 @@ private actor ResolverConcurrencyProbe {
               scannedSource != movedSource else {
             fputs("self-test failed: stable anchor identity and source movement\n", stderr); exit(1)
         }
-        guard ResolutionLookupPolicy.initialCount(total: 16) == 4,
-              ResolutionLookupPolicy.initialCount(total: 2) == 2,
-              ResolutionLookupPolicy.shouldLaunchNext(launched: 4, total: 16, resolvedCount: 2, maximumResults: 12),
-              !ResolutionLookupPolicy.shouldLaunchNext(launched: 4, total: 16, resolvedCount: 12, maximumResults: 12),
-              !ResolutionLookupPolicy.shouldLaunchNext(launched: 16, total: 16, resolvedCount: 0, maximumResults: 12) else {
-            fputs("self-test failed: bounded lookup scheduling policy\n", stderr); exit(1)
-        }
         let owners = [Tracker.ppm, .pma].map { ProjectDescriptor(key: "NUNCID", name: "Synthetic", aliases: [], tracker: $0) }
         let manualDirectory = TrackerDirectory(connections: TrackerConnection.defaults, projects: owners, persists: false)
         guard manualDirectory.manualRoute(for: "GLINT") == .choose([.ppm, .pma], verified: true),
