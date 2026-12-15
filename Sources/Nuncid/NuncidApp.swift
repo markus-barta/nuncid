@@ -193,9 +193,7 @@ enum AutomatedWindowProbe {
     let updater = AppUpdater()
     let permissionFlow = ScreenRecordingPermissionFlow()
     var canDetect: Bool { permissionFlow.captureAllowed }
-    @Published var screenRecordingGranted: Bool {
-        didSet { permissionFlow.update(granted: screenRecordingGranted) }
-    }
+    var settingsVisible: Bool { settingsWindowController?.window?.isVisible == true }
     let menuActivity = InspectionActivity()
     let forgetFeedback = ForgetFeedback()
     @Published private(set) var hoverScanningEnabled = false
@@ -229,14 +227,8 @@ enum AutomatedWindowProbe {
         presentationPreferences = presentation
         inspectHotKey = preferences.inspectHotKey
         pinHotKey = preferences.pinHotKey
-        screenRecordingGranted = permissionFlow.granted
         hotKeyMonitor = GlobalHotKeyMonitor()
         coordinator = HoverCoordinator(appState: self)
-        permissionFlow.onGrantedChange = { [weak self] granted in
-            guard let self, self.screenRecordingGranted != granted else { return }
-            self.screenRecordingGranted = granted
-        }
-        refreshScreenRecordingAccess()
         hotKeyMonitor.onCommand = { [weak self] command in
             guard let self else { return }
             switch command {
@@ -276,12 +268,10 @@ enum AutomatedWindowProbe {
         permissionFlow.openSystemSettings()
     }
     func refreshScreenRecordingAccess() {
-        permissionFlow.recheckAccess()
-        if screenRecordingGranted != permissionFlow.granted {
-            screenRecordingGranted = permissionFlow.granted
-        }
+        coordinator.checkPermission()
     }
     func openSettings() {
+        refreshScreenRecordingAccess()
         if settingsWindowController == nil { settingsWindowController = SettingsWindowController(state: self) }
         if let window = settingsWindowController?.window, window.isMiniaturized {
             window.deminiaturize(nil)
