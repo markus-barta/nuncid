@@ -622,7 +622,7 @@ private struct CardLayoutProbe: NSViewRepresentable {
 extension View {
     @ViewBuilder func measureForCardProbe(_ name: String) -> some View {
 #if DEBUG
-        if CardLayoutProbe.enabled {
+        if CardLayoutProbe.enabled || (name == "sampleSource" && CommandLine.arguments.contains("--settings-window-self-test")) {
             background(CardLayoutProbe(name: name).allowsHitTesting(false))
         } else { self }
 #else
@@ -1746,6 +1746,17 @@ private struct GhostNavigationButton: View {
 }
 
 struct AppearanceCardPreview: View {
+#if DEBUG
+    @MainActor static func checkStaticSource() -> Bool {
+        let sample = Self(preferences: .defaults, shortcutLabel: nil, scrollModifier: .option)
+        let host = NSHostingView(rootView: sample.frame(width: 720, height: 320))
+        host.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
+        host.layoutSubtreeIfNeeded()
+        guard let source = CardLayoutProbe.frames(in: host)["sampleSource"] else { return false }
+        return source[2] > 0 && source[3] > 0
+    }
+#endif
+
     let preferences: PresentationPreferences
     let shortcutLabel: String?
     let scrollModifier: PopupScrollModifier
@@ -1772,7 +1783,11 @@ struct AppearanceCardPreview: View {
             OverlayContent(lines: sampleLines, selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1, sticky: true, shortcutLabel: shortcutLabel, statusText: nil, entry: nil, preferences: preferences, constrainedSize: CGSize(width: actualWidth, height: height), scrollModifier: scrollModifier, onClose: {}, onTogglePin: {}, onCycleResult: { _ in }, onCycleProject: { _ in }, baseline: baseline)
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: actualWidth * scale, height: height * scale, alignment: .topLeading)
-                .accessibilityLabel("Live ticket card preview")
+                .environment(\.isSampleCard, true)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Sample ticket card")
+                .accessibilityValue("\(preferences.textSize.title) text, \(preferences.width.title) width, \(preferences.density.title) density, \(preferences.surface.title) surface")
                 .frame(maxWidth: .infinity, alignment: .top)
         }
         .frame(height: min(300, OverlayMetrics.preferredHeight(lines: sampleLines, sticky: true, preferences: preferences)))

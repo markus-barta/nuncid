@@ -59,7 +59,16 @@ private struct ReferenceCopyKey: EnvironmentKey {
     static let defaultValue: ReferenceCopy? = nil
 }
 
+private struct SampleCardKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    var isSampleCard: Bool {
+        get { self[SampleCardKey.self] }
+        set { self[SampleCardKey.self] = newValue }
+    }
+
     var referenceCopy: ReferenceCopy? {
         get { self[ReferenceCopyKey.self] }
         set { self[ReferenceCopyKey.self] = newValue }
@@ -198,6 +207,7 @@ private struct SourceLinkLayout: Layout {
 struct SourceDestinationLink: View {
     let line: TicketLine
     @Environment(\.referenceCopy) private var copy
+    @Environment(\.isSampleCard) private var isSample
     @State private var hovering = false
 
     var bodyScale: CGFloat = 1
@@ -212,7 +222,11 @@ struct SourceDestinationLink: View {
 
     @ViewBuilder private var link: some View {
         let caption = SourceCaption(line)
-        if let copy, let target = SourceReference(line) {
+        // A live card may also have no copy actions. Only the appearance
+        // sample skips destination resolution and renders a static label.
+        if isSample {
+            linkedBadge(caption).measureForCardProbe("sampleSource")
+        } else if let copy, let target = SourceReference(line) {
             label(caption, url: target.destination)
                 .modifier(CopyMenu(copy: copy, target: target, caption: caption))
         } else {
@@ -221,18 +235,22 @@ struct SourceDestinationLink: View {
         }
     }
 
+    private func linkedBadge(_ caption: SourceCaption) -> some View {
+        HStack(spacing: 3) {
+            SourceBadge(caption: caption)
+            Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .bold))
+        }
+        .foregroundStyle(hovering ? Color.accentColor : Color.secondary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 3)
+        .background(Color.accentColor.opacity(hovering ? 0.12 : 0.001), in: Capsule())
+        .contentShape(Capsule())
+    }
+
     @ViewBuilder private func label(_ caption: SourceCaption, url: URL?) -> some View {
         if let destination = url {
             Link(destination: destination) {
-                HStack(spacing: 3) {
-                    SourceBadge(caption: caption)
-                    Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .bold))
-                }
-                .foregroundStyle(hovering ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
-                .background(Color.accentColor.opacity(hovering ? 0.12 : 0.001), in: Capsule())
-                .contentShape(Capsule())
+                linkedBadge(caption)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(caption.label(linked: true))

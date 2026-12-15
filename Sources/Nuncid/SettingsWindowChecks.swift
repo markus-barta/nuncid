@@ -23,6 +23,11 @@ import SwiftUI
             fputs("self-test failed: repeated reopen replaced Settings\n", stderr)
             Darwin.exit(1)
         }
+        guard AppearanceCardPreview.checkStaticSource() else {
+            fputs("self-test failed: Appearance did not render a static source label\n", stderr)
+            Darwin.exit(1)
+        }
+        print("Appearance sample rendered a static source without a tracker link")
         guard MenuBarScanFeedbackController.checkLayout() else {
             fputs("self-test failed: detection feedback text or panel geometry\n", stderr)
             Darwin.exit(1)
