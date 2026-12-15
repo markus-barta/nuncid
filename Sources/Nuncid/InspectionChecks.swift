@@ -47,7 +47,7 @@ enum InspectionChecks {
 
         let start = Date(timeIntervalSince1970: 100)
         let point = CGPoint(x: 100, y: 100)
-        var waiting = MenuBarTargetSelection(now: start, expires: false)
+        var waiting = MenuBarTargetSelection()
         check(waiting.update(position: point, eligible: false, now: start.addingTimeInterval(3_600)) == .waiting, "no menu timeout")
         check(waiting.update(position: point, eligible: true, now: start.addingTimeInterval(3_601), clicked: true, permissionGranted: false) == .waiting, "permission pause retains target ownership")
         check(waiting.update(position: point, eligible: true, now: start.addingTimeInterval(3_602)) == .waiting, "resume requires fresh dwell")

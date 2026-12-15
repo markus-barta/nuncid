@@ -2222,6 +2222,12 @@ enum LookupSourceLifecyclePolicy {
             return ["a click or partial dwell survived a capture pause"]
         }
         coordinator.cancelMenuTargetSelection()
+        var samples = 0
+        func samplePointer() -> CGPoint { samples += 1; return .zero }
+        guard !coordinator.advanceMenuTargetSelection(at: samplePointer()), samples == 0 else {
+            return ["a retired menu target still sampled the pointer"]
+        }
+        print("Retired menu selection skipped the pointer read")
         let card = coordinator.overlay
         card.onScrollActivityChange = { [weak card] in update(pinned: true, fading: card?.hasScrollDeadline == true) }
         let failures = card.checkScrollDeadline { timers.pointer != nil }
@@ -2346,7 +2352,7 @@ enum LookupSourceLifecyclePolicy {
 
     private func armDetectionTarget() {
         cancelMenuTargetSelection()
-        menuTargetSelection = MenuBarTargetSelection(now: Date(), expires: false)
+        menuTargetSelection = MenuBarTargetSelection()
         // This is also the recovery path if the original display went away.
         publishDetectionState(activity: screenPaused ? ExplorationSession.Pause.desktop.rawValue :
             (appState?.permissionFlow.targetActivity ?? "Detection on · Point at an ID"))
@@ -2414,8 +2420,10 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
-    private func advanceMenuTargetSelection(at position: CGPoint, clicked: Bool = false) -> Bool {
+    private func advanceMenuTargetSelection(at pointer: @autoclosure () -> CGPoint, clicked: Bool = false) -> Bool {
         guard !screenPaused, var selection = menuTargetSelection else { return false }
+        // Once armed selection ends, exploration owns the fresh pointer sample.
+        let position = pointer()
         let decision = selection.update(position: position, eligible: eligibleDetectionTarget(position),
                                         now: Date(), clicked: clicked,
                                         permissionGranted: appState?.canDetect == true)

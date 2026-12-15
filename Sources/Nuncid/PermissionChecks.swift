@@ -51,7 +51,7 @@ import Darwin
                                                  pointer: pointer, eligible: { _ in false }) == detached
         else { return ["resuming after a display change missed the armed state or chose an invalid target"] }
         let now = Date()
-        var waiting = MenuBarTargetSelection(now: now, expires: false)
+        var waiting = MenuBarTargetSelection()
         _ = waiting.update(position: .zero, eligible: true, now: now)
         waiting.resetDwell()
         guard flow.targetActivity == "Detection on · Point at an ID",

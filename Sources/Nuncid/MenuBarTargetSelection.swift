@@ -1,8 +1,8 @@
 import Foundation
 
 /// No capture occurs here. Select one initial content target before starting
-/// detection; consuming it prevents duplicate dwell/click starts. Persistent
-/// detection disables expiry and keeps waiting through permission pauses.
+/// detection. The wait never expires. A pause resets the dwell, and a
+/// consumed selection cannot trigger another scan.
 struct MenuBarTargetSelection {
     enum Decision: Equatable {
         case waiting
@@ -13,15 +13,10 @@ struct MenuBarTargetSelection {
         screenFrame.contains(position) && position.y < screenFrame.maxY - menuHeight
     }
 
-    static let timeout: TimeInterval = 15
     static let settleDuration: TimeInterval = 0.35
-    private let startedAt: Date
-    private let expires: Bool
     private var anchor: CGPoint?
     private var stableSince: Date?
     private var finished = false
-
-    init(now: Date, expires: Bool = true) { startedAt = now; self.expires = expires }
 
     static func resumeTarget(origin: CGPoint, visible: Bool, pointer: @autoclosure () -> CGPoint,
                              eligible: (CGPoint) -> Bool) -> CGPoint? {
@@ -38,15 +33,7 @@ struct MenuBarTargetSelection {
     mutating func update(position: CGPoint, eligible: Bool, now: Date,
                          clicked: Bool = false, permissionGranted: Bool = true) -> Decision {
         guard !finished else { return .cancelled }
-        if !expires, !permissionGranted {
-            resetDwell()
-            return .waiting
-        }
-        guard permissionGranted, !expires || now.timeIntervalSince(startedAt) < Self.timeout else {
-            finished = true
-            return .cancelled
-        }
-        guard eligible else {
+        guard permissionGranted, eligible else {
             resetDwell()
             return .waiting
         }
