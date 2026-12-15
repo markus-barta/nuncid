@@ -16,6 +16,7 @@ import SwiftUI
     private var consecutiveStaleSamples = 0
     private var helper: PermissionHelperController?
     private let restarter = PermissionRestarter()
+    private var setupGeneration = 0
     private let updater: AppUpdater?
     private var updateObservation: AnyCancellable?
     var openUpdates: (() -> Void)?
@@ -136,13 +137,22 @@ import SwiftUI
 
     func record(preflightGranted: Bool, access next: ScreenRecordingAccess) {
         let previouslyAllowed = captureAllowed
+        let confirmed = preflightGranted && next == .ready && (access != .ready || restartRequired)
         if granted != preflightGranted { granted = preflightGranted }
         if access != next {
             clearFeedback()
             invalidateRemoval()
             access = next
         }
-        if next == .ready, restartRequired { restartRequired = false }
+        if confirmed {
+            // Access may recover while a menu is open or a restart is being
+            // prepared. None of those actions belongs to a later revocation.
+            setupGeneration += 1
+            restarter.cancelPreparation()
+            if restartRequired { restartRequired = false }
+            helper?.dismiss()
+            helper = nil
+        }
         if previouslyAllowed != captureAllowed { onCaptureChange?(captureAllowed) }
     }
 
@@ -256,18 +266,47 @@ import SwiftUI
         }
     }
 
+    var settingsAction: () -> Void {
+        { [weak self, setupGeneration] in
+            guard let self, self.setupGeneration == setupGeneration else { return }
+            self.openSystemSettings()
+        }
+    }
+
     func openSystemSettings() {
-        guard !removingApproval else { return }
+        guard needsGuidance, !restarting, !removingApproval else { return }
+        let generation = setupGeneration
         invalidateRemoval()
         error = nil
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"),
               NSWorkspace.shared.open(url) else {
-            error = "Open System Settings → Privacy & Security → Screen Recording."; return
+            if setupGeneration == generation { error = "Open System Settings → Privacy & Security → Screen Recording." }
+            return
         }
+        guard setupGeneration == generation, needsGuidance else { return }
+        showHelper()
+    }
+
+    private func showHelper() {
         settingsOpened()
         if helper == nil { helper = PermissionHelperController(flow: self) }
         helper?.show()
     }
+
+#if DEBUG
+    func checkHelperRecovery() -> Bool {
+        guard AutomatedWindowProbe.active, helper == nil else { return false }
+        showHelper()
+        guard let panel = helper, let window = panel.window, window.isVisible, panel.isPlacing else { return false }
+        defer { panel.dismiss() }
+        record(preflightGranted: true, access: .unconfirmed)
+        guard window.isVisible, restartRequired, needsGuidance else { return false }
+        record(preflightGranted: true, access: .stale)
+        guard window.isVisible, restartRequired else { return false }
+        record(preflightGranted: true, access: .ready)
+        return helper == nil && !window.isVisible && !panel.isPlacing && !restartRequired && captureAllowed
+    }
+#endif
 
     func settingsOpened() {
         let previouslyAllowed = captureAllowed
@@ -276,14 +315,22 @@ import SwiftUI
         if previouslyAllowed { onCaptureChange?(false) }
     }
 
-    func restart() {
-        guard !restarting, !removingApproval else { return }
+    var restartAction: () -> Void {
+        { [weak self, setupGeneration] in self?.restart(for: setupGeneration) }
+    }
+
+    private func restart(for generation: Int) {
+        guard generation == setupGeneration, needsGuidance, !restarting, !removingApproval else { return }
         guard canRestart else { objectWillChange.send(); return }
         invalidateRemoval()
         error = nil; restarting = true
-        restarter.restart(allowed: { [weak self] in self?.canRestart == true }) { [weak self] message in
-            self?.restarting = false
-            self?.error = message
+        restarter.restart(allowed: { [weak self] in
+            guard let self else { return false }
+            return self.setupGeneration == generation && self.needsGuidance && self.canRestart
+        }) { [weak self] message in
+            guard let self else { return }
+            self.restarting = false
+            if self.setupGeneration == generation { self.error = message }
         }
     }
 }
@@ -294,7 +341,7 @@ private struct PermissionRestartButton: View {
     var body: some View {
         Group {
             if flow.canRestart {
-                Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
+                Button(flow.restarting ? "Restarting…" : "Restart Nuncid", action: flow.restartAction)
             } else {
                 Button("Open Updates") { flow.openUpdates?() }
                     .help("Review the update before restarting Nuncid to finish setup.")
@@ -361,7 +408,7 @@ struct PermissionGuideView: View {
                             .settingsInstruction()
                         HStack {
                             ApprovalRemovalButton(flow: flow).fixedSize()
-                            Button("Open System Settings…") { flow.openSystemSettings() }
+                            Button("Open System Settings…", action: flow.settingsAction)
                         }
                     }
                     step(2, title: "Add this version") {
@@ -382,7 +429,7 @@ struct PermissionGuideView: View {
                     }
                 } else {
                     step(1, title: "Open Screen Recording") {
-                        Button("Open System Settings…") { flow.openSystemSettings() }
+                        Button("Open System Settings…", action: flow.settingsAction)
                             .buttonStyle(.borderedProminent).controlSize(.large)
                     }
                     step(2, title: "Drag Nuncid into the list") {
@@ -454,7 +501,7 @@ private struct AppBundleDragSource: NSViewRepresentable {
     func updateNSView(_ view: AppBundleDragView, context: Context) { view.url = url }
 }
 
-final class AppBundleDragView: NSView, NSDraggingSource {
+final class AppBundleDragView: NSView {
     var url: URL
     init(url: URL) {
         self.url = url; super.init(frame: .zero)
@@ -484,8 +531,14 @@ final class AppBundleDragView: NSView, NSDraggingSource {
         let location = convert(event.locationInWindow, from: nil)
         item.setDraggingFrame(NSRect(x: location.x - 26, y: location.y - 26, width: 52, height: 52),
                               contents: NuncidBrand.appIcon)
-        beginDraggingSession(with: [item], event: event, source: self)
+        beginDraggingSession(with: [item], event: event, source: AppBundleDragSourceOwner.shared)
     }
+}
+
+// Confirmation can retire the entire helper during a drag. Its source
+// needs no window or permission state and outlives the session.
+private final class AppBundleDragSourceOwner: NSObject, NSDraggingSource {
+    static let shared = AppBundleDragSourceOwner()
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 }
 
@@ -540,14 +593,29 @@ enum PermissionHelperPlacement {
         var attempts = 0
         placementTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] timer in
             Task { @MainActor in
-                guard let self, self.window?.isVisible == true else { timer.invalidate(); return }
+                guard timer.isValid, let self, self.window?.isVisible == true else { timer.invalidate(); return }
                 self.place(); attempts += 1
                 if attempts >= 5 { timer.invalidate() }
             }
         }
     }
+#if DEBUG
+    var isPlacing: Bool { placementTimer?.isValid == true }
+#endif
+    func dismiss() {
+        placementTimer?.invalidate()
+        placementTimer = nil
+        window?.orderOut(nil)
+    }
     private func place() {
-        guard let window, ScreenSession.shared.available else { return }
+        guard let window else { return }
+#if DEBUG
+        if AutomatedWindowProbe.active {
+            NuncidWindowPlacement.center(window)
+            return
+        }
+#endif
+        guard ScreenSession.shared.available else { return }
         let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first?.processIdentifier
         let entries = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let bounds = entries.first { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }?[kCGWindowBounds as String] as? [String: Any]
@@ -638,7 +706,7 @@ struct PermissionPrivacyStatus: View {
                             .help("Check whether Nuncid can see other windows, not only the Screen Recording switch.")
                     }
                     if flow.needsGuidance {
-                        Button("Open System Settings…") { flow.openSystemSettings() }
+                        Button("Open System Settings…", action: flow.settingsAction)
                         if flow.restartRequired {
                             PermissionRestartButton(flow: flow)
                         }

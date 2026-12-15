@@ -193,9 +193,9 @@ enum MenuBarClickRouter {
             addActionItem(AppState.manualLookupTitle, to: menu) { [weak state] in state?.performManualLookup() }
         }
         if !state.canDetect {
-            addActionItem(state.permissionFlow.menuActionTitle, to: menu) { [weak state] in state?.requestScreenRecording() }
+            addActionItem(state.permissionFlow.menuActionTitle, to: menu, action: state.permissionFlow.settingsAction)
             if state.permissionFlow.restartRequired && state.permissionFlow.canRestart {
-                addActionItem("Restart Nuncid", to: menu) { [weak state] in state?.permissionFlow.restart() }
+                addActionItem("Restart Nuncid", to: menu, action: state.permissionFlow.restartAction)
             }
         }
         addActionItem("Settings…", keyEquivalent: ",", to: menu) { [weak state] in state?.openSettings() }
@@ -215,10 +215,19 @@ enum MenuBarClickRouter {
               let index = previous.items.firstIndex(where: { $0.title == "Restart Nuncid" }),
               let release = ReleaseIdentity(rawVersion: "260919120000.0.0", scheme: .calVer3, sequence: 33)
         else { return false }
+        flow.record(preflightGranted: true, access: .ready)
+        previous.performActionForItem(at: index)
+        guard flow.captureAllowed, !flow.restarting, flow.error == nil else { return false }
+        flow.record(preflightGranted: false, access: .missing)
+        flow.settingsOpened()
+        previous.performActionForItem(at: index)
+        guard flow.needsGuidance, flow.error == nil, !flow.restarting else { return false }
+        let fresh = makeMenu()
+        guard let freshIndex = fresh.items.firstIndex(where: { $0.title == "Restart Nuncid" }) else { return false }
         driver.noteCandidate(release)
         var installs = 0
         driver.showReady { _ in installs += 1 }
-        previous.performActionForItem(at: index)
+        fresh.performActionForItem(at: freshIndex)
         let current = makeMenu()
         guard !flow.canRestart, !flow.restarting, flow.error == nil, flow.restartRequired,
               current.item(withTitle: "Restart Nuncid") == nil,

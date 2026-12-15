@@ -100,16 +100,17 @@ Without screen access, the inspection window shows three clear steps:
 1. **Open System Settings** at Screen Recording.
 2. **Drag Nuncid into the list**, then enable its switch. The small helper offers
    the running app directly, so there is no need to find it with the + button.
-3. **Restart Nuncid** from the guide after allowing access. If the guide shows
+3. If Nuncid confirms access, the helper closes and you’re done. Otherwise,
+   choose **Restart Nuncid** after allowing access. If the guide shows
    **Open Updates**, review the update there. Choose **Restart to Update** for
    the release shown when it’s ready. If the check ends without an update,
    **Restart Nuncid** becomes available again.
 
 The helper appears below or beside System Settings where space permits, with an
 on-screen fallback for smaller displays. Its arrow gently pulses unless Reduce
-Motion is enabled. The app remains paused until permission is available after
-restart; settings and the installed app identity are preserved. A failed restart
-preparation leaves the current app open with an explanation.
+Motion is enabled. Detection stays paused until access is available. Restarting
+preserves your settings and the installed app identity. If Nuncid can’t prepare
+a restart, it stays open and explains why.
 
 If macOS still lists Nuncid after an update but access no longer works, choose
 **Verify access** with another app’s window visible. **Remove old approval…**

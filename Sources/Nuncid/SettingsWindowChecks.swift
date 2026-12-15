@@ -129,11 +129,16 @@ import SwiftUI
         guard settingsWindows().count == 1, settingsWindows().first === window, window.isVisible else {
             fputs("self-test failed: reopening settings must reuse its populated window\n", stderr); Darwin.exit(1)
         }
+        guard ScreenRecordingPermissionFlow(appURL: nil).checkHelperRecovery(), window.isVisible else {
+            fputs("self-test failed: confirmed access did not retire the setup helper\n", stderr)
+            Darwin.exit(1)
+        }
         guard checkSetupRestart(), settingsWindows().count == 1, state.settingsWindow === window,
               window.contentView === content, window.isVisible, lookupButton(in: content) != nil else {
             fputs("self-test failed: competing setup restart or update navigation\n", stderr)
             Darwin.exit(1)
         }
+        print("Confirmed access retired the setup panel, placement and stale restart through revocation")
         print("Setup restart retired for staged update, stale click ignored, existing Settings opened Updates")
         guard await checkSignIn(in: window) else {
             fputs("self-test failed: Developer sign-in lifetime\n", stderr)
