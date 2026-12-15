@@ -151,15 +151,13 @@ enum TrackerDirectoryChecks {
         check(ProjectDescriptor.selectable.contains { $0.key == "HNET" && $0.tracker == extra }, "new projects reach selector")
         let customURL = ScreenReferenceClassifier.classify(.init(lines: ["https://tickets.example/issues/HNET-130"]))
         check(customURL.first?.lookupSpecs == [.issue(tracker: extra, key: "HNET-130")], "custom URL stays on explicit instance")
-        let bare = NearbyToken(raw: "42", kind: .bareNumber(42), sourceOrder: 0)
-        check(CandidatePlanner.candidates(for: bare, context: .init(lastSeenTracker: .ppm, ppmProject: "PAI", pmaProject: "START")).allSatisfy {
-            if case .issue = $0 { return false }; return true
-        }, "additional instances need intentional remembered project for bare numbers")
+        check(ScreenReferenceClassifier.classify(.init(lines: ["42"])).flatMap(\.lookupSpecs).isEmpty,
+              "a selected custom instance never authorizes an unscoped number")
         TrackerDirectory.shared.replace(connections: [], projects: [], persist: false)
         check(ScreenReferenceClassifier.classify(.init(lines: ["ticket 42", "HNET-130"])).flatMap(\.lookupSpecs).isEmpty, "empty configuration never dispatches")
         TrackerDirectory.shared.replace(connections: TrackerConnection.defaults, projects: [], persist: false)
-        let emptyContext = ResolutionContext(lastSeenTracker: .ppm, ppmProject: "PAI", pmaProject: "START")
-        check(EvidenceCandidatePlanner.plan(input: .init(lines: ["ZZZ-1"]), context: emptyContext).proposals.isEmpty, "legacy OCR planner never broadcasts unknown keys")
+        check(ScreenReferenceClassifier.classify(.init(lines: ["ZZZ-1"])).flatMap(\.lookupSpecs).isEmpty,
+              "an unknown project never broadcasts across configured instances")
         TrackerDirectory.shared.replace(connections: [.init(tracker: .ppm, endpoints: [])], projects: [], persist: false)
         check(TicketLine(key: "NUNCID-1", state: "open", title: "Fixture", source: "ppm").destinationURL == nil, "empty browser URL does not fall back to hardcoded host")
         let pathConnection = TrackerConnection(tracker: extra, endpoints: ["https://tickets.example:8443/team"])
