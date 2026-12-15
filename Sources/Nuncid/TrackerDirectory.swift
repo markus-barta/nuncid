@@ -66,8 +66,23 @@ struct TrackerConnection: Codable, Equatable, Identifiable, Sendable {
         return value.hasSuffix("/") ? String(value.dropLast()) : value
     }
 
+    // Compare new aliases only. Keep the encoded path intact apart from
+    // trailing slashes, which destination(key:) strips before appending a key.
+    private static func browserAddress(_ endpoint: String) -> String? {
+        guard Self.validatedEndpoint(endpoint) != nil, var url = URLComponents(string: endpoint) else { return nil }
+        if url.port == 443 { url.port = nil }
+        // A scoped IPv6 address may include a case-sensitive interface name.
+        if let host = url.encodedHost, !host.contains("%") {
+            url.encodedHost = host.lowercased()
+        }
+        let path = url.percentEncodedPath
+        url.percentEncodedPath = path.lastIndex(where: { $0 != "/" }).map { String(path[...$0]) } ?? ""
+        return url.string
+    }
+
     func addingEndpoint(_ endpoint: String) -> Self? {
-        guard let value = Self.validatedEndpoint(endpoint), !endpoints.contains(value) else { return nil }
+        guard let value = Self.validatedEndpoint(endpoint), let address = Self.browserAddress(value),
+              !endpoints.contains(where: { Self.browserAddress($0) == address }) else { return nil }
         return .init(tracker: tracker, endpoints: endpoints + [value])
     }
 

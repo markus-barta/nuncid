@@ -457,7 +457,7 @@ enum LookupSourceLifecyclePolicy {
         defaults.set(history, forKey: "applicationResolutionHistoryV1")
         let project = ProjectDescriptor(key: "SAMPLE", name: "Synthetic", aliases: [], tracker: .pma)
         let extra = Tracker(rawValue: "local-demo")!
-        let connections = TrackerConnection.defaults + [TrackerConnection(tracker: extra, endpoints: [])]
+        let connections = TrackerConnection.defaults + [TrackerConnection(tracker: extra, endpoints: ["https://demo.example/team"])]
         let directory = TrackerDirectory(connections: connections, projects: [project], persists: false)
         let ticket = TicketLine(key: "SAMPLE-42", state: "open", title: "Synthetic", source: Tracker.pma.rawValue)
         let another = TicketLine(key: "OTHER-43", state: "open", title: "Synthetic", source: extra.rawValue)
@@ -527,6 +527,17 @@ enum LookupSourceLifecyclePolicy {
         // Exercise the same save and clear actions as the Trackers pane.
         defaults.set(Data([1]), forKey: "resolutionCacheV1")
         var clearing: Task<Bool, Never>?
+        var settings = TrackerSetup(connections: directory.connections)
+        if let candidate = settings.connections.last?.addingEndpoint("https://DEMO.example:443/team//") {
+            settings.connections[settings.connections.count - 1] = candidate
+            settings.apply(to: directory) { clearing = coordinator.clearCache(defaults: defaults, notes: notes) }
+        }
+        guard clearing == nil, directory.connections == connections, !notes.decisions.isEmpty,
+              coordinator.overlay.isVisible, coordinator.overlay.selectedLine == another,
+              PinnedTicketContext.load(defaults: defaults) == .init(project: "OTHER", number: 43) else {
+            return ["a duplicate address cleared the card, notes or saved context"]
+        }
+        print("Duplicate address preserved the card, notes and saved context")
         TrackerSetup(connections: []).apply(to: directory) {
             clearing = coordinator.clearCache(defaults: defaults, notes: notes)
         }
