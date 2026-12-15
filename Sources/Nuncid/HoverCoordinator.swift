@@ -863,13 +863,55 @@ enum LookupSourceLifecyclePolicy {
             }
             await pending.value
             coordinator.performManualLookup()
-            guard overlay.debugNavigation == .all, overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
+            guard overlay.debugNavigation == .projects, overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
                   PinnedTicketContext.load(defaults: defaults)?.verifiedTracker(defaults: defaults) == .ppm,
                   defaults.object(forKey: "lastPPMProject") == nil,
                   await reads.sent == [.issue(tracker: .ppm, key: "SHARED-42")], pinWrites == 0, pasteReads == 0,
                   LookupSourceSnapshot.captureCount == captures, !coordinator.exploration.automaticEnabled else {
                 return ["manual result or lookup scope changed"]
             }
+            // The first manual hit is a single result. Project arrows are
+            // still live, so count those callbacks without moving the card.
+            let realProjectStep = overlay.onCycleProject
+            var arrowSteps = 0
+            overlay.onCycleProject = { _ in arrowSteps += 1 }
+            coordinator.handleInput(.letters("sample"))
+            coordinator.handleInput(.hyphen)
+            coordinator.handleInput(.digits("61"))
+            guard let shown = overlay.selectedLine, overlay.debugNavigationInputs(), overlay.debugInput == "SAMPLE-61",
+                  coordinator.editState.completeKey?.number == 61, arrowSteps == 2 else {
+                return ["result navigation discarded a draft on the only manual result"]
+            }
+            coordinator.handleInput(.paste("SAMPLE-62"))
+            guard let nextRead = coordinator.editTask, overlay.debugNavigationInputs(), !nextRead.isCancelled,
+                  overlay.debugInput == "SAMPLE-62", arrowSteps == 4 else {
+                return ["result navigation cancelled a request on the only manual result"]
+            }
+            overlay.onCycleProject = realProjectStep
+            let another = TicketLine(key: "SAMPLE-63", state: "open", title: "Another", source: "ppm")
+            overlay.replacePinnedResults([shown, another])
+            overlay.advanceCaptureProbe()
+            overlay.finishNavigationProbe()
+            await nextRead.value
+            guard nextRead.isCancelled, overlay.debugNavigation == .all, overlay.selectedLine == another,
+                  await reads.sent.count == 1 else { return ["a second manual result did not restore navigation"] }
+            overlay.retreatCaptureProbe()
+            overlay.finishNavigationProbe()
+            overlay.replacePinnedResults([shown])
+            guard overlay.debugNavigation == .projects, overlay.selectedLine == shown,
+                  overlay.debugVisibleStatus == nil, !coordinator.exploration.isActive else {
+                return ["a manual result showed an empty-card hint or lost project navigation"]
+            }
+            // A suspended scan can offer additional stops even when this
+            // panel displays one line. Honor the coordinator's navigation.
+            let manualState = overlay.manualEntryState
+            overlay.manualEntryState = { (.all, "SHARED") }
+            overlay.refreshManualEntry()
+            guard overlay.debugNavigation == .all, overlay.debugVisibleStatus == nil else {
+                return ["manual card suppressed additional scan results"]
+            }
+            overlay.manualEntryState = manualState
+            overlay.refreshManualEntry()
             // Exercise the UI transition without invoking macOS permission or capture APIs.
             coordinator.detection.toggle()
             coordinator.publishDetectionState(activity: "Detection on")
@@ -985,6 +1027,7 @@ enum LookupSourceLifecyclePolicy {
                 }
             }
         }
+        print("One manual result kept drafts and pending requests until another result became available")
         print("Empty manual hint survived paste, both arrows and three wheel routes across all four access states")
         return []
     }
@@ -1528,24 +1571,27 @@ enum LookupSourceLifecyclePolicy {
         }
         // The empty card shows only the saved project. A different owner
         // still needs confirmation, whether the pin came from hover or entry.
-        for manual in [true, false] {
+        let moves = [(moved, sand, true), (moved, sand, false), (sand, moved, true), (sand, moved, false)]
+        for (index, move) in moves.enumerated() {
+            let (origin, destination, manual) = move
+            let owner = destination.tracker
             coordinator.closePinned()
-            refresh([moved])
-            let number = manual ? 71 : 72
+            refresh([origin])
+            let number = 710 + index * 10
             let key = "SAND-\(number)"
             if manual {
                 coordinator.performManualLookup()
                 coordinator.handleInput(.paste(key))
                 await coordinator.editTask?.value
             } else {
-                let shown = TicketLine(key: key, state: "open", title: "Synthetic", source: "pma")
+                let shown = TicketLine(key: key, state: "open", title: "Synthetic", source: origin.tracker.rawValue)
                 overlay.showExploration([shown], status: nil, near: center)
             }
             let saved = PinnedTicketContext(project: "SAND", number: number)
             guard PinnedTicketContext.load(defaults: defaults) == saved,
-                  saved.verifiedTracker(defaults: defaults) == .pma else { return ["lost the saved ticket's tracker"] }
+                  saved.verifiedTracker(defaults: defaults) == origin.tracker else { return ["lost the saved ticket's tracker"] }
             coordinator.closePinned()
-            refresh([sand])
+            refresh([destination])
             coordinator.performManualLookup()
             let before = await reads.sent
             for action in 0..<6 {
@@ -1558,35 +1604,52 @@ enum LookupSourceLifecyclePolicy {
                 default: coordinator.handleInput(.letters("snad"))
                 }
                 await coordinator.editTask?.value
-                guard let choice = overlay.debugChoice, choice.key == key, choice.previousTracker == .pma,
-                      choice.options == [.ppm], choice.highlighted == nil, overlay.selectedLine == nil,
+                guard let choice = overlay.debugChoice, choice.key == key, choice.previousTracker == origin.tracker,
+                      choice.options == [owner], choice.highlighted == nil, overlay.selectedLine == nil,
                       coordinator.editTask == nil, await reads.sent == before, overlay.cancelTrackerChoice() else {
                     return ["saved ticket changed tracker on action \(action) after \(manual ? "entry" : "hover")"]
                 }
             }
             // The resolver keeps an in-memory cache even with a fake
             // transport. Exercise new reads for both sources of a pin.
-            let correction = manual ? "74" : "84", followUp = manual ? "75" : "85"
-            coordinator.handleInput(.paste("73"))
+            let correction = String(number + 2), followUp = String(number + 3)
+            coordinator.handleInput(.paste(String(number + 1)))
             coordinator.handleInput(.paste(correction))
-            guard let next = overlay.debugChoice, next.key == "SAND-" + correction, next.options == [.ppm],
+            guard let next = overlay.debugChoice, next.key == "SAND-" + correction, next.options == [owner],
                   next.highlighted == nil, await reads.sent == before else { return ["lost saved tracker during correction"] }
-            next.answer(next.id, .ppm)
+            next.answer(next.id, owner)
             await coordinator.editTask?.value
-            let confirmedReads = before + [.issue(tracker: .ppm, key: next.key)]
-            guard overlay.selectedLine?.key == next.key, overlay.selectedLine?.source == "ppm",
+            let confirmedReads = before + [.issue(tracker: owner, key: next.key)]
+            guard overlay.selectedLine?.key == next.key, overlay.selectedLine?.source == owner.rawValue,
                   await reads.sent == confirmedReads else { return ["missing confirmed correction \(correction)"] }
             coordinator.closePinned()
             coordinator.performManualLookup()
             coordinator.handleInput(.paste(followUp))
             await coordinator.editTask?.value
             let followingKey = "SAND-" + followUp
-            guard overlay.selectedLine?.key == followingKey, overlay.selectedLine?.source == "ppm",
-                  await reads.sent == confirmedReads + [.issue(tracker: .ppm, key: followingKey)] else {
+            guard overlay.selectedLine?.key == followingKey, overlay.selectedLine?.source == owner.rawValue,
+                  await reads.sent == confirmedReads + [.issue(tracker: owner, key: followingKey)] else {
                 return ["missing same-owner number \(followUp) after reopening"]
+            }
+            // Refresh again while the old prompt is open. It cannot
+            // authorize the new route or leave a retry behind.
+            coordinator.closePinned()
+            coordinator.performManualLookup()
+            let prior = await reads.sent
+            refresh([origin])
+            coordinator.handleInput(.paste(String(number + 4)))
+            guard let stale = overlay.debugChoice, stale.options == [origin.tracker],
+                  stale.highlighted == nil, await reads.sent == prior else { return ["missing reverse confirmation"] }
+            refresh([destination])
+            stale.answer(stale.id, origin.tracker)
+            await coordinator.editTask?.value
+            guard overlay.debugRetry == nil, overlay.selectedLine == nil,
+                  overlay.missedIssue?.tracker == nil, await reads.sent == prior else {
+                return ["a retired saved-ticket choice triggered a read or a retry"]
             }
         }
         coordinator.closePinned()
+        refresh([sand])
         coordinator.performManualLookup()
         let priorReads = await reads.sent
         for stale in [nil, "ppm", "pma", ["ticket": "SAND-7", "tracker": "ppm"]] as [Any?] {
