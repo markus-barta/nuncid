@@ -584,9 +584,9 @@ enum ProjectMatcher {
         }
 
         func suggestion(for rawQuery: String, current: String? = nil) -> Suggestion? {
+            let literal = rawQuery.containsOnlyASCII ? rawQuery.uppercased() : nil
             if rawQuery.contains(where: \.isNumber) {
-                guard rawQuery.containsOnlyASCII else { return nil }
-                let exact = rawQuery.uppercased()
+                guard let exact = literal else { return nil }
                 return projects.first { $0.key == exact }.map { Suggestion(project: $0, canApplyAutomatically: true) }
             }
             let query = normalize(rawQuery, locale: locale)
@@ -596,8 +596,10 @@ enum ProjectMatcher {
             }
             let length = query.count
             var winner: (index: Int, score: Int)?
+            var exactIndex: Int?
             var best = Int.min
             for (index, project) in projects.enumerated() {
+                if exactIndex == nil, project.key == literal { exactIndex = index }
                 let bias = project.key == current ? 5 : 0
                 for term in terms[index] {
                     let score: Int
@@ -625,6 +627,12 @@ enum ProjectMatcher {
                 }
             }
             guard let winner else { return nil }
+            // Normalization drops digits and accents. A name, alias or TEST2
+            // can otherwise outrank the literal key TEST. Show the key, but
+            // wait for Return before moving a number to a different project.
+            if let exactIndex, projects[exactIndex].key != projects[winner.index].key {
+                return Suggestion(project: projects[exactIndex], canApplyAutomatically: false)
+            }
             // Current-project bias breaks ties. It must not turn a zero
             // score or completely unrelated letters into a timed lookup.
             let supported = winner.score > 0 && terms[winner.index].contains { term in
@@ -633,7 +641,7 @@ enum ProjectMatcher {
             let project = projects[winner.index]
             // Keep accented names and aliases searchable. A fuzzy Unicode
             // resemblance alone must wait for deliberate confirmation.
-            let intentional = rawQuery.containsOnlyASCII
+            let intentional = literal != nil
                 || ([project.name] + project.aliases).contains { $0.utf8.elementsEqual(rawQuery.utf8) }
             return Suggestion(project: project, canApplyAutomatically: supported && intentional)
         }

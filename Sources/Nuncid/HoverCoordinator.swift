@@ -1367,6 +1367,36 @@ enum LookupSourceLifecyclePolicy {
         let ticket = TicketLine(key: "OTHER-3", state: "open", title: "Previous", source: "ppm")
         overlay.replacePinnedResults([ticket])
         let frame = overlay.debugTrackerFrame
+        for rival in [ProjectDescriptor(key: "SAND2", name: "Second", aliases: [], tracker: .pma),
+                      ProjectDescriptor(key: "DECOY", name: "Sand", aliases: [], tracker: .pma)] {
+            refresh([rival, sand])
+            coordinator.handleInput(.letters("sand"))
+            coordinator.commitEditing(automatic: true)
+            guard coordinator.previewedProject?.key == "SAND", coordinator.editTask == nil,
+                  overlay.debugKeyHint == .pausedProject, await reads.sent.isEmpty else {
+                return ["another project won a literal key or started an automatic read"]
+            }
+            coordinator.handleInput(.escape)
+            refresh([sand, rival])
+            coordinator.handleInput(.letters("sand"))
+            guard let timer = coordinator.editTask, overlay.debugKeyHint == nil else {
+                return ["an unchanged exact winner lost its pause"]
+            }
+            coordinator.handleInput(.escape)
+            await timer.value
+            guard timer.isCancelled, await reads.sent.isEmpty else { return ["cancelled key started a request"] }
+            refresh([rival, sand, moved])
+            coordinator.handleInput(.letters("sand"))
+            guard overlay.debugKeyHint == .pausedProject, coordinator.editTask == nil else {
+                return ["a competing term bypassed the shared key prompt"]
+            }
+            coordinator.handleInput(.submit)
+            guard let choice = overlay.debugChoice, choice.key == "SAND-3", choice.options == [.ppm, .pma],
+                  choice.highlighted == nil, overlay.cancelTrackerChoice(), await reads.sent.isEmpty else {
+                return ["confirming a literal key bypassed its owner choice"]
+            }
+        }
+        print("Contested exact project keys waited for Return and kept the tracker choice unselected")
         for automatic in [false, true] {
             for list in [[salt, sand], [moved], [sand, moved], []] {
                 refresh([sand, salt])
@@ -3053,8 +3083,10 @@ enum LookupSourceLifecyclePolicy {
             let match = TrackerDirectory.shared.preview(for: editState.projectQuery, current: context?.project ?? "")
             previewedProject = match
             if let match {
+                let exact = match.query.containsOnlyASCII && match.query.uppercased() == match.key
+                let prompt: LiteralKeyHint = exact ? .pausedProject : .reviewProject
                 overlay.setInput(editState.projectQuery, projectPreview: match.key,
-                                 keyHint: match.canApplyAutomatically ? nil : .reviewProject, gitHub: inGitHubContext)
+                                 keyHint: match.canApplyAutomatically ? nil : prompt, gitHub: inGitHubContext)
                 if match.canApplyAutomatically { scheduleResolve(after: 0.32) }
             } else {
                 overlay.setInput(editState.projectQuery, keyHint: .incomplete, gitHub: inGitHubContext)
