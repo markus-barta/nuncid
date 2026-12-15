@@ -147,10 +147,11 @@ struct DeveloperObservation: Sendable {
 struct DeveloperToolReport: Equatable {
     var paimos = "Not found"
     var profiles = "None configured"
-    var gitHub = "Not found"
+    var gitHubInstalled = false
 }
 
 enum DeveloperTools {
+    /// Opening the pane only checks the local installation and profiles.
     static func report() async -> DeveloperToolReport {
         var report = DeveloperToolReport()
         if let paimos = ToolLookup.url(named: "paimos") {
@@ -158,12 +159,51 @@ enum DeveloperTools {
         }
         let profiles = TrackerDirectory.shared.connections.map(\.id)
         if !profiles.isEmpty { report.profiles = profiles.joined(separator: ", ") }
-        if let gh = ToolLookup.url(named: "gh") {
-            let signedIn = await ToolLookup.gitHubStatus(gh)
-            report.gitHub = signedIn ? "Installed · signed in" : "Installed · not signed in"
-        }
+        report.gitHubInstalled = ToolLookup.url(named: "gh") != nil
         return report
     }
+
+    static func verifyGitHub() async -> Bool {
+#if DEBUG
+        guard !AutomatedWindowProbe.active else { return false }
+#endif
+        guard !Task.isCancelled, let gh = ToolLookup.url(named: "gh") else { return false }
+        let process = GitHubRead.signInCheck(gh)
+        let result = try? await ProcessExecutionPolicy.run(process, timeout: 4) { try process.run() }
+        return result?.succeeded == true
+    }
+}
+
+@MainActor final class GitHubSignIn: ObservableObject {
+    enum Status: String {
+        case idle = "Installed"
+        case checking = "Checking github.com…"
+        case verified = "Signed in to github.com"
+        case unverified = "Sign-in not verified"
+    }
+
+    @Published private(set) var status = Status.idle
+    private var task: Task<Void, Never>?
+
+    func start(check: @escaping @Sendable () async -> Bool = { await DeveloperTools.verifyGitHub() }) {
+        guard task == nil else { return }
+        status = .checking
+        task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let verified = await check()
+            guard !Task.isCancelled, let self else { return }
+            task = nil
+            status = verified ? .verified : .unverified
+        }
+    }
+
+    func reset() {
+        task?.cancel()
+        task = nil
+        status = .idle
+    }
+
+    deinit { task?.cancel() }
 }
 
 enum ToolLookup {
@@ -171,27 +211,5 @@ enum ToolLookup {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let paths = ["\(home)/.nix-profile/bin/\(name)", "/etc/profiles/per-user/\(NSUserName())/bin/\(name)", "/run/current-system/sw/bin/\(name)", "/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)", "/usr/bin/\(name)"]
         return paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }).map(URL.init(fileURLWithPath:))
-    }
-
-    static func gitHubStatus(_ executable: URL) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                process.executableURL = executable
-                process.arguments = ["auth", "status"]
-                process.environment = GitHubRead.childEnvironment
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                process.standardInput = FileHandle.nullDevice
-                do { try process.run() } catch {
-                    continuation.resume(returning: false)
-                    return
-                }
-                let deadline = Date().addingTimeInterval(4)
-                while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-                if process.isRunning { process.terminate() }
-                continuation.resume(returning: !process.isRunning && process.terminationStatus == 0)
-            }
-        }
     }
 }

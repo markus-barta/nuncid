@@ -1314,6 +1314,7 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var permissionFlow: ScreenRecordingPermissionFlow
     @State private var selection: SettingsPane = .scanning
+    @StateObject private var signIn = GitHubSignIn()
     private static let defaultShortcutConflict = PreferenceFeedback.problem(
         "Pinned Card uses \(HotKey.inspect.label). Change its shortcut before restoring detection defaults."
     )
@@ -1452,7 +1453,9 @@ struct SettingsView: View {
                                 clearFailed: forgetFeedback.phase == .failed, clearCache: state.clearCache)
         case .updates: UpdateSettingsPage(updater: state.updater)
         case .privacy: privacyPage
-        case .developer: DeveloperSettingsPage(updater: state.updater, log: state.updater.developerLog) { selection = .updates }
+        case .developer:
+            DeveloperSettingsPage(updater: state.updater, log: state.updater.developerLog, signIn: signIn,
+                                  settingsWindow: { state.settingsWindow }) { selection = .updates }
         }
     }
 
@@ -1933,6 +1936,8 @@ private struct AboutView: View {
 struct DeveloperSettingsPage: View {
     @ObservedObject var updater: AppUpdater
     @ObservedObject var log: DeveloperLog
+    @ObservedObject var signIn: GitHubSignIn
+    var settingsWindow: () -> NSWindow?
     var openUpdates: () -> Void
     @State private var tools = DeveloperToolReport()
 
@@ -1969,15 +1974,30 @@ struct DeveloperSettingsPage: View {
                     Button("Clear notes") { log.clear() }
                 }
                 SettingsCard {
-                    SettingsCardHeader(icon: "terminal", title: "Tools", subtitle: "Nuncid only reads these. It does not store credentials.")
+                    SettingsCardHeader(icon: "terminal", title: "Tools", subtitle: "Checking sign-in contacts github.com. Nuncid keeps no credentials.")
                     Text("paimos · \(tools.paimos)").font(.callout)
                     Text("Profiles · \(tools.profiles)").font(.callout)
-                    Text("gh · \(tools.gitHub)").font(.callout)
+                    HStack {
+                        Text("gh · \(tools.gitHubInstalled ? signIn.status.rawValue : "Not found")").font(.callout)
+                        Spacer()
+                        if tools.gitHubInstalled {
+                            Button("Check github.com sign-in") {
+                                guard updater.developerMode, settingsWindow()?.isVisible == true else { return }
+                                signIn.start()
+                            }
+                            .disabled(signIn.status == .checking)
+                        }
+                    }
+                }
+                .onDisappear { signIn.reset() }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
+                    // Settings keeps its hosting view for the next open.
+                    if let window = event.object as? NSWindow, window === settingsWindow() { signIn.reset() }
                 }
                 .task(id: updater.developerMode) {
 #if DEBUG
                     if AutomatedWindowProbe.active {
-                        tools = DeveloperToolReport(paimos: "Installed", profiles: "Two sample profiles", gitHub: "Installed")
+                        tools = DeveloperToolReport(paimos: "Installed", profiles: "Two sample profiles", gitHubInstalled: true)
                         return
                     }
 #endif

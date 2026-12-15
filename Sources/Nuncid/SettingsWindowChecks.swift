@@ -124,9 +124,52 @@ import SwiftUI
         guard settingsWindows().count == 1, settingsWindows().first === window, window.isVisible else {
             fputs("self-test failed: reopening settings must reuse its populated window\n", stderr); Darwin.exit(1)
         }
-        window.close()
+        guard await checkSignIn(in: window) else {
+            fputs("self-test failed: Developer sign-in lifetime\n", stderr)
+            Darwin.exit(1)
+        }
+        print("Developer sign-in check stayed manual and reset on disable and close")
         print("Nuncid settings startup and reopen checks passed")
         Darwin.exit(0)
+    }
+
+    /// Exercise the real page in the existing probe window, without a CLI
+    /// installation, an account or a connection to GitHub.
+    private static func checkSignIn(in window: NSWindow) async -> Bool {
+        let suite = "NuncidSelfTests.SignIn.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite), let content = window.contentView else { return false }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let updater = AppUpdater(startingUpdater: false, defaults: defaults)
+        updater.developerMode = true
+        let signIn = GitHubSignIn()
+        let page = DeveloperSettingsPage(updater: updater, log: updater.developerLog, signIn: signIn,
+                                         settingsWindow: { window }, openUpdates: {})
+        let host = NSHostingView(rootView: page)
+        host.frame = content.bounds
+        content.addSubview(host)
+        defer { host.removeFromSuperview() }
+        host.layoutSubtreeIfNeeded()
+        guard signIn.status == .idle else { return false }
+        signIn.start { false }
+        signIn.start { true }
+        guard signIn.status == .checking, await waitForWindow({ signIn.status == .unverified }) else { return false }
+        signIn.start { true }
+        guard await waitForWindow({ signIn.status == .verified }) else { return false }
+        updater.developerMode = false
+        guard await waitForWindow({ signIn.status == .idle }) else { return false }
+        updater.developerMode = true
+        host.layoutSubtreeIfNeeded()
+        signIn.start { true }
+        guard await waitForWindow({ signIn.status == .verified }) else { return false }
+        signIn.start {
+            try? await Task.sleep(for: .seconds(2))
+            return true // A late success must not restore a closed pane's result.
+        }
+        guard signIn.status == .checking else { return false }
+        window.close()
+        guard await waitForWindow({ signIn.status == .idle }) else { return false }
+        await Task.yield()
+        return signIn.status == .idle && updater.developerLog.errors.isEmpty
     }
 
     /// Deliver events to the isolated sheet only. Never edit real Settings.
