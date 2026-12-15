@@ -135,11 +135,16 @@ enum ScreenReferenceChecks {
                 check(expected.count == 1 && specs("See " + link + punctuation + " Next") == expected,
                       "terminal punctuation hid a complete URL")
             }
+            for (open, close) in [("`", "`."), ("“", "”"), ("", "’s"), ("**", "**"),
+                                  ("|", "|"), ("", "…"), ("{", "}"), ("«", "»"), ("[link](", ")")] {
+                check(specs("Read " + open + link + close) == expected, "markup hid a complete URL")
+            }
             check(specs(link + "?view=brief#details") == expected, "a query or fragment changed a URL")
             let clipped = OCRContextFragment(text: link + ".", lineIndex: 0, order: 0, endClipped: true)
             check(ScreenReferenceClassifier.classify(.init(fragments: [clipped])).flatMap(\.lookupSpecs).isEmpty,
                   "clipped text supplied a sentence boundary")
-            for suffix in [".5", "%33", "%2Fmore", ".txt", "@extra", "+1", "-9", "$x", ";suffix", "/../wrong", "=3"] {
+            for suffix in [".5", "%33", "%2Fmore", ".txt", "@extra", "+1", "-9", "$x", ";suffix", "/../wrong", "=3",
+                           "/..", "/..)", "/...", "/..?x", "/%2E.", "/job/..", "/[", "/..#t"] {
                 check(specs(link + suffix).isEmpty, "a partial URL supplied an identifier")
                 if case .rejected = paste(link + suffix) { continue }
                 failures.append("a partial pasted URL supplied an identifier")
@@ -157,6 +162,21 @@ enum ScreenReferenceChecks {
         for unsafe in ["https://github.com.example/example/demo/pull/12.", "https://user@github.com/example/demo/pull/12.",
                        "https://other.invalid/?next=" + pullLink, "https://user@pm.barta.cm/issues/CUSTOM-44."] {
             check(specs(unsafe).isEmpty, "a nested URL or untrusted origin was followed")
+        }
+        let adjacent = ScreenReferenceClassifier.classify(.init(lines: ["Opened `" + pullLink + "`.", "gh pr checks 12"]))
+        check(adjacent.compactMap(\.spec) == Array(repeating: .pullRequest(number: 12, repo: "example/demo"), count: 2),
+              "quoted link no longer supplies its repository to the next line")
+        check(specs("PR #12 at " + origin + ".") == specs(pullLink), "repository inherited sentence punctuation")
+        let longURL = "https://other.invalid/" + String(repeating: "a", count: 60)
+        for text in [longURL + "?next=" + origin + " PR #12", longURL + "?k=NUNCID ticket 42",
+                     "other.invalid/?next=" + pullLink, "other.invalid/?next=(" + pullLink + ")"] {
+            check(specs(text).isEmpty, "truncating label context exposed part of a URL")
+        }
+        for text in ["ther.invalid/?next=" + pullLink, "(" + pullLink + ")",
+                     "ther.invalid/?next=" + origin + " PR #12", "ther.invalid/?k=NUNCID ticket 42"] {
+            let partial = OCRContextFragment(text: text, lineIndex: 0, order: 0, startClipped: true)
+            check(ScreenReferenceClassifier.classify(.init(fragments: [partial])).flatMap(\.lookupSpecs).isEmpty,
+                  "first visible run of a clipped token supplied routing context")
         }
         let pastedPull = ScreenReferenceClassifier.Paste.github(.pullRequest(number: 7, repo: "example/project"))
         let run = ScreenReferenceClassifier.Paste.github(.workflowRun(id: 8, repo: "example/project"))
