@@ -100,16 +100,14 @@ import SwiftUI
     }
 
     private func sampleAccess(confirmStaleImmediately: Bool) {
-        let preflight = CGPreflightScreenCaptureAccess()
-        applyLiveVerdict(
-            ScreenCaptureAccessPolicy.verdict(
-                preflightGranted: preflight,
-                windows: ScreenCaptureAccessProbe.currentWindows(),
-                ownPID: ProcessInfo.processInfo.processIdentifier
-            ),
-            preflightGranted: preflight,
-            confirmStaleImmediately: confirmStaleImmediately
-        )
+        let read = ScreenSession.shared.read
+        guard let (preflight, verdict) = read.sample({
+            let preflight = CGPreflightScreenCaptureAccess()
+            return (preflight, ScreenCaptureAccessPolicy.verdict(
+                preflightGranted: preflight, windows: ScreenCaptureAccessProbe.currentWindows(),
+                ownPID: ProcessInfo.processInfo.processIdentifier))
+        }), read.current else { return }
+        applyLiveVerdict(verdict, preflightGranted: preflight, confirmStaleImmediately: confirmStaleImmediately)
     }
 
     func removeStaleApproval() {
@@ -372,7 +370,7 @@ enum PermissionHelperPlacement {
         }
     }
     private func place() {
-        guard let window else { return }
+        guard let window, ScreenSession.shared.available else { return }
         let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first?.processIdentifier
         let entries = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let bounds = entries.first { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }?[kCGWindowBounds as String] as? [String: Any]

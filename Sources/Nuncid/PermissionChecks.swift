@@ -3,8 +3,41 @@ import Combine
 import Darwin
 
 @MainActor enum PermissionChecks {
+    static func checkSession() -> [String] {
+        let console = kCGSessionOnConsoleKey as String, login = kCGSessionLoginDoneKey as String
+        let locked = "CGSSessionScreenIsLocked"
+        let active = [console: true, login: true]
+        guard !ScreenSession.permits(nil), !ScreenSession.permits([:]),
+              !ScreenSession.permits([console: true]), !ScreenSession.permits([login: true]),
+              !ScreenSession.permits([console: false, login: true]),
+              !ScreenSession.permits([console: true, login: false]),
+              !ScreenSession.permits([console: true, login: true, locked: "false"]),
+              !ScreenSession.permits([console: true, login: true, locked: true]),
+              ScreenSession.permits(active), ScreenSession.permits([console: true, login: true, locked: false])
+        else { return ["desktop availability cannot be inferred from login alone"] }
+        let session = ScreenSession(probe: { true })
+        let before = session.read
+        session.set(.locked, active: true)
+        session.set(.asleep, active: true)
+        session.set(.inactive, active: true)
+        var captures = 0, titles = 0
+        for pause in [ScreenSession.Blocker.asleep, .inactive, .locked] {
+            for _ in 0..<400 {
+                _ = session.read.sample { captures += 1; return true }
+                _ = session.read.sample { titles += 1; return true }
+            }
+            session.set(pause, active: false)
+        }
+        let unavailable = ScreenSession(probe: { false })
+        unavailable.set(.locked, active: false)
+        guard captures == 0, titles == 0, !before.current, session.available, !unavailable.available else {
+            return ["a notification alone unlocked capture, title sampling or an old read"]
+        }
+        return []
+    }
+
     static func run() -> [String] {
-        var failures: [String] = []
+        var failures = checkSession()
         func check(_ value: Bool, _ name: String) { if !value { failures.append(name) } }
         let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
         check(flow.needsGuidance, "denied permission gates detection")

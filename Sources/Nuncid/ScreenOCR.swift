@@ -199,12 +199,10 @@ actor ScreenOCR {
         plan: CapturePlan,
         preservingIdentifierGeometry: Bool
     ) -> [RecognizedTextFragment] {
-        guard !Task.isCancelled, let image = CGWindowListCreateImage(
-            plan.rect,
-            .optionOnScreenOnly,
-            kCGNullWindowID,
-            [.boundsIgnoreFraming, .bestResolution]
-        ) else { return [] }
+        guard !Task.isCancelled, let image = ScreenSession.shared.read.sample({
+            CGWindowListCreateImage(plan.rect, .optionOnScreenOnly, kCGNullWindowID,
+                                    [.boundsIgnoreFraming, .bestResolution])
+        }) else { return [] }
 
         let observations = observe(image)
         guard !Task.isCancelled else { return [] }
