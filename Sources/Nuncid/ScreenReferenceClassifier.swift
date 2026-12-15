@@ -211,7 +211,10 @@ enum ScreenReferenceClassifier {
                 confidence: fragment.confidence, region: fragment.region, contextGroup: fragment.contextGroup,
                 startClipped: fragment.startClipped, endClipped: fragment.endClipped)
         }
-        guard !fragments.isEmpty else { return [] }
+        // Every supported reference contains an ASCII digit. Keep all
+        // fragments as context, including a project or cue on its own row.
+        let candidates = fragments.indices.filter { fragments[$0].hasASCIIDigit }
+        guard !candidates.isEmpty else { return [] }
         // Snapshot the keys once per classification. The next pass after
         // directory discovery will naturally pick up a new set of keys.
         let keys = CandidatePlanner.projectKeys
@@ -223,13 +226,19 @@ enum ScreenReferenceClassifier {
         var result: [ClassifiedScreenReference] = []
         var explicitRepos: [WindowScope: Set<String>] = [:]
         var visibleCount = 0
-        for (index, fragment) in fragments.enumerated() {
-            guard (fragment.text as NSString).length <= maximumCharactersPerFragment else { continue }
-            let neighbors = contextNeighbors(of: index, in: fragments)
+        for index in candidates {
+            let fragment = fragments[index]
+            lazy var neighbors = contextNeighbors(of: index, in: fragments)
             // A split `PR | 42` or wrapped `gh run view / 123` may inherit only
             // an attached terminal cue, never arbitrary nearby PR language.
-            let predecessor = neighbors.filter { !$0.startClipped && !$0.endClipped && isBefore($0, fragment) && inheritedLabel.firstMatch(in: $0.text, range: fullRange($0.text)) != nil }.first
-            let prefix = startsNumber.firstMatch(in: fragment.text, range: fullRange(fragment.text)) != nil ? predecessor.map { $0.text + " " } ?? "" : ""
+            var prefix = ""
+            if startsNumber.firstMatch(in: fragment.text, range: fullRange(fragment.text)) != nil,
+               let predecessor = neighbors.first(where: {
+                   !$0.startClipped && !$0.endClipped && isBefore($0, fragment)
+                       && inheritedLabel.firstMatch(in: $0.text, range: fullRange($0.text)) != nil
+               }) {
+                prefix = predecessor.text + " "
+            }
             let text = prefix + fragment.text
             let offset = (prefix as NSString).length
             let ns = text as NSString
@@ -238,8 +247,8 @@ enum ScreenReferenceClassifier {
                 !clippedStart(range, in: ns, clipped: prefix.isEmpty && fragment.startClipped)
                     && !clippedEnd(range, in: ns, clipped: fragment.endClipped)
             }
-            let protected = spans(containers, in: text)
-            let numbers = spans(numericNoise, in: text)
+            lazy var protected = spans(containers, in: text)
+            lazy var noiseSpans = protected + spans(numericNoise, in: text)
             var covered: [NSRange] = []
 
             func token(_ range: NSRange, kind: NearbyToken.Kind) -> NearbyToken? {
@@ -309,9 +318,9 @@ enum ScreenReferenceClassifier {
                 if let repo { remember(category, number, repo) }
                 resolve(numberRange, category: category, number: number, scopes: repo.map { [$0] } ?? [], invalid: repo == nil, reason: "Explicit GitHub reference URL", hasExplicitURL: true)
             }
+            lazy var inferred = repositoryScopes(in: neighbors, project: project)
             for command in commandValues {
                 guard let number = Int(command.number.text) else { continue }
-                let inferred = repositoryScopes(in: neighbors, project: project)
                 let inherited = command.scope.isEmpty && !command.invalidScope
                 if !command.invalidScope { for repo in Set(command.scope) { remember(command.category, number, repo) } }
                 resolve(command.number.range, category: command.category, number: number,
@@ -342,6 +351,21 @@ enum ScreenReferenceClassifier {
                     append(range, kind: original.kind, category: .issue, decision: .unresolved, reason: "Project routing needed")
                 }
             }
+            // Labels sharing the entire line share the exact same scope.
+            // A narrower UTF-16 window must keep its own clipping checks.
+            func context(in window: NSRange) -> [OCRContextFragment] {
+                let local = OCRContextFragment(text: ns.substring(with: window), lineIndex: fragment.lineIndex, order: fragment.order,
+                    startClipped: window.location > 0 || (prefix.isEmpty && fragment.startClipped),
+                    endClipped: fragment.endClipped || NSMaxRange(window) < ns.length)
+                return [local] + neighbors
+            }
+            func projects(in window: NSRange) -> [String] {
+                context(in: window).flatMap {
+                    projectScopes(in: $0.text, project: project, startClipped: $0.startClipped, endClipped: $0.endClipped)
+                }
+            }
+            lazy var lineRepos = repositoryScopes(in: context(in: fullRange(text)), project: project)
+            lazy var lineProjects = projects(in: fullRange(text))
             for pattern in labels {
                 for match in pattern.matches(in: text, range: fullRange(text)) {
                     let range = match.range(at: 2)
@@ -350,30 +374,28 @@ enum ScreenReferenceClassifier {
                         append(range, kind: .bareNumber(number), category: .unknown, decision: .ignore, reason: "Clipped identifier")
                         continue
                     }
-                    if let noise = overlaps(range, protected + numbers) {
+                    if let noise = overlaps(range, noiseSpans) {
                         append(range, kind: .bareNumber(number), category: .unknown, decision: .ignore, reason: noise)
                         continue
                     }
                     let cue = ns.substring(with: match.range(at: 1))
                     let category: ScreenReferenceCategory = cue.lowercased() == "pr" || cue.lowercased().hasPrefix("pull") ? .pullRequest : .issue
                     let start = max(0, range.location - 100)
-                    let local = ns.substring(with: NSRange(location: start, length: min(ns.length, NSMaxRange(range) + 100) - start))
-                    let localContext = OCRContextFragment(text: local, lineIndex: fragment.lineIndex, order: fragment.order,
-                        startClipped: start > 0 || (prefix.isEmpty && fragment.startClipped),
-                        endClipped: fragment.endClipped || NSMaxRange(range) + 100 < ns.length)
-                    let context = [localContext] + neighbors
+                    let window = NSRange(location: start, length: min(ns.length, NSMaxRange(range) + 100) - start)
                     if category == .pullRequest {
-                        let repos = repositoryScopes(in: context, project: project)
+                        let repos = window.length == ns.length ? lineRepos : repositoryScopes(in: context(in: window), project: project)
                         resolve(range, category: category, number: number, scopes: repos.scopes, invalid: repos.invalid, reason: "Attached PR label and local repository context", projectInferred: repos.projectOnly)
                     } else {
-                        let projects = context.flatMap { projectScopes(in: $0.text, project: project, startClipped: $0.startClipped, endClipped: $0.endClipped) }
-                        resolve(range, category: category, number: number, scopes: projects, invalid: false, reason: "Attached issue label and local project context")
+                        let scopes = window.length == ns.length ? lineProjects : projects(in: window)
+                        resolve(range, category: category, number: number, scopes: scopes, invalid: false, reason: "Attached issue label and local project context")
                     }
                 }
             }
             for original in tokens[index] ?? [] {
+                // Every explicit key was handled before the label pass.
+                if case .issueKey = original.kind { continue }
                 let range = NSRange(location: original.characterOffset + offset, length: (original.raw as NSString).length)
-                let noise = overlaps(range, protected + numbers)
+                let noise = overlaps(range, noiseSpans)
                 let inCommand = commandValues.contains { NSIntersectionRange($0.span, range).length > 0 }
                 let ambiguousHash: Bool
                 if case let .hashNumber(number) = original.kind { ambiguousHash = number > 0 && noise == nil && !inCommand }
@@ -425,6 +447,7 @@ enum ScreenReferenceClassifier {
     }
 
     private static func commands(in text: String, startClipped: Bool, endClipped: Bool, strict: Bool = false) -> [Command] {
+        guard text.contains("gh") else { return [] }
         let ns = text as NSString
         let parts = words.matches(in: text, range: fullRange(text)).map { Word(text: ns.substring(with: $0.range), range: $0.range) }
         var result: [Command] = []
@@ -660,8 +683,10 @@ enum ScreenReferenceClassifier {
 
     private static func projectScopes(in text: String, project: NSRegularExpression?, startClipped: Bool, endClipped: Bool) -> [String] {
         guard let project else { return [] }
+        let matches = project.matches(in: text, range: fullRange(text))
+        guard !matches.isEmpty else { return [] }
         let protected = spans(containers, in: text)
-        return project.matches(in: text, range: fullRange(text)).compactMap {
+        return matches.compactMap {
             guard !clippedStart($0.range, in: text as NSString, clipped: startClipped),
                   !clippedEnd($0.range, in: text as NSString, clipped: endClipped),
                   overlaps($0.range, protected) == nil else { return nil }

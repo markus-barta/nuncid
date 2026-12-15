@@ -284,6 +284,24 @@ enum ScreenReferenceChecks {
         for value in ["../repo", "owner/../repo", "--bad/repo", "owner/repo;touch", "host/owner/repo", "owner/repo\n"] {
             check(CandidatePlanner.validatedGitHubRepo(value) == nil, "invalid repository: \(value)")
         }
+        // Digit-free rows can carry scope. Moving the mention must never
+        // change its identity, order or UTF-16 position inside its row.
+        for indent in ["", "🙂 ", "👨‍👨‍👦   ", String(repeating: " ", count: 100)] {
+            let line = indent + "PR #41 PR #42"
+            let lines = ["Overview", "markus-barta/nuncid", line, "General"]
+            let hits = ScreenReferenceClassifier.classify(.init(lines: lines)).filter(\.isVisibleCandidate)
+            let offsets = ["41", "42"].map { (line as NSString).range(of: $0).location }
+            check(hits.compactMap(\.spec) == [41, 42].map { .pullRequest(number: $0, repo: "markus-barta/nuncid") }
+                && hits.map { $0.token.fragmentIndex } == [2, 2]
+                && hits.map { $0.token.characterOffset } == offsets, "repeated labels lost their scope or anchor")
+        }
+        let gap = String(repeating: " ", count: 208)
+        check(specs("markus-barta/nuncid PR 21" + gap + "inspr-at/paimos PR 22") ==
+            [.pullRequest(number: 21, repo: "markus-barta/nuncid"), .pullRequest(number: 22, repo: "inspr-at/paimos")],
+            "separate PR windows shared a repository")
+        check(specs("NUNCID ticket 21" + gap + "START ticket 22") ==
+            [.issue(tracker: .ppm, key: "NUNCID-21"), .issue(tracker: .pma, key: "START-22")],
+            "separate issue windows shared a project")
         let clippedRepo = OCRContextFragment(text: "gh run view 42 --repo example/proj", lineIndex: 0, order: 0, endClipped: true)
         check(ScreenReferenceClassifier.classify(.init(fragments: [clippedRepo])).compactMap(\.spec).isEmpty, "syntactically valid truncated repository is not dispatched")
         let clippedPR = OCRContextFragment(text: "markus-barta/nuncid PR123", lineIndex: 0, order: 0, endClipped: true)
