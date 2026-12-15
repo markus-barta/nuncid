@@ -1520,6 +1520,7 @@ private final class ExplorationMarkerView: NSView {
         defer { defaults.removePersistentDomain(forName: suite) }
         failures += OverlayController(windowDefaults: defaults).checkLocalInput(near: center)
         failures += OverlayController(windowDefaults: defaults).checkGlobalScroll(near: center)
+        failures += await OverlayController(windowDefaults: defaults).checkScrolledChoice(near: center)
         // Both synthetic displays stay inside the chosen probe screen. Offset and
         // negative desktop geometry is covered without windows in ExplorationDisplayChecks.
         let firstFrame = CGRect(x: frame.minX, y: frame.minY, width: frame.width / 2, height: frame.height)
