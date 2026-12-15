@@ -836,9 +836,12 @@ enum LookupSourceLifecyclePolicy {
                   pinWrites == 0, pasteReads == 0, await reads.sent.isEmpty else {
                 return ["manual open changed access, input, preferences or scanning"]
             }
+            guard overlay.debugNavigation == .none else {
+                return ["empty manual card allowed navigation before paste (\(access))"]
+            }
             coordinator.handleInput(.paste("42"))
-            guard overlay.debugNavigation == .none, overlay.debugNavigationInputs(), overlay.debugGuidance == .project else {
-                return ["navigation dismissed the empty card hint"]
+            if let failure = overlay.debugNavigationFailure(keeping: .project) {
+                return ["empty manual card (\(access), visible \(overlay.isVisible), focused \(overlay.isActive)): \(failure)"]
             }
             coordinator.handleInput(.letters("shared"))
             coordinator.handleInput(.hyphen)
@@ -981,6 +984,7 @@ enum LookupSourceLifecyclePolicy {
                 }
             }
         }
+        print("Empty manual hint survived paste, both arrows and three wheel routes across all four access states")
         return []
     }
 
