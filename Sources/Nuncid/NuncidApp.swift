@@ -235,7 +235,8 @@ enum AutomatedWindowProbe {
             switch command {
             case .inspect: self.performActivationCommand()
             case .pin: self.coordinator.performPinCommand()
-            case .cancel: self.coordinator.escapeInspection()
+            case .cancel:
+                TrackerSetup.LinkRemoval.handleEscape(in: NSApp.keyWindow, otherwise: self.coordinator.escapeInspection)
             }
         }
         configureHotKeys()

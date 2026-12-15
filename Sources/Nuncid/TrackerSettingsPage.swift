@@ -72,6 +72,19 @@ struct TrackerSetup {
             return "\(connection.endpoints[index])\n\n\(impact)\n\nRemoving the link stops detection, closes the card and clears cached titles, your pinned ticket, saved context and Developer notes."
         }
 
+        private static let sheetID = NSUserInterfaceItemIdentifier("Nuncid.RemoveBrowserLink")
+
+        // Detection owns a global Escape shortcut. Give only the focused
+        // removal sheet first refusal, without changing registrations.
+        @MainActor static func handleEscape(in keyWindow: NSWindow?, otherwise escapeInspection: () -> Void) {
+            guard let sheet = keyWindow?.attachedSheet ?? keyWindow, sheet.identifier == sheetID,
+                  let parent = sheet.sheetParent else {
+                escapeInspection()
+                return
+            }
+            parent.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        }
+
         @MainActor @discardableResult
         func present(on window: NSWindow?, confirm: @escaping () -> Void) -> NSAlert? {
             guard let window, window.isVisible, window.attachedSheet == nil else { return nil }
@@ -83,6 +96,7 @@ struct TrackerSetup {
             let remove = alert.addButton(withTitle: "Remove Link")
             remove.hasDestructiveAction = true
             remove.keyEquivalent = ""
+            alert.window.identifier = Self.sheetID
             alert.beginSheetModal(for: window) { [weak window] response in
                 guard response == .alertSecondButtonReturn, window?.isVisible == true else { return }
                 confirm()

@@ -113,7 +113,10 @@ import SwiftUI
         let directory = TrackerDirectory(connections: [link], projects: [], persists: false)
         guard let request = TrackerSetup.LinkRemoval(link, at: 0, in: directory) else { return false }
         var confirmations = 0
-        for cancel in [true, false] {
+        var detection = DetectionMode()
+        detection.toggle()
+        enum Action { case escape, shortcut, remove }
+        for action in [Action.escape, .shortcut, .remove] {
             guard let alert = request.present(on: window, confirm: { confirmations += 1 }),
                   await waitForWindow({ window.attachedSheet === alert.window && alert.window.isVisible }),
                   alert.messageText.contains(link.id), alert.informativeText == request.message,
@@ -122,19 +125,22 @@ import SwiftUI
             let remove = alert.buttons[1]
             guard remove.title == "Remove Link", remove.hasDestructiveAction, remove.keyEquivalent.isEmpty,
                   alert.window.defaultButtonCell !== remove.cell else { return false }
-            if cancel {
+            switch action {
+            case .escape:
                 guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                         timestamp: 0, windowNumber: alert.window.windowNumber, context: nil,
                         characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53),
                       alert.buttons[0].performKeyEquivalent(with: escape) else { return false }
-            } else {
+            case .shortcut:
+                TrackerSetup.LinkRemoval.handleEscape(in: alert.window) { detection.stop() }
+            case .remove:
                 remove.performClick(nil)
             }
-            guard await waitForWindow({ window.attachedSheet == nil && confirmations == (cancel ? 0 : 1) }) else {
-                return false
-            }
+            guard await waitForWindow({ window.attachedSheet == nil && confirmations == (action == .remove ? 1 : 0) }),
+                  detection.enabled else { return false }
         }
-        return directory.connections == [link]
+        TrackerSetup.LinkRemoval.handleEscape(in: window) { detection.stop() }
+        return !detection.enabled && directory.connections == [link]
     }
 
     private static func lookupButton(in view: NSView) -> NSButton? {
