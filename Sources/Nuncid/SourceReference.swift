@@ -98,6 +98,9 @@ struct SourceCaption {
 
 struct SourceBadge: View {
     let caption: SourceCaption
+    var highlighted = false
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         let label = Text(caption.badge).font(.caption2.weight(.semibold))
         ViewThatFits(in: .horizontal) {
@@ -105,6 +108,8 @@ struct SourceBadge: View {
             label.frame(minWidth: 32)
         }
         .lineLimit(1).truncationMode(.middle)
+        // The source can be the only distinction between identical keys.
+        .foregroundStyle(Color.primary.opacity(highlighted || contrast == .increased ? 1 : 0.83))
         .accessibilityLabel(caption.record)
     }
 }
@@ -196,7 +201,7 @@ struct SourceDestinationLink: View {
         if let destination = url {
             Link(destination: destination) {
                 HStack(spacing: 3) {
-                    SourceBadge(caption: caption)
+                    SourceBadge(caption: caption, highlighted: hovering)
                     Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .bold))
                 }
                 .foregroundStyle(hovering ? Color.accentColor : Color.secondary)
@@ -210,7 +215,6 @@ struct SourceDestinationLink: View {
             .onHover { hovering = $0 }
         } else {
             SourceBadge(caption: caption)
-                .foregroundStyle(.secondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 3)
         }
