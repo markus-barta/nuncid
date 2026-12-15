@@ -502,6 +502,7 @@ private struct AppBundleDragSource: NSViewRepresentable {
 }
 
 final class AppBundleDragView: NSView {
+    private let icon = NuncidBrand.appIcon
     var url: URL
     init(url: URL) {
         self.url = url; super.init(frame: .zero)
@@ -516,7 +517,6 @@ final class AppBundleDragView: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) { }
     override func draw(_ dirtyRect: NSRect) {
-        let icon = NuncidBrand.appIcon
         icon.draw(in: NSRect(x: 0, y: (bounds.height - 52) / 2, width: 52, height: 52))
         ("Nuncid.app" as NSString).draw(at: NSPoint(x: 65, y: bounds.midY + 1), withAttributes: [
             .font: NSFont.systemFont(ofSize: 17, weight: .semibold), .foregroundColor: NSColor.labelColor])
@@ -530,7 +530,7 @@ final class AppBundleDragView: NSView {
         let item = NSDraggingItem(pasteboardWriter: url as NSURL)
         let location = convert(event.locationInWindow, from: nil)
         item.setDraggingFrame(NSRect(x: location.x - 26, y: location.y - 26, width: 52, height: 52),
-                              contents: NuncidBrand.appIcon)
+                              contents: icon)
         beginDraggingSession(with: [item], event: event, source: AppBundleDragSourceOwner.shared)
     }
 }

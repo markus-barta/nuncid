@@ -44,14 +44,20 @@ with tempfile.TemporaryDirectory(prefix="nuncid-feed-fixture-") as directory:
     with zipfile.ZipFile(archive) as package:
         resources = "Nuncid.app/Contents/Resources/"
         brand = resources + "Brand/"
-        icons = ["nuncid-app-icon-1024.png", "nuncid-menubar-18.png", "nuncid-menubar-36.png"]
+        icons = ["nuncid-menubar-18.png", "nuncid-menubar-36.png"]
         files = [entry.filename for entry in package.infolist()
                  if entry.filename.startswith(brand) and not entry.is_dir()]
         assert sorted(files) == sorted(brand + name for name in icons), "Unexpected packaged artwork"
         for name in icons:
             source = ROOT / "Sources/Nuncid/Resources/Brand" / name
             assert package.read(brand + name) == source.read_bytes(), f"Packaged image differs: {name}"
-        assert plist["CFBundleIconFile"] == "Nuncid" and package.read(resources + "Nuncid.icns").startswith(b"icns")
+        assert plist["CFBundleIconFile"] == "Nuncid"
+        icon = fixture / "Nuncid.icns"
+        icon.write_bytes(package.read(resources + "Nuncid.icns"))
+        layers = fixture / "Nuncid.iconset"
+        subprocess.run(["iconutil", "-c", "iconset", "-o", layers, icon], check=True)
+        original = ROOT / "Sources/Nuncid/Resources/Brand/nuncid-app-icon-1024.png"
+        assert (layers / "icon_512x512@2x.png").read_bytes() == original.read_bytes(), "App artwork changed"
     fixture_environment = dict(os.environ, NUNCID_SPARKLE_PRIVATE_KEY=SEED)
     command = ["python3", str(fixture / "scripts/update-feed.py")]
     subprocess.run(command + ["create"], env=fixture_environment, check=True)
