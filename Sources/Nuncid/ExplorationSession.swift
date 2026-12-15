@@ -160,7 +160,10 @@ private final class ExplorationMarkerView: NSView {
     private var source: LookupSourceSnapshot?
     private var lastValidation = Date.distantPast
     private var refreshAfter: Date?
-    private var selected: String?
+    private var selected: String? {
+        didSet { if oldValue != selected { selectedLineID = nil } }
+    }
+    private var selectedLineID: String?
     private var selectedBounds: CGRect?
     private var promoted: String?
     private var hover = ExplorationHover()
@@ -382,21 +385,60 @@ private final class ExplorationMarkerView: NSView {
     /// retain its existing behavior. Unknown outcomes are normal-wheel entries.
     func navigate(_ direction: Int, includeMisses: Bool) -> Bool {
         guard isActive else { return false }
-        let ids = navigationIDs()
-        let eligible = navigationTargets(ids, includeMisses: includeMisses)
-        guard let next = ExplorationPolicy.next(in: ids, selected: selected, direction: direction, eligible: eligible) else { return true }
+        guard let next = nextResult(direction, includeMisses: includeMisses) else { return true }
         let generation = sessionGeneration
         let presentation = presentationGeneration
         let previous = selected
         overlay.prepareExplorationNavigation(direction)
         DispatchQueue.main.asyncAfter(deadline: .now() + SpatialRailTransitionPolicy.directionLeadTime) { [weak self] in
             guard let self, isActive, generation == sessionGeneration, presentation == presentationGeneration, selected == previous else { return }
-            selectedBounds = occurrences.filter { $0.jobID == next }.min {
+            selectedBounds = occurrences.filter { $0.jobID == next.jobID }.min {
                 ExplorationPolicy.distance($0.anchor.bounds, to: self.focus) < ExplorationPolicy.distance($1.anchor.bounds, to: self.focus)
             }?.anchor.bounds
-            select(next, retry: includeMisses, near: focus, revisitAt: Date())
+            select(next.jobID, retry: includeMisses, near: focus, revisitAt: Date(), lineID: next.lineID)
         }
         return true
+    }
+
+    private struct ResultStop: Hashable {
+        let jobID: String
+        let lineID: String?
+    }
+
+    // One screen occurrence can have several verified destinations. Keep
+    // pending jobs and misses in spatial order, but visit each result once.
+    private func nextResult(_ direction: Int, includeMisses: Bool) -> ResultStop? {
+        let ids = navigationIDs()
+        let targets = navigationTargets(ids, includeMisses: includeMisses)
+        var stops: [ResultStop] = []
+        var eligible = Set<ResultStop>()
+        var byLineID: [String: ResultStop] = [:]
+        var current: ResultStop?
+        for id in ids {
+            guard let job = jobs[id] else { continue }
+            let chosen = id == selected
+            let lineID = chosen ? selectedLineID ?? job.lines.first?.id : nil
+            if job.lines.isEmpty || (chosen && !job.lines.contains { $0.id == lineID }) {
+                // A miss still anchors the wheel even when it is skipped.
+                let stop = ResultStop(jobID: id, lineID: nil)
+                stops.append(stop)
+                if chosen { current = stop }
+                if job.lines.isEmpty && targets.contains(id) { eligible.insert(stop) }
+            }
+            guard targets.contains(id) else { continue }
+            for line in job.lines where !line.key.isEmpty {
+                if let existing = byLineID[line.id] {
+                    if line.id == lineID { current = existing }
+                    continue
+                }
+                let stop = ResultStop(jobID: id, lineID: line.id)
+                byLineID[line.id] = stop
+                stops.append(stop)
+                if line.id == lineID { current = stop }
+                eligible.insert(stop)
+            }
+        }
+        return ExplorationPolicy.next(in: stops, selected: current, direction: direction, eligible: eligible)
     }
 
     // Separate authorizations can still name the same single ticket. Keep
@@ -417,12 +459,12 @@ private final class ExplorationMarkerView: NSView {
         return targets
     }
 
-    private func select(_ id: String, retry: Bool, near point: CGPoint, revisitAt now: Date? = nil) {
+    private func select(_ id: String, retry: Bool, near point: CGPoint, revisitAt now: Date? = nil, lineID: String? = nil) {
         guard var job = jobs[id] else { return }
         focus = point
         onSelectionClaimed?()
         presentationHeld = false; presentationGeneration += 1
-        selected = id; promoted = id
+        selected = id; selectedLineID = lineID; promoted = id
         if !automaticEnabled { manualRequests.insert(id) }
         if let now, job.outcome == .matched, let expiry = job.expiresAt, now >= expiry {
             // Only a new hover or explicit navigation can refresh a verified route.
@@ -460,21 +502,34 @@ private final class ExplorationMarkerView: NSView {
         case .missed: status = ExplorationPolicy.missStatus(literal: job.literal, specs: job.specs)
         case .matched: status = nil
         }
+        let current = job.lines.first { selectedLineID == nil || $0.id == selectedLineID }
+        if current == nil, !job.lines.isEmpty {
+            // The chosen owner disappeared on refresh. Do not silently
+            // open, copy or remember a different owner's ticket.
+            let unavailable = "Match unavailable · Scroll to browse other results"
+            overlay.showExploration([], status: unavailable, near: point, refreshing: refreshing)
+            onStateChange?(true, false, unavailable)
+            return
+        }
         var lines = job.lines
-        if let current = job.lines.first {
-            let matches = HoverResultPolicy.visible(from: navigationIDs().flatMap { jobs[$0]?.lines ?? [] } + job.lines, limit: ExplorationPolicy.maximumCandidates)
-            if matches.count <= HoverResultPolicy.maximumResults { lines = matches }
-            else if let index = matches.firstIndex(where: { $0.id == current.id }) {
+        if let current {
+            // The candidate cap applies to jobs, not their combined matches.
+            var matches = HoverResultPolicy.visible(from: navigationIDs().flatMap { jobs[$0]?.lines ?? [] } + job.lines, limit: .max)
+            if let index = matches.firstIndex(where: { $0.id == current.id }) {
+                // A linked occurrence can still hold an older copy of this ticket.
+                matches[index] = current
                 let count = HoverResultPolicy.maximumResults
-                lines = (0..<count).map { matches[(index - count / 2 + $0 + matches.count) % matches.count] }
+                lines = matches.count <= count ? matches : (0..<count).map {
+                    matches[(index - count / 2 + $0 + matches.count) % matches.count]
+                }
             }
         }
         // An unresolved GitHub mention can have no request specs at all.
         let pendingGitHub = lines.isEmpty && (job.category == .pullRequest || job.category == .workflowRun)
-        overlay.showExploration(lines, selecting: job.lines.first?.id, status: status, near: point,
+        overlay.showExploration(lines, selecting: current?.id, status: status, near: point,
                                 refreshing: refreshing, gitHub: pendingGitHub, confirmation: job.confirmation)
         let activity = job.confirmation == nil ? status : GitHubHostConfirmation.headline
-        onStateChange?(true, job.outcome == .matched, activity ?? job.lines.first?.title ?? "Exploring")
+        onStateChange?(true, job.outcome == .matched, activity ?? current?.title ?? "Exploring")
     }
 
     private func navigationIDs() -> [String] {
@@ -1293,6 +1348,38 @@ private final class ExplorationMarkerView: NSView {
                       session.jobs["shared"]?.lines.map(\.source) == owners.map(\.rawValue),
                       session.jobs["shared"]?.expiresAt != nil
                 else { return ["owner concurrency, destination set, order or expiry changed"] }
+
+                defer { session.end(); overlay.hide() }
+                let frame = NuncidWindowPlacement.probeScreen?.visibleFrame ?? .zero
+                let point = CGPoint(x: frame.midX, y: frame.midY)
+                session.previousNavigationIDs = ["shared"]
+                session.select("shared", retry: false, near: point)
+                func move(_ direction: Int, to index: Int) async -> Bool {
+                    let before = session.presentationGeneration
+                    guard session.navigate(direction, includeMisses: false) else { return false }
+                    let deadline = ContinuousClock.now + .seconds(2)
+                    while before == session.presentationGeneration && ContinuousClock.now < deadline { await Task.yield() }
+                    session.refreshSelection()
+                    return before != session.presentationGeneration && overlay.selectedLine?.source == owners[index].rawValue
+                }
+                guard let original = session.jobs["shared"]?.lines, overlay.selectedLine == original.first,
+                      await move(1, to: 1), await move(-1, to: 0), await move(-1, to: 4), await move(1, to: 0)
+                else { return ["navigation skipped a verified owner or lost selection on refresh"] }
+
+                // A link to owner zero is not an extra wheel stop.
+                session.jobs["link"] = ExplorationJob(id: "link", literal: "SHARED-2", specs: [specs[0]],
+                    contextReason: "Fixture", category: .issue, explicitIssue: true, outcome: .matched, lines: [original[0]])
+                session.cachedVisibleIDs = nil
+                session.previousNavigationIDs = ["link", "shared"]
+                guard await move(1, to: 1) else { return ["a duplicate link blocked the next owner"] }
+                session.jobs["shared"]?.lines = Array(original.dropFirst())
+                session.refreshSelection()
+                guard overlay.selectedLine == original[1] else { return ["changing owner order moved selection"] }
+                session.jobs["shared"]?.lines = Array(original.dropFirst(2))
+                session.refreshSelection()
+                guard overlay.selectedLine == nil, await move(1, to: 2), await probe.started.count == specs.count,
+                      session.workers.isEmpty else { return ["a missing owner silently redirected or caused a read"] }
+                print("Shared results navigated both ways and retained the chosen tracker across refresh")
             }
         }
         return []

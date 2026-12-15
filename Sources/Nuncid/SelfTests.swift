@@ -486,7 +486,7 @@ private actor ResolverConcurrencyProbe {
               PopupScrollPresentationPolicy.opacity(pointerInside: false, recentlyScrolling: true, reduceTransparency: true) == 1,
               ExplorationPolicy.next(in: ["a", "b", "c"], selected: "c", direction: 1) == "a",
               ExplorationPolicy.next(in: ["a", "b", "c"], selected: "a", direction: -1) == "c",
-              ExplorationPolicy.next(in: [], selected: nil, direction: 1) == nil,
+              ExplorationPolicy.next(in: [String](), selected: nil, direction: 1) == nil,
               ExplorationPolicy.next(in: ["a", "miss", "b"], selected: "miss", direction: 1, eligible: ["a", "b"]) == "b",
               ExplorationPolicy.next(in: ["a", "miss", "b"], selected: "miss", direction: -1, eligible: ["a", "b"]) == "a",
               ExplorationPolicy.next(in: ["miss"], selected: "miss", direction: 1, eligible: []) == nil,
