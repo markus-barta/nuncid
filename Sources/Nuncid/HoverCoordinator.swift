@@ -1477,6 +1477,24 @@ enum LookupSourceLifecyclePolicy {
                 }
             }
         }
+        // A refresh can also finish before typing starts. The project
+        // preview then stays stable while reusing the visible number.
+        refresh([sand])
+        for automatic in [false, true] {
+            coordinator.handleInput(.letters(automatic ? "snad" : "sa"))
+            guard let pause = coordinator.editTask else { return ["missing project pause after refresh"] }
+            if !automatic { coordinator.handleInput(.submit) }
+            await pause.value
+            guard let choice = overlay.debugChoice, choice.key == "SAND-50",
+                  choice.previousTracker == .pma, choice.options == [.ppm], choice.highlighted == nil,
+                  coordinator.editTask == nil, overlay.selectedLine == visible, await reads.sent == beforeWrap else {
+                return ["a project suggestion changed the visible tracker without confirmation"]
+            }
+            coordinator.handleInput(.paste("51"))
+            guard let correction = overlay.debugChoice, correction.key == "SAND-51", correction.options == [.ppm],
+                  correction.highlighted == nil, coordinator.editTask == nil, await reads.sent == beforeWrap,
+                  overlay.cancelTrackerChoice() else { return ["a correction bypassed the tracker change prompt"] }
+        }
         refresh([sand, moved])
         coordinator.cycleProject(-1)
         guard let sharedChoice = overlay.debugChoice, sharedChoice.options == [.ppm, .pma],
@@ -1498,7 +1516,7 @@ enum LookupSourceLifecyclePolicy {
               overlay.selectedLine?.key == "SALT-50", overlay.selectedLine?.source == "pma" else {
             return ["confirmed tracker or ordinary project change failed"]
         }
-        print("Project arrows asked before switching the same ticket to a new tracker")
+        print("Project arrows and suggestions asked before switching the same ticket to a new tracker")
         print("Unrelated project guesses waited for Return and a transposition applied after 320 ms")
         print("Project preview refresh: 8 changed or missing routes, zero automatic reads, stable 320 ms pause")
         return []
@@ -2861,7 +2879,8 @@ enum LookupSourceLifecyclePolicy {
             editState.clear()
             if let number = context?.number {
                 resolveDirect(project: match.key, number: number, preview: match,
-                              replacingProject: changed ? previous?.key ?? match.key : nil)
+                              replacingProject: changed ? previous?.key ?? match.key : nil,
+                              previousTracker: continuingTracker(for: match.key))
             } else {
                 // A project chosen without a ticket number is useful on its own.
                 // Over GitHub this is only a local prefix. Keep the saved
@@ -2990,8 +3009,8 @@ enum LookupSourceLifecyclePolicy {
         let generation = directGeneration
         let key = "\(project)-\(number)"
         let current = continuingNumber ? continuingTracker(for: project) : nil
-        // Both a previous miss and a wrap to the visible project need a
-        // fresh choice if discovery now points to a different tracker.
+        // Reusing a missed or visible key needs a fresh choice if
+        // discovery now points to a different tracker.
         let miss = overlay.missedIssue
         let previous = previousTracker ?? (miss?.project == project ? miss?.tracker : nil)
         let revision = directory.configuration.revision
