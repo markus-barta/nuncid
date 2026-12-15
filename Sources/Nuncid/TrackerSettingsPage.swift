@@ -47,20 +47,27 @@ struct TrackerSetup {
 
     /// The index identifies a particular occurrence even for duplicate legacy
     /// aliases. It is only valid for the original profile list and revision.
-    struct LinkRemoval {
+    struct Removal {
+        enum Target { case link(Int), profile }
         let connection: TrackerConnection
-        let index: Int
+        let target: Target
         let snapshot: TrackerDirectory.Configuration
 
-        init?(_ connection: TrackerConnection, at index: Int, in directory: TrackerDirectory) {
+        init?(_ connection: TrackerConnection, target: Target, in directory: TrackerDirectory) {
             let snapshot = directory.configuration
-            guard connection.endpoints.indices.contains(index), snapshot.connections.contains(connection) else { return nil }
+            guard snapshot.connections.contains(connection) else { return nil }
+            if case let .link(index) = target, !connection.endpoints.indices.contains(index) { return nil }
             self.connection = connection
-            self.index = index
+            self.target = target
             self.snapshot = snapshot
         }
 
-        var message: String {
+        var confirmation: SettingsConfirmation {
+            guard case let .link(index) = target else {
+                return SettingsConfirmation(title: "Remove \(connection.id) from Nuncid?",
+                    message: "This removes the profile’s browser links and cached projects from Nuncid. Your local paimos profile and sign-in stay in place.\n\nRemoving the profile stops detection, closes the card and clears cached titles, your pinned ticket, saved context and Developer notes.",
+                    action: "Remove from Nuncid", destructive: true)
+            }
             let impact: String
             if connection.endpoints.count == 1 {
                 impact = "Tickets will no longer open in a browser from this profile. Lookups will still work."
@@ -69,50 +76,23 @@ struct TrackerSetup {
             } else {
                 impact = "Tickets will still open at \(connection.endpoints[0])."
             }
-            return "\(connection.endpoints[index])\n\n\(impact)\n\nRemoving the link stops detection, closes the card and clears cached titles, your pinned ticket, saved context and Developer notes."
-        }
-
-        private static let sheetID = NSUserInterfaceItemIdentifier("Nuncid.RemoveBrowserLink")
-
-        // Detection owns a global Escape shortcut. Give only the focused
-        // removal sheet first refusal, without changing registrations.
-        @MainActor static func handleEscape(in keyWindow: NSWindow?, otherwise escapeInspection: () -> Void) {
-            guard let sheet = keyWindow?.attachedSheet ?? keyWindow, sheet.identifier == sheetID,
-                  let parent = sheet.sheetParent else {
-                escapeInspection()
-                return
-            }
-            parent.endSheet(sheet, returnCode: .alertFirstButtonReturn)
-        }
-
-        @MainActor @discardableResult
-        func present(on window: NSWindow?, confirm: @escaping () -> Void) -> NSAlert? {
-            guard let window, window.isVisible, window.attachedSheet == nil else { return nil }
-            let alert = NSAlert()
-            alert.messageText = "Remove browser link from \(connection.id)?"
-            alert.informativeText = message
-            let cancel = alert.addButton(withTitle: "Cancel")
-            cancel.keyEquivalent = "\u{1b}"
-            let remove = alert.addButton(withTitle: "Remove Link")
-            remove.hasDestructiveAction = true
-            remove.keyEquivalent = ""
-            alert.window.identifier = Self.sheetID
-            alert.beginSheetModal(for: window) { [weak window] response in
-                guard response == .alertSecondButtonReturn, window?.isVisible == true else { return }
-                confirm()
-            }
-            return alert
+            return SettingsConfirmation(title: "Remove browser link from \(connection.id)?",
+                message: "\(connection.endpoints[index])\n\n\(impact)\n\nRemoving the link stops detection, closes the card and clears cached titles, your pinned ticket, saved context and Developer notes.",
+                action: "Remove Link", destructive: true)
         }
     }
 
-    mutating func confirm(_ removal: LinkRemoval, in directory: TrackerDirectory) -> Bool {
+    mutating func confirm(_ removal: Removal, in directory: TrackerDirectory) -> Bool {
         guard !refreshing, directory.configuration == removal.snapshot,
               connections == removal.snapshot.connections,
               let position = connections.firstIndex(of: removal.connection) else {
-            status = "Trackers changed. Review the browser links and try again."
+            status = "Trackers changed. Review the profile and try again."
             return false
         }
-        connections[position] = removal.connection.removingEndpoint(at: removal.index)
+        switch removal.target {
+        case .profile: remove(removal.connection)
+        case let .link(index): connections[position] = removal.connection.removingEndpoint(at: index)
+        }
         return true
     }
 
@@ -128,7 +108,6 @@ struct TrackerSettingsPage: View {
     let settingsWindow: () -> NSWindow?
     let clearFailed: Bool
     let clearCache: () -> Void
-    @State private var removing: TrackerConnection?
     @State private var counts: [Tracker: Int] = [:]
 
     private let saveHint = "Changing profiles or browser links stops detection, closes the card and clears cached titles and learned context."
@@ -186,17 +165,6 @@ struct TrackerSettingsPage: View {
         .onAppear { updateCounts() }
         .onReceive(NotificationCenter.default.publisher(for: .nuncidProjectsRefreshed).receive(on: RunLoop.main)) { _ in
             updateCounts()
-        }
-        .alert("Remove \(removing?.id ?? "") from Nuncid?",
-               isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-               presenting: removing) { connection in
-            Button("Cancel", role: .cancel) {}
-            Button("Remove from Nuncid", role: .destructive) {
-                setup.remove(connection)
-                save()
-            }
-        } message: { _ in
-            Text("This removes its browser links and cached projects from Nuncid. Your local paimos profile and sign-in stay in place. \(saveHint)")
         }
     }
 
@@ -274,12 +242,7 @@ struct TrackerSettingsPage: View {
                         Button("Make Primary") { update(connection.makingPrimary(at: index)) }
                             .accessibilityLabel("Make \(endpoint) primary")
                     }
-                    Button {
-                        guard let removal = TrackerSetup.LinkRemoval(connection, at: index, in: .shared) else { return }
-                        removal.present(on: settingsWindow()) {
-                            if setup.confirm(removal, in: .shared) { save() }
-                        }
-                    } label: {
+                    Button { requestRemoval(.link(index), from: connection) } label: {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
@@ -309,11 +272,18 @@ struct TrackerSettingsPage: View {
                 sharedAddressWarning(other)
             }
             Text(saveHint).font(.callout).foregroundStyle(.secondary)
-            Button("Remove from Nuncid…", role: .destructive) { removing = connection }
+            Button("Remove from Nuncid…", role: .destructive) { requestRemoval(.profile, from: connection) }
                 .accessibilityLabel("Remove \(connection.id) from Nuncid")
         }
         .padding(.top, 10)
         .disabled(setup.refreshing)
+    }
+
+    private func requestRemoval(_ target: TrackerSetup.Removal.Target, from connection: TrackerConnection) {
+        guard let removal = TrackerSetup.Removal(connection, target: target, in: .shared) else { return }
+        removal.confirmation.present(on: settingsWindow()) {
+            if setup.confirm(removal, in: .shared) { save() }
+        }
     }
 
     private func sharedAddressWarning(_ profile: String) -> some View {

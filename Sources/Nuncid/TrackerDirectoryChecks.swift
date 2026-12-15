@@ -231,11 +231,17 @@ enum TrackerDirectoryChecks {
             let directory = TrackerDirectory(connections: initial, projects: [], persists: false)
             var setup = TrackerSetup(connections: initial)
             setup.endpointDrafts[item.id] = "unfinished"
-            guard let request = TrackerSetup.LinkRemoval(item, at: index, in: directory),
-                  request.message.hasPrefix(links[index] + "\n"), request.message.contains(consequence),
-                  TrackerSetup.LinkRemoval(item, at: links.count, in: directory) == nil,
+            guard let request = TrackerSetup.Removal(item, target: .link(index), in: directory),
+                  request.confirmation.message.hasPrefix(links[index] + "\n"), request.confirmation.message.contains(consequence),
+                  TrackerSetup.Removal(item, target: .link(links.count), in: directory) == nil,
                   setup.connections == initial, directory.connections == initial else {
                 return ["link removal did not preview the selected address safely"]
+            }
+            var profile = setup
+            guard let whole = TrackerSetup.Removal(item, target: .profile, in: directory),
+                  profile.confirm(whole, in: directory), profile.connections == [other],
+                  profile.endpointDrafts[item.id] == nil, !profile.confirm(whole, in: directory) else {
+                return ["profile removal must affect only the chosen profile once"]
             }
             var changed = setup
             changed.connections[1] = item.addingEndpoint("https://c.example")!
@@ -253,7 +259,7 @@ enum TrackerDirectoryChecks {
             guard directory.connections == setup.connections, clears == 1 else { return ["link removal did not save once"] }
             directory.replace(connections: initial, projects: [])
             setup = TrackerSetup(connections: initial)
-            guard !setup.confirm(request, in: directory), setup.connections == initial else {
+            guard !setup.confirm(request, in: directory), !setup.confirm(whole, in: directory), setup.connections == initial else {
                 return ["an older confirmation survived removal and re-addition"]
             }
         }

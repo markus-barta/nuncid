@@ -236,7 +236,8 @@ enum AutomatedWindowProbe {
             case .inspect: self.performActivationCommand()
             case .pin: self.coordinator.performPinCommand()
             case .cancel:
-                TrackerSetup.LinkRemoval.handleEscape(in: NSApp.keyWindow, otherwise: self.coordinator.escapeInspection)
+                SettingsConfirmation.handleEscape(in: NSApp.isActive ? NSApp.keyWindow : nil,
+                                                  otherwise: self.coordinator.escapeInspection)
             }
         }
         configureHotKeys()
@@ -327,9 +328,12 @@ enum AutomatedWindowProbe {
         inspectHotKey == .inspect && explorationPreferences == ExplorationPreferences()
     }
 
-    func resetDetectionDefaults() {
+    func resetDetectionDefaults(ifMatching shortcut: HotKey?, preferences: ExplorationPreferences) -> Bool {
+        guard !detectionIsDefault, inspectHotKey == shortcut, explorationPreferences == preferences,
+              !NuncidPreferences.shortcutsConflict(inspect: .inspect, pin: pinHotKey) else { return false }
         if inspectHotKey != .inspect { inspectHotKey = .inspect }
         explorationPreferences = ExplorationPreferences()
+        return true
     }
     func resetPinHotKey() { pinHotKey = .pin }
     func resetAppearance() { presentationPreferences = .defaults }
@@ -359,8 +363,19 @@ enum AutomatedWindowProbe {
         state.explorationPreferences = .init(hoverMilliseconds: 300, parallelLookups: 1, refreshOnSourceWindowChanges: true)
         state.hoverScanningEnabled = true
         state.hoverMatchFound = true
+        let custom = state.explorationPreferences
+        state.pinHotKey = .inspect
+        guard !state.resetDetectionDefaults(ifMatching: nil, preferences: custom) else {
+            fputs("self-test failed: restoring Detection replaced a conflicting shortcut\n", stderr)
+            Darwin.exit(1)
+        }
+        state.pinHotKey = .pin
         guard !state.detectionIsDefault,
-              state.coordinator.checkPinnedReset(state.resetDetectionDefaults),
+              !state.resetDetectionDefaults(ifMatching: .inspect, preferences: custom),
+              !state.resetDetectionDefaults(ifMatching: nil, preferences: .init()),
+              state.inspectHotKey == nil, state.explorationPreferences == custom,
+              state.coordinator.checkPinnedReset({ _ = state.resetDetectionDefaults(ifMatching: nil, preferences: custom) }),
+              !state.resetDetectionDefaults(ifMatching: nil, preferences: custom),
               state.hoverScanningEnabled, state.hoverMatchFound, state.detectionIsDefault,
               state.popupInteractionPreferences.restorePinned,
               NuncidPreferences.load(defaults: store) == .init(inspectHotKey: .inspect, pinHotKey: .pin),
@@ -473,6 +488,50 @@ enum AutomatedWindowProbe {
     static func center(_ window: NSWindow) {
         guard let screen = probeScreen else { window.center(); return }
         window.setFrameOrigin(CGPoint(x: screen.visibleFrame.midX - window.frame.width / 2, y: screen.visibleFrame.midY - window.frame.height / 2))
+    }
+}
+
+struct SettingsConfirmation {
+    let title: String
+    let message: String
+    let action: String
+    let destructive: Bool
+
+    static let resetDetection = SettingsConfirmation(
+        title: "Restore detection defaults?",
+        message: "The shortcut will return to \(HotKey.inspect.label). Hover delay, parallel lookups and window refresh will return to their defaults. Detection and pinned cards stay as they are.",
+        action: "Restore Defaults", destructive: false)
+
+    private static let sheetID = NSUserInterfaceItemIdentifier("Nuncid.SettingsConfirmation")
+
+    // Detection owns a global Escape shortcut. Give only the focused
+    // Settings confirmation priority, without changing registrations.
+    @MainActor static func handleEscape(in keyWindow: NSWindow?, otherwise escapeInspection: () -> Void) {
+        guard let sheet = keyWindow?.attachedSheet ?? keyWindow, sheet.identifier == sheetID,
+              let parent = sheet.sheetParent else {
+            escapeInspection()
+            return
+        }
+        parent.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+    }
+
+    @MainActor @discardableResult
+    func present(on window: NSWindow?, confirm: @escaping () -> Void) -> NSAlert? {
+        guard let window, window.isVisible, window.attachedSheet == nil else { return nil }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        let cancel = alert.addButton(withTitle: "Cancel")
+        cancel.keyEquivalent = "\u{1b}"
+        let accept = alert.addButton(withTitle: action)
+        accept.hasDestructiveAction = destructive
+        accept.keyEquivalent = ""
+        alert.window.identifier = Self.sheetID
+        alert.beginSheetModal(for: window) { [weak window] response in
+            guard response == .alertSecondButtonReturn, window?.isVisible == true else { return }
+            confirm()
+        }
+        return alert
     }
 }
 
@@ -1165,7 +1224,6 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var permissionFlow: ScreenRecordingPermissionFlow
     @State private var selection: SettingsPane = .scanning
-    @State private var confirmDetectionReset = false
     private static let defaultShortcutConflict = PreferenceFeedback.problem(
         "Pinned Card uses \(HotKey.inspect.label). Change its shortcut before restoring detection defaults."
     )
@@ -1371,22 +1429,20 @@ struct SettingsView: View {
                 Text("Changes apply immediately.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Restore Detection Defaults…") {
-                    if NuncidPreferences.shortcutsConflict(inspect: .inspect, pin: state.pinHotKey) {
+                    guard !NuncidPreferences.shortcutsConflict(inspect: .inspect, pin: state.pinHotKey) else {
                         recorderFeedback = Self.defaultShortcutConflict
-                    } else {
-                        confirmDetectionReset = true
+                        return
+                    }
+                    let shortcut = state.inspectHotKey, preferences = state.explorationPreferences
+                    SettingsConfirmation.resetDetection.present(on: state.settingsWindow) {
+                        if state.resetDetectionDefaults(ifMatching: shortcut, preferences: preferences) {
+                            recorderFeedback = .success("Detection defaults restored.")
+                        } else {
+                            recorderFeedback = .problem("Settings changed. Review the shortcuts and try again.")
+                        }
                     }
                 }
                 .disabled(state.detectionIsDefault)
-                .alert("Restore detection defaults?", isPresented: $confirmDetectionReset) {
-                    Button("Cancel", role: .cancel) {}
-                    Button("Restore Defaults") {
-                        state.resetDetectionDefaults()
-                        recorderFeedback = .success("Detection defaults restored.")
-                    }
-                } message: {
-                    Text("The shortcut will return to \(HotKey.inspect.label). Hover delay, parallel lookups and window refresh will return to their defaults. Detection and pinned cards stay as they are.")
-                }
             }
         }
     }

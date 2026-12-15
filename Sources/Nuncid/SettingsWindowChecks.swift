@@ -58,8 +58,8 @@ import SwiftUI
         state.checkProbeIsolation()
         state.finishManualProbe()
         print("Settings manual lookup accessibility press and click passed")
-        guard await checkLinkRemoval(in: reopened) else {
-            fputs("self-test failed: browser link removal sheet\n", stderr)
+        guard await checkConfirmations(in: reopened) else {
+            fputs("self-test failed: Settings confirmation sheets\n", stderr)
             Darwin.exit(1)
         }
         state.checkProbeIsolation()
@@ -108,23 +108,36 @@ import SwiftUI
     }
 
     /// Deliver events to the isolated sheet only. Never edit real Settings.
-    private static func checkLinkRemoval(in window: NSWindow) async -> Bool {
+    private static func checkConfirmations(in window: NSWindow) async -> Bool {
         let link = TrackerConnection(tracker: .ppm, endpoints: ["https://a.example"])
         let directory = TrackerDirectory(connections: [link], projects: [], persists: false)
-        guard let request = TrackerSetup.LinkRemoval(link, at: 0, in: directory) else { return false }
+        guard let linkRemoval = TrackerSetup.Removal(link, target: .link(0), in: directory),
+              let profileRemoval = TrackerSetup.Removal(link, target: .profile, in: directory),
+              linkRemoval.confirmation.title.contains(link.id), profileRemoval.confirmation.title.contains(link.id),
+              linkRemoval.confirmation.action == "Remove Link", linkRemoval.confirmation.destructive,
+              profileRemoval.confirmation.action == "Remove from Nuncid", profileRemoval.confirmation.destructive,
+              SettingsConfirmation.resetDetection.action == "Restore Defaults" else { return false }
+        for request in [linkRemoval.confirmation, profileRemoval.confirmation, .resetDetection] {
+            guard await exercise(request, in: window) else { return false }
+        }
+        print("Settings profile removal and detection reset confirmation checks passed")
+        return directory.connections == [link]
+    }
+
+    private static func exercise(_ request: SettingsConfirmation, in window: NSWindow) async -> Bool {
         var confirmations = 0
         var detection = DetectionMode()
         detection.toggle()
-        enum Action { case escape, shortcut, remove }
-        for action in [Action.escape, .shortcut, .remove] {
+        enum Action { case escape, shortcut, confirm }
+        for action in [Action.escape, .shortcut, .confirm] {
             guard let alert = request.present(on: window, confirm: { confirmations += 1 }),
                   await waitForWindow({ window.attachedSheet === alert.window && alert.window.isVisible }),
-                  alert.messageText.contains(link.id), alert.informativeText == request.message,
+                  alert.messageText == request.title, alert.informativeText == request.message,
                   alert.buttons.count == 2, confirmations == 0,
                   request.present(on: window, confirm: { confirmations += 1 }) == nil else { return false }
-            let remove = alert.buttons[1]
-            guard remove.title == "Remove Link", remove.hasDestructiveAction, remove.keyEquivalent.isEmpty,
-                  alert.window.defaultButtonCell !== remove.cell else { return false }
+            let accept = alert.buttons[1]
+            guard accept.title == request.action, accept.hasDestructiveAction == request.destructive, accept.keyEquivalent.isEmpty,
+                  alert.window.defaultButtonCell !== accept.cell else { return false }
             switch action {
             case .escape:
                 guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -132,15 +145,15 @@ import SwiftUI
                         characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53),
                       alert.buttons[0].performKeyEquivalent(with: escape) else { return false }
             case .shortcut:
-                TrackerSetup.LinkRemoval.handleEscape(in: alert.window) { detection.stop() }
-            case .remove:
-                remove.performClick(nil)
+                SettingsConfirmation.handleEscape(in: alert.window) { detection.stop() }
+            case .confirm:
+                accept.performClick(nil)
             }
-            guard await waitForWindow({ window.attachedSheet == nil && confirmations == (action == .remove ? 1 : 0) }),
+            guard await waitForWindow({ window.attachedSheet == nil && confirmations == (action == .confirm ? 1 : 0) }),
                   detection.enabled else { return false }
         }
-        TrackerSetup.LinkRemoval.handleEscape(in: window) { detection.stop() }
-        return !detection.enabled && directory.connections == [link]
+        SettingsConfirmation.handleEscape(in: window) { detection.stop() }
+        return !detection.enabled
     }
 
     private static func lookupButton(in view: NSView) -> NSButton? {
