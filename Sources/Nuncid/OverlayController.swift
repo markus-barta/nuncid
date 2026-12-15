@@ -799,12 +799,18 @@ private struct TrackerChoiceView: View {
 }
 
 enum LiteralKeyHint: Equatable {
-    case incomplete, submit, confirmProject, reviewProject
+    case incomplete, submit, confirmProject, reviewProject, invalidKey
     case invalidNumber(PinnedEditState.NumberProblem)
+
+    var isCorrection: Bool {
+        if case .invalidNumber = self { return true }
+        return self == .invalidKey
+    }
 
     var label: String {
         switch self {
         case .incomplete: return "Enter a full ticket key"
+        case .invalidKey: return "Fix key"
         case let .invalidNumber(problem): return problem.rawValue
         case .submit: return "Press Return to look up this ticket"
         case .confirmProject: return "Project list changed. Press Return to confirm this project"
@@ -878,8 +884,8 @@ private struct PinnedContext: View {
                         .background(Color.accentColor.opacity(0.12), in: Capsule())
                         .measureForCardProbe("chip")
                 }
-                if case let .invalidNumber(problem) = keyHint {
-                    Text(problem.rawValue)
+                if let keyHint, keyHint.isCorrection {
+                    Text(keyHint.label)
                         .font(.caption.weight(.medium))
                         .fixedSize()
                         .layoutPriority(2)
@@ -1892,7 +1898,7 @@ private struct OverlayRootView: View {
         var entries: [String] = []
         onInput = { input in
             switch input {
-            case let .letters(text), let .digits(text): entries.append(text)
+            case let .letters(text), let .digits(text), let .text(text): entries.append(text)
             case .escape: entries.append("escape")
             case .submit: entries.append("return")
             case .backspace: entries.append("delete")
@@ -1949,6 +1955,16 @@ private struct OverlayRootView: View {
         let expected = ["a", "-", "2", "delete", "return", "escape"]
         guard entries == expected, localEvent(tab) === tab, localEvent(quit) === quit,
               localEvent(unrelated) === unrelated else { return ["card swallowed unrelated keys or processed input twice"] }
+        guard let decimal = key(65, ",", .numericPad), let mixed = key(47, "4.2"), let space = key(49, " "),
+              let chord = key(47, ".", .command), localEvent(chord) === chord, localEvent(next) === next,
+              localEvent(space) === space else { return ["text entry swallowed an unrelated key"] }
+        setInput("SAND-4")
+        guard localEvent(decimal) == nil, localEvent(mixed) == nil, localEvent(space) == nil,
+              entries == expected + [",", "4.2", " "], localEvent(tab) === tab, localEvent(next) === next else {
+            return ["a draft filtered out a separator or swallowed navigation"]
+        }
+        entries.removeLast(3)
+        setInput(nil)
         guard localEvent(otherPaste) === otherPaste, reads == 0 else { return ["another window triggered a paste"] }
         let accepted: [NSEvent.ModifierFlags] = [.command, [.command, .shift], [.command, .option, .shift]]
         let unrelatedChords: [NSEvent.ModifierFlags] = [
@@ -1982,7 +1998,8 @@ private struct OverlayRootView: View {
         guard chooseTracker(for: "SAMPLE-42", options: [.ppm, .pma], verified: true, completion: {
             if let tracker = $0 { choices.append(tracker) }
         }), let pending = debugChoice else { return ["missing pending tracker choice"] }
-        guard localEvent(reset) == nil, zoom.percent == 100, debugChoice?.id == pending.id,
+        guard localEvent(decimal) === decimal, localEvent(mixed) === mixed, entries == expected,
+              localEvent(reset) == nil, zoom.percent == 100, debugChoice?.id == pending.id,
               debugChoice?.highlighted == pending.highlighted, choices.isEmpty else {
             return ["zoom reset disturbed a pending tracker choice"]
         }
@@ -2839,13 +2856,14 @@ private struct OverlayRootView: View {
         default: break
         }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-              let characters = event.charactersIgnoringModifiers else { return event }
-        if characters == "-" { onInput?(.hyphen); return nil }
-        let digits = characters.filter(\.isNumber)
-        if !digits.isEmpty { onInput?(.digits(digits)); return nil }
-        let letters = characters.filter(\.isLetter)
-        if !letters.isEmpty { onInput?(.letters(letters)); return nil }
-        return event
+              let characters = event.charactersIgnoringModifiers,
+              let input = PinnedInputEvent.typed(characters) else { return event }
+        if case .text = input {
+            guard viewState.trackerChoice == nil else { return event }
+            if characters == " ", !viewState.entry.draft.active { return event }
+        }
+        onInput?(input)
+        return nil
     }
 
     private func presentPanel(focus: Bool = false) {

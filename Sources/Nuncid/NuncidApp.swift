@@ -1000,6 +1000,9 @@ struct SettingsConfirmation {
                     overlay.setInput("WWWWWWWWWWWW-\(digits)", keyHint: .invalidNumber(problem))
                 }
             }
+            if CommandLine.arguments.contains("--overlay-invalid-key-probe") {
+                overlay.setInput("WWWWWWWWWWWW-4.2", keyHint: .invalidKey)
+            }
             if CommandLine.arguments.contains("--overlay-typed-key-probe") {
                 overlay.setInput("SAMPLE2-42", keyHint: .submit)
             }

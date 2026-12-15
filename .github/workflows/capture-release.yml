@@ -255,8 +255,10 @@ jobs:
                   compare(three, github, ("close", "navigation", "pin", "zoom"))
                   if github["guidance"][1] < github["source"][1] + github["source"][3] - 0.5:
                       raise SystemExit("GitHub guidance covers the source")
-                  for name, value in (("zero", "0"), ("large", "9223372036854775808"), ("digits", "12٣")):
-                      draft = layout(f"number-{name}-{mode}-{zoom}", zoom, "--overlay-number-probe", value, *flags)
+                  for name, value in (("zero", "0"), ("large", "9223372036854775808"), ("digits", "12٣"),
+                                      ("separator", "4,2"), ("key", None)):
+                      args = ["--overlay-invalid-key-probe"] if value is None else ["--overlay-number-probe", value]
+                      draft = layout(f"number-{name}-{mode}-{zoom}", zoom, *args, *flags)
                       compare(three, draft, ("close", "navigation", "pin", "zoom", "primary", "source"))
                       x, _, width, _ = draft["chip"]
                       left, top, w, h = draft["numberHint"]
