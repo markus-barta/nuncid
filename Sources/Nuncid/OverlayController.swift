@@ -787,6 +787,17 @@ private struct TrackerSelectionMarker: NSViewRepresentable {
 private struct TrackerChoiceView: View {
     let choice: TrackerChoice
     let compact: Bool
+
+    private struct Reveal: Equatable, PreferenceKey {
+        let index: Int
+        let requested: Bool
+
+        static var defaultValue: Reveal? { nil }
+        static func reduce(value: inout Reveal?, nextValue: () -> Reveal?) {
+            value = nextValue() ?? value
+        }
+    }
+
     private var sole: Bool { choice.options.count == 1 }
     private var previous: Tracker? {
         guard sole, choice.previousTracker != choice.options.first else { return nil }
@@ -891,11 +902,18 @@ private struct TrackerChoiceView: View {
                     }
                 }
                 .measureForCardProbe("choiceList")
-                .onChange(of: choice.highlighted) { index in
-                    if let index { reader.scrollTo(index) }
+                // A key can arrive before the list first appears. Publish
+                // the selection only once the viewport has a usable size.
+                .background {
+                    GeometryReader { viewport in
+                        if let index = choice.highlighted, viewport.size.width > 0, viewport.size.height > 0 {
+                            Color.clear.preference(key: Reveal.self, value: Reveal(index: index, requested: choice.reveal))
+                        }
+                    }
                 }
-                .onChange(of: choice.reveal) { _ in
-                    if let index = choice.highlighted { reader.scrollTo(index) }
+                .onPreferenceChange(Reveal.self) { target in
+                    guard let target, !choice.selection.isVisible(target.index) else { return }
+                    reader.scrollTo(target.index)
                 }
             }
         }
@@ -1256,6 +1274,7 @@ private struct OverlayContent: View {
         let compact = available.height < 172 || available.width < minimum.width
         return VStack(alignment: .leading, spacing: 8) {
             TrackerChoiceView(choice: choice, compact: compact)
+                .id(choice.id)
             if !compact {
                 Text("↑ ↓ Choose   ·   Return to look up   ·   Esc to cancel")
                     .font(.caption).settingsInstruction().padding(.horizontal, 8)
