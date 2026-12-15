@@ -2463,7 +2463,7 @@ enum LookupSourceLifecyclePolicy {
                 let status = ExplorationPolicy.manualMiss(target, missingTool: missingTool)
                 overlay.showPinnedStatus(status, gitHub: true)
                 activity.status(missingTool?.unavailableMessage ?? "No match")
-                overlay.offerRetry(target) { [weak self] in
+                overlay.offerRetry(target, missingTool: missingTool) { [weak self] in
                     guard let self, generation == directGeneration else { return }
                     exploration.holdPresentation()
                     directGeneration += 1
@@ -2587,7 +2587,7 @@ enum LookupSourceLifecyclePolicy {
                     let status = ExplorationPolicy.manualMiss(target, missingTool: missingTool)
                     overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: tracker))
                     activity.status(missingTool?.unavailableMessage ?? "No match for \(key)")
-                    overlay.offerRetry(target) { [weak self] in
+                    overlay.offerRetry(target, missingTool: missingTool) { [weak self] in
                         guard let self, generation == directGeneration else { return }
                         // A retry never asks discovery to pick a different owner.
                         guard connections == directory.connections, connections.contains(where: { $0.tracker == tracker }) else {

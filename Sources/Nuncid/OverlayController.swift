@@ -878,6 +878,7 @@ private struct PinnedContext: View {
 private struct ManualRetry {
     let id = UUID()
     let target: String
+    let missingTool: LookupFailure.Tool?
     let perform: ((UUID) -> Void)?
     var pending: Bool { perform == nil }
 
@@ -1091,8 +1092,7 @@ private struct OverlayContent: View {
                         ProgressView().controlSize(.small).accessibilityHidden(true)
                             .measureForCardProbe("working")
                     }
-                    Text(title).font(.headline)
-                        .lineLimit(height < 54 ? 2 : 3)
+                    statusLabel(title, height: height)
                         .accessibilityLabel(title).help(title)
                         .measureForCardProbe("status")
                 }
@@ -1115,6 +1115,22 @@ private struct OverlayContent: View {
         .scaleEffect(scale)
         .frame(width: size.width, height: size.height)
         .clipped()
+    }
+
+    @ViewBuilder private func statusLabel(_ title: String, height: CGFloat) -> some View {
+        if let retry, !retry.pending {
+            // Reserve a full line for the destination even on the smallest card.
+            VStack(spacing: height < 54 ? 0 : 4) {
+                Text(retry.missingTool?.unavailableMessage ?? "No verified match").font(.headline)
+                Text(retry.target).font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(height < 54 ? 1 : 2)
+                    .minimumScaleFactor(0.92).truncationMode(.middle)
+                    .measureForCardProbe("retryTarget")
+            }
+            .accessibilityElement(children: .ignore)
+        } else {
+            Text(title).font(.headline).lineLimit(height < 54 ? 2 : 3)
+        }
     }
 
     private func fittedBody(_ line: TicketLine) -> some View {
@@ -2460,10 +2476,10 @@ private struct OverlayRootView: View {
 
     var retryPending: Bool { viewState.retry?.pending == true }
 
-    func offerRetry(_ target: String, action: @escaping () -> Void) {
+    func offerRetry(_ target: String, missingTool: LookupFailure.Tool? = nil, action: @escaping () -> Void) {
         guard isVisible, selectedLine == nil, !requiresPermissionGuide else { return }
         manualMiss = true
-        viewState.retry = ManualRetry(target: target) { [weak self] id in
+        viewState.retry = ManualRetry(target: target, missingTool: missingTool) { [weak self] id in
             guard let self, viewState.retry?.id == id, isVisible, !requiresPermissionGuide else { return }
             // Consume this exact button before dispatch. A stale click must
             // never retry a newer failure, even for the same key.
@@ -2473,7 +2489,7 @@ private struct OverlayRootView: View {
     }
 
     func retryStarted(_ target: String) {
-        viewState.retry = ManualRetry(target: target, perform: nil)
+        viewState.retry = ManualRetry(target: target, missingTool: nil, perform: nil)
     }
 
     func clearRetry() {

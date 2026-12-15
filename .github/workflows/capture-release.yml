@@ -212,6 +212,10 @@ jobs:
                           if (width < 44 or height < 18 or y + h > top + 0.5 or
                                   top + height > (130 if zoom == "30" else 260) or "statusHint" in sample):
                               raise SystemExit(f"Retry overlaps status or clips in {name}: {sample}")
+                          if state != "retrying":
+                              x, y, w, h = sample["retryTarget"]
+                              if x < 0 or y < 57.5 or h < 12 or y + h > top or w < (155 if state == "missing-gh" else 235):
+                                  raise SystemExit(f"Retry destination clipped or too small in {name}")
                           if state == "retry":
                               before_retry = sample
                           else:
