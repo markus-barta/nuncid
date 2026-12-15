@@ -119,7 +119,7 @@ final class TrackerDirectory: @unchecked Sendable {
             let order = connections.map(\.tracker)
             enabled = order
             let active = Set(order)
-            self.projects = projects.filter { active.contains($0.tracker) }
+            self.projects = projects.filter { active.contains($0.tracker) && $0.key.containsOnlyASCII }
             var owners: [String: Set<Tracker>] = [:]
             for project in self.projects { owners[project.key, default: []].insert(project.tracker) }
             routes = owners.mapValues { verified in order.filter(verified.contains) }
@@ -227,6 +227,7 @@ final class TrackerDirectory: @unchecked Sendable {
     /// remembered preference or a fuzzy match is never consent to pick an owner.
     func manualRoute(for project: String, continuing tracker: Tracker? = nil,
                      afterMissOn previous: Tracker? = nil, confirmOwner: Bool = false) -> ManualRoute {
+        guard project.containsOnlyASCII else { return .unavailable }
         let key = project.uppercased()
         return lock.withLock {
             let owners = catalog.routes[key == "GLINT" ? "NUNCID" : key] ?? []
@@ -241,6 +242,7 @@ final class TrackerDirectory: @unchecked Sendable {
     }
 
     func routes(for project: String, preferred: Tracker? = nil) -> [Tracker] {
+        guard project.containsOnlyASCII else { return [] }
         let key = project.uppercased()
         let canonical = key == "GLINT" ? "NUNCID" : key
         let routes = lock.withLock { catalog.routes[canonical] ?? [] }
@@ -400,9 +402,9 @@ actor TrackerDiscovery {
             // outside the parser's supported grammar can coexist with usable keys.
             guard let rawKey = project["key"] as? String,
                   !rawKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .malformed }
+            guard rawKey.range(of: #"\A[A-Za-z][A-Za-z0-9]{1,11}\z"#, options: .regularExpression) != nil else { continue }
             let key = rawKey.uppercased()
-            guard key.range(of: #"\A[A-Z][A-Z0-9]{1,11}\z"#, options: .regularExpression) != nil,
-                  seen.insert(key).inserted else { continue }
+            guard seen.insert(key).inserted else { continue }
             let hints = ProjectDescriptor.presentationHints.first { $0.key == key }
             let name = String((project["name"] as? String ?? key).prefix(200))
             projects.append(ProjectDescriptor(key: key, name: name, aliases: hints?.aliases ?? [], tracker: tracker))

@@ -90,11 +90,27 @@ struct NearbyToken: Hashable, Sendable {
     }
 }
 
+extension String {
+    var containsOnlyASCII: Bool { utf8.allSatisfy { $0 < 128 } }
+}
+
 enum TokenParser {
     private static let keyRegex = try! NSRegularExpression(
-        pattern: #"\b([A-Z][A-Z0-9]{1,11})-([0-9]+)\b"#,
-        options: [.caseInsensitive]
+        pattern: #"\b([A-Za-z][A-Za-z0-9]{1,11})-([0-9]+)\b"#
     )
+
+    // Check original bytes before uppercasing or comparing. For example,
+    // Swift considers the Kelvin sign and ASCII K equal even as map keys.
+    // OCR input may contain padding. Stored and returned numbers may not.
+    static func canonicalIssueKey(_ text: String) -> String? {
+        guard text.utf8.count <= 32, text.containsOnlyASCII else { return nil }
+        let range = NSRange(location: 0, length: text.utf8.count)
+        guard let match = keyRegex.firstMatch(in: text, options: .anchored, range: range), match.range == range else { return nil }
+        let digits = (text as NSString).substring(with: match.range(at: 2))
+        guard digits.first != "0", Int(digits) != nil else { return nil }
+        return text.uppercased()
+    }
+
     private static let hashRegex = try! NSRegularExpression(pattern: #"#([0-9]+)\b"#)
     private static let versionRegex = try! NSRegularExpression(pattern: #"\b[0-9]+\.[0-9]+(?:\.[0-9]+)+\b"#)
     private static let bareRegex = try! NSRegularExpression(pattern: #"(?<![A-Z0-9#.-])\b[0-9]+\b(?![.-])"#)
@@ -150,6 +166,7 @@ enum CandidatePlanner {
     /// Explicit GitHub CLI/URL scope only. Reject hosts, paths, shell syntax,
     /// empty components and option-like owner names before constructing argv.
     static func validatedGitHubRepo(_ raw: String) -> String? {
+        guard raw.containsOnlyASCII else { return nil }
         let value = raw.lowercased()
         let parts = value.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2,

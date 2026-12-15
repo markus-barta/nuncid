@@ -28,7 +28,7 @@ enum GitHubRunPreview {
     /// run. Build the link from the validated repository and numeric ID.
     static func canonicalURL(_ raw: String?, id: Int, repo: String) -> URL? {
         let expected = "https://github.com/\(repo)/actions/runs/\(id)"
-        guard raw?.lowercased() == expected else { return nil }
+        guard let raw, raw.containsOnlyASCII, raw.lowercased() == expected else { return nil }
         return URL(string: expected)
     }
 

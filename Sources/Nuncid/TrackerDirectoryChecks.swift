@@ -35,6 +35,22 @@ enum TrackerDirectoryChecks {
                 continue
             }
         }
+        let tricky = Data(#"[{"key":"ſAMPLE"},{"key":"KEY"},{"key":"pın"},{"key":"ßA"},{"key":"ﬂy"},{"key":"mixed","name":"Büro"}]"#.utf8)
+        guard case .projects(let safe) = TrackerDiscovery.decodeProjects(tricky, tracker: extra),
+              safe.map(\.key) == ["MIXED"], safe.first?.name == "Büro" else {
+            return failures + ["project identity must be ASCII before case folding"]
+        }
+        for (raw, known) in [("ſAMPLE","SAMPLE"), ("KEY","KEY"), ("pın","PIN"), ("ßA","SSA"), ("ﬂy","FLY")] {
+            let item = ProjectDescriptor(key: known, name: "Synthetic", aliases: [], tracker: extra)
+            let scope = TrackerDirectory(connections: [connection], projects: [item], persists: false)
+            check(scope.routes(for: raw).isEmpty && scope.manualRoute(for: raw) == .unavailable &&
+                  scope.preview(for: raw, current: known)?.canApplyAutomatically != true, "look-alike reused a project")
+            var draft = PinnedEditState()
+            draft.appendLetters(raw); draft.appendHyphen(); draft.appendDigits("42")
+            check(draft.completeKey == nil, "typing mapped a look-alike to another key")
+            check(!TicketResolver.matchesIssueKey(requested: known + "-42", returned: raw + "-42"),
+                  "a case-folded server key matched a different ticket")
+        }
         let directory = TrackerDirectory(connections: TrackerConnection.defaults + [connection], projects: found)
         check(directory.routes(for: "HNET", preferred: .pma) == [extra], "discovered owner wins over history")
         check(directory.routes(for: "UNSEEN").isEmpty, "unknown screen keys require catalog refresh")
@@ -158,7 +174,10 @@ enum TrackerDirectoryChecks {
 
         TrackerDirectory.shared.replace(connections: TrackerConnection.defaults, projects: [], persist: false)
         let issue = Data(#"{"issue_key":"NUNCID-111","title":"Canonical redirect","status":"open"}"#.utf8)
+        let mixedCaseIssue = Data(#"{"issue_key":"nUnCiD-111","title":"Canonical redirect","status":"open"}"#.utf8)
         let canonical = TicketResolver.issueLine(data: issue, tracker: .ppm, key: "GLINT-111")
+        check(TicketResolver.issueLine(data: mixedCaseIssue, tracker: .ppm, key: "GLINT-111") == canonical,
+              "mixed-case response must yield a canonical historical redirect")
         check(canonical?.key == "NUNCID-111" && canonical?.destination == "https://aeon.barta.cm/p/NUNCID/NUNCID-111", "resolver links use the canonical server key and project")
         check(TicketResolver.issueLine(data: issue, tracker: .ppm, key: "HNET-111") == nil, "canonical destination does not bypass response identity validation")
         let cached = TicketLine(key: "NUNCID-111", state: "open", title: "Cached", source: "ppm", destination: "https://pm.barta.cm/issues/NUNCID-111")

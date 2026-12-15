@@ -110,6 +110,16 @@ enum ScreenReferenceChecks {
         }
         let paste = ScreenReferenceClassifier.paste
         check(paste("  sample-007\n") == .issue(project: "SAMPLE", number: 7, tracker: nil), "plain pasted key")
+        let lookalikes = ["ſTART-42", "KEY-42", "pın-42", "ßA-42", "ﬂy-42", "START-４２", "START-٤٢",
+                          "START‐42", "START‑42", "START‒42", "START–42", "START—42", "START―42", "START−42", "START－42"]
+        for value in lookalikes + ["https://pm.barta.cm/p/ſTART/START-42", "https://pm.barta.cm/p/START/ſTART-42",
+                                  "https://pm.barta.cm/issues/ſTART-42", "https://pm.barta.cm/issues/%C5%BFTART-42",
+                                  "https://github.com/Key/repo/pull/42", "gh run view 42 -R Key/repo"] {
+            check(classify(value).flatMap(\.lookupSpecs).isEmpty, "look-alike dispatched from a screen")
+            if case .rejected = paste(value) { continue }
+            failures.append("look-alike accepted on paste")
+        }
+        check(specs("sTaRt-42") == [.issue(tracker: .pma, key: "START-42")], "ASCII case is still accepted")
         for value in ["#42", "42"] {
             check(paste(value) == .issue(project: nil, number: 42, tracker: nil), "deliberate pinned number")
         }
@@ -292,6 +302,9 @@ enum ScreenReferenceChecks {
             guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return nil }
             return TicketResolver.pullRequestLine(data: data, number: 42, repo: repo)
         }
+        check(preview("https://github.com/Key/demo/pull/42", repo: "key/demo") == nil &&
+              GitHubRunPreview.canonicalURL("https://github.com/Key/demo/actions/runs/42", id: 42, repo: "key/demo") == nil,
+              "repository look-alikes cannot supply a matching response")
         let pull = preview(pullURL, repo: "Example/Project.git")
         check(pull?.key == "#42" && pull?.state == "draft" && pull?.title == "Synthetic" &&
               pull?.id == "pr:example/project:42" && pull?.metadata == "example/project · @dev · review required" &&
