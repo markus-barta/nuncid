@@ -521,6 +521,7 @@ actor TicketResolver {
             (.screen, .move, false), (.screen, .remove, false), (.screen, .restore, false),
             (.screen, .same, true), (.manual, .move, false), (.manual, .share, false),
             (.manual, .restore, false), (.manual, .same, true), (.explicit, .move, true),
+            (.number, .same, true), (.number, .remove, false), (.number, .move, false),
             (.explicit, .disable, false), (.continuation, .move, true), (.continuation, .restore, false)
         ]
         for (origin, change, allowed) in cases {
@@ -558,7 +559,8 @@ actor TicketResolver {
         }
         let directory = TrackerDirectory(connections: single, projects: [], persists: false)
         let fallback = TrackerDirectory.IssueAccess(.manual, directory: directory)
-        guard fallback.permits(spec) else { return ["lost sole profile fallback"] }
+        guard fallback.permits(spec), !TrackerDirectory.IssueAccess(.number, directory: directory).permits(spec)
+        else { return ["a bare number and a full key shared the sole-profile fallback"] }
         directory.replace(connections: all, projects: [a])
         guard !fallback.permits(spec) else { return ["fallback survived a configuration change"] }
         for hit in [true, false] {

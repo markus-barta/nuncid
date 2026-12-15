@@ -725,7 +725,6 @@ private actor ResolverConcurrencyProbe {
             exit(1)
         }
 
-        let context = ResolutionContext(lastSeenTracker: .pma, ppmProject: "PHAROS", pmaProject: "START")
         let emittedHoverStates = [
             (false, false),
             (false, true),
@@ -1125,9 +1124,23 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: fuzzy project matching\n", stderr)
             exit(1)
         }
+        guard PinnedTicketContext.load(defaults: defaults) == nil,
+              ResolutionContext.load(defaults: defaults).rememberedProject(for: .ppm) == nil,
+              ResolutionContext.load(defaults: defaults).rememberedProject(for: .pma) == nil else {
+            fputs("self-test failed: empty context invented a project\n", stderr); exit(1)
+        }
+        defaults.set("ppm", forKey: "lastSeenTracker")
+        defaults.set("PAI", forKey: "lastPPMProject")
+        defaults.set(843, forKey: "pinnedNumber")
+        for project in [nil, "", "KEY", "BAD-KEY"] {
+            defaults.set(project, forKey: "pinnedProject")
+            guard PinnedTicketContext.load(defaults: defaults) == nil else {
+                fputs("self-test failed: malformed or absent pin used tracker history\n", stderr); exit(1)
+            }
+        }
         let pinned = PinnedTicketContext(project: "PAI", number: 843)
         pinned.persist(defaults: defaults)
-        guard PinnedTicketContext.load(defaults: defaults, fallback: context) == pinned else {
+        guard PinnedTicketContext.load(defaults: defaults) == pinned else {
             fputs("self-test failed: pinned ticket context\n", stderr)
             exit(1)
         }

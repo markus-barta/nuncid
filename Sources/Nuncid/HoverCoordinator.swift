@@ -215,6 +215,12 @@ enum LookupSourceLifecyclePolicy {
 
 #if DEBUG
     var hasActiveTimers: Bool { timers.permission != nil || timers.pointer != nil }
+    func checkUnscopedNumber() {
+        guard AutomatedWindowProbe.active, currentContext == nil else { Darwin.exit(1) }
+        handleInput(.paste("42"))
+        guard editTask == nil, !overlay.isChoosingTracker, overlay.debugGuidance == .project else { Darwin.exit(1) }
+    }
+
     func captureManualLookup(to url: URL) {
         guard overlay.debugOnProbeDisplay, overlay.isActive, !overlay.debugPermissionGuideVisible else { Darwin.exit(1) }
         overlay.captureProbe(to: url)
@@ -261,9 +267,7 @@ enum LookupSourceLifecyclePolicy {
         var keepForReopen = false
         defer { if !keepForReopen { defaults.removePersistentDomain(forName: suite) } }
         let verified = PinnedTicketContext(project: "SAMPLE", number: 42)
-        func saved() -> PinnedTicketContext {
-            .load(defaults: defaults, fallback: .load(defaults: defaults))
-        }
+        func saved() -> PinnedTicketContext? { .load(defaults: defaults) }
         actor Reads {
             var sent: [CandidateSpec] = []
             func read(_ spec: CandidateSpec) -> TicketLine? {
@@ -290,6 +294,35 @@ enum LookupSourceLifecyclePolicy {
         let overlay = coordinator.overlay
         overlay.showExploration([], status: "Ready", near: center)
         defer { overlay.hide() }
+        let defaultOwner = ProjectDescriptor(key: "PAI", name: "Synthetic", aliases: [], tracker: .ppm)
+        for connections in [[TrackerConnection.defaults[1]], TrackerConnection.defaults] {
+            shared.replace(connections: connections, projects: projects + [defaultOwner], persist: false)
+            for forgotten in [false, true] {
+                if forgotten {
+                    verified.persist(defaults: defaults)
+                    guard LearnedContextStore.clear(defaults: defaults) else { return ["failed to clear synthetic pin"] }
+                }
+                for event in [PinnedInputEvent.paste("78"), .digits("7"), .digits("8"), .submit] {
+                    coordinator.handleInput(event)
+                    guard overlay.debugGuidance == .project, coordinator.currentContext == nil, saved() == nil,
+                          !overlay.isChoosingTracker, coordinator.editTask == nil, await reads.sent.isEmpty else {
+                        return ["a fresh or forgotten number supplied its own project"]
+                    }
+                }
+                overlay.dismissGuidance()
+            }
+        }
+        // A stored project is not permission to guess its missing owner.
+        verified.persist(defaults: defaults)
+        shared.replace(connections: [TrackerConnection.defaults[1]], projects: projects, persist: false)
+        coordinator.handleInput(.paste("81"))
+        guard let unverified = overlay.debugChoice, unverified.key == "SAMPLE-81", unverified.options == [.pma],
+              !unverified.verified, unverified.highlighted == nil, coordinator.editTask == nil, await reads.sent.isEmpty else {
+            return ["a bare number used an unrelated sole tracker without confirmation"]
+        }
+        overlay.cancelTrackerChoice()
+        guard LearnedContextStore.clear(defaults: defaults) else { return ["failed to clear test context"] }
+        shared.replace(connections: TrackerConnection.defaults, projects: projects, persist: false)
         coordinator.handleInput(.letters("sample"))
         coordinator.handleInput(.submit)
         guard saved() == .init(project: "SAMPLE", number: nil), await reads.sent.isEmpty else {
@@ -420,7 +453,7 @@ enum LookupSourceLifecyclePolicy {
         }
         let context = ResolutionContext.load(defaults: defaults)
         guard context.lastSeenTracker == .pma, context.pmaProject == project.key,
-              PinnedTicketContext.load(defaults: defaults, fallback: context) == .init(project: project.key, number: 42) else {
+              PinnedTicketContext.load(defaults: defaults) == .init(project: project.key, number: 42) else {
             return ["manual entry must remember the pinned key and confirmed route"]
         }
 
@@ -1816,8 +1849,9 @@ enum LookupSourceLifecyclePolicy {
         guard !overlay.isChoosingTracker else { return }
         exploration.holdPresentation()
         let context = currentContext
+        let guidance = missingProjectGuidance
         directGeneration += 1; resetEditing()
-        guard let context else { showGuidance(.gitHub); return }
+        guard let context else { showGuidance(guidance); return }
         syncSelectionContext()
         guard let number = context.number else {
             showGuidance(.number); return
@@ -1830,17 +1864,25 @@ enum LookupSourceLifecyclePolicy {
         resolveDirect(project: next.key, number: number)
     }
 
+    private var inGitHubContext: Bool {
+        overlay.isVisible && (overlay.hasGitHubDraft || overlay.hasGitHubEntry || overlay.selectedLine?.source == "gh")
+    }
+
+    private var missingProjectGuidance: EntryGuidance {
+        inGitHubContext || overlay.showingGitHubGuidance ? .gitHub : .project
+    }
+
     private var currentContext: PinnedTicketContext? {
         // A GitHub card has neither a ticket project nor a ticket number.
         // Never fill either half from an unrelated, previously saved pin.
-        if overlay.isVisible && (overlay.hasGitHubDraft || overlay.hasGitHubEntry || overlay.selectedLine?.source == "gh") { return nil }
+        if inGitHubContext { return nil }
         if let (project, number) = overlay.selectedLine.flatMap({ Self.projectAndNumber(from: $0.key) }) {
             return PinnedTicketContext(project: project, number: number)
         }
         if let miss = overlay.missedIssue {
             return PinnedTicketContext(project: miss.project, number: miss.number)
         }
-        return PinnedTicketContext.load(defaults: entryDefaults, fallback: .load(defaults: entryDefaults))
+        return PinnedTicketContext.load(defaults: entryDefaults)
     }
 
     private func syncSelectionContext() {
@@ -1919,18 +1961,19 @@ enum LookupSourceLifecyclePolicy {
             previewedProject = match
             if let match {
                 overlay.setInput(editState.projectQuery, projectPreview: match.key,
-                                 keyHint: match.canApplyAutomatically ? nil : .reviewProject, gitHub: context == nil)
+                                 keyHint: match.canApplyAutomatically ? nil : .reviewProject, gitHub: inGitHubContext)
                 if match.canApplyAutomatically { scheduleResolve(after: 0.32) }
             } else {
-                overlay.setInput(editState.projectQuery, keyHint: .incomplete, gitHub: context == nil)
+                overlay.setInput(editState.projectQuery, keyHint: .incomplete, gitHub: inGitHubContext)
             }
         } else if let value = editState.numberBuffer, !value.isEmpty {
             // The first digit may cancel a GitHub read. Don't route the
             // remaining digits of the same entry to the card underneath.
             guard !overlay.showingGitHubGuidance,
                   let project = editState.appliedProject ?? currentContext?.project else {
+                let guidance = missingProjectGuidance
                 resetEditing()
-                showGuidance(.gitHub)
+                showGuidance(guidance)
                 return
             }
             overlay.setInput("\(project)-\(value)")
@@ -1970,7 +2013,7 @@ enum LookupSourceLifecyclePolicy {
             previewedProject = TrackerDirectory.shared.preview(for: query, current: context?.project ?? "")
             guard let match = previewedProject else {
                 // Leave the actual typed prefix available for a literal key.
-                overlay.setInput(query, keyHint: .incomplete, gitHub: context == nil)
+                overlay.setInput(query, keyHint: .incomplete, gitHub: inGitHubContext)
                 return
             }
             let changed = match != previous
@@ -1979,7 +2022,7 @@ enum LookupSourceLifecyclePolicy {
                 if let previous, previous.key != match.key { label = "\(previous.key) → \(match.key)" }
                 else if match.owners.count == 1, let owner = match.owners.first { label = "\(match.key) · \(owner.rawValue)" }
                 else { label = match.key }
-                overlay.setInput(label, keyHint: .confirmProject, gitHub: context == nil)
+                overlay.setInput(label, keyHint: .confirmProject, gitHub: inGitHubContext)
                 return
             }
             previewedProject = nil
@@ -1991,8 +2034,8 @@ enum LookupSourceLifecyclePolicy {
                 // A project chosen without a ticket number is useful on its own.
                 // Over GitHub this is only a local prefix. Keep the saved
                 // ticket until a complete Paimos lookup succeeds.
-                if context != nil { PinnedTicketContext(project: match.key, number: nil).persist(defaults: entryDefaults) }
-                overlay.setInput(match.key, gitHub: context == nil)
+                if !inGitHubContext { PinnedTicketContext(project: match.key, number: nil).persist(defaults: entryDefaults) }
+                overlay.setInput(match.key, gitHub: inGitHubContext)
                 activity.selected(overlay.selectedLine)
             }
             editState.rememberProject(match.key, typedPrefix: automatic && query.utf8.count <= 12 ? query : "")
@@ -2000,11 +2043,13 @@ enum LookupSourceLifecyclePolicy {
         }
         guard let numberBuffer = editState.numberBuffer, let number = Int(numberBuffer), number > 0 else { return }
         guard let project = editState.appliedProject ?? currentContext?.project else {
+            let guidance = missingProjectGuidance
             resetEditing()
-            showGuidance(.gitHub)
+            showGuidance(guidance)
             return
         }
-        resolveDirect(project: project, number: number, continuingNumber: editState.appliedProject == nil)
+        resolveDirect(project: project, number: number, continuingNumber: editState.appliedProject == nil,
+                      bareNumber: true)
     }
 
     private func applyPaste(_ raw: String) {
@@ -2027,11 +2072,11 @@ enum LookupSourceLifecyclePolicy {
                 return
             }
             guard let destination = project ?? pendingProject ?? (interruptedGitHub ? nil : currentContext?.project) else {
-                showGuidance(.gitHub)
+                showGuidance(interruptedGitHub ? .gitHub : missingProjectGuidance)
                 return
             }
             resolveDirect(project: destination, number: number, explicitTracker: tracker,
-                          continuingNumber: project == nil && pendingProject == nil,
+                          continuingNumber: project == nil && pendingProject == nil, bareNumber: project == nil,
                           replacingProject: project == nil ? replacing : nil)
         case let .github(spec):
             resolveGitHub(spec)
@@ -2073,7 +2118,8 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func resolveDirect(project: String, number: Int, explicitTracker: Tracker? = nil,
-                               continuingNumber: Bool = false, directory: TrackerDirectory = .shared,
+                               continuingNumber: Bool = false, bareNumber: Bool = false,
+                               directory: TrackerDirectory = .shared,
                                retry: Bool = false, preview: TrackerDirectory.ProjectPreview? = nil,
                                replacingProject: String? = nil) {
         resetEditing()
@@ -2092,7 +2138,8 @@ enum LookupSourceLifecyclePolicy {
         let revision = directory.configuration.revision
         let confirmOwner = replacingProject != nil || (miss?.project == project && previous == nil)
         let route = explicitTracker.map(TrackerDirectory.ManualRoute.direct)
-            ?? directory.manualRoute(for: project, continuing: current, afterMissOn: previous, confirmOwner: confirmOwner)
+            ?? directory.manualRoute(for: project, continuing: current, afterMissOn: previous,
+                                     confirmOwner: confirmOwner, requireOwner: bareNumber)
         switch route {
         case .unavailable:
             overlay.setInput(nil)
@@ -2112,7 +2159,8 @@ enum LookupSourceLifecyclePolicy {
                 }
                 guard generation == directGeneration else { return }
                 guard options.contains(tracker), connections == directory.connections,
-                      directory.manualRoute(for: project, afterMissOn: previous, confirmOwner: confirmOwner) == route else {
+                      directory.manualRoute(for: project, afterMissOn: previous, confirmOwner: confirmOwner,
+                                            requireOwner: bareNumber) == route else {
                     invalidateDestination(project: project, number: number)
                     return
                 }
@@ -2130,8 +2178,10 @@ enum LookupSourceLifecyclePolicy {
             if !continuingNumber { editState.rememberProject(project) }
             let connections = directory.connections
             let spec = CandidateSpec.issue(tracker: tracker, key: key)
-            let origin: TrackerDirectory.IssueAccess.Origin = explicitTracker != nil ? .explicit
-                : current == tracker ? .continuation : .manual
+            let origin: TrackerDirectory.IssueAccess.Origin
+            if explicitTracker != nil { origin = .explicit }
+            else if current == tracker { origin = .continuation }
+            else { origin = bareNumber ? .number : .manual }
             let access = TrackerDirectory.IssueAccess(origin, directory: directory, revision: revision,
                                                       preview: explicitTracker == nil ? preview : nil)
             overlay.setInput(key)

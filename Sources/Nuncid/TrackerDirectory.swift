@@ -231,7 +231,7 @@ final class TrackerDirectory: @unchecked Sendable {
     /// One dispatch attempt. A route refused while waiting is not a cache
     /// miss, even if a later refresh restores the original project.
     struct IssueAccess: Sendable {
-        enum Origin { case screen, manual, continuation, explicit }
+        enum Origin { case screen, manual, number, continuation, explicit }
         private let origin: Origin
         private let directory: TrackerDirectory
         private let revision: UInt64
@@ -268,6 +268,7 @@ final class TrackerDirectory: @unchecked Sendable {
                 case .explicit: allowed = current.enabled.contains(tracker)
                 case .continuation: allowed = directory.revision == revision && current.enabled.contains(tracker)
                 case .screen: allowed = directory.revision == revision && owners.contains(tracker)
+                case .number: allowed = directory.revision == revision && owners == [tracker]
                 case .manual:
                     allowed = directory.revision == revision && (owners.isEmpty ? current.enabled : owners) == [tracker]
                 }
@@ -291,7 +292,8 @@ final class TrackerDirectory: @unchecked Sendable {
     /// A number may continue the visible result's project and tracker. A
     /// remembered preference or a fuzzy match is never consent to pick an owner.
     func manualRoute(for project: String, continuing tracker: Tracker? = nil,
-                     afterMissOn previous: Tracker? = nil, confirmOwner: Bool = false) -> ManualRoute {
+                     afterMissOn previous: Tracker? = nil, confirmOwner: Bool = false,
+                     requireOwner: Bool = false) -> ManualRoute {
         guard project.containsOnlyASCII else { return .unavailable }
         let key = project.uppercased()
         return lock.withLock {
@@ -301,7 +303,8 @@ final class TrackerDirectory: @unchecked Sendable {
             if let tracker, catalog.enabled.contains(tracker) { return .direct(tracker) }
             let options = owners.isEmpty ? catalog.enabled : owners
             guard let only = options.first else { return .unavailable }
-            if options.count == 1, !confirmOwner, previous == nil || previous == only { return .direct(only) }
+            if options.count == 1, !confirmOwner, !requireOwner || !owners.isEmpty,
+               previous == nil || previous == only { return .direct(only) }
             return .choose(options, verified: !owners.isEmpty)
         }
     }

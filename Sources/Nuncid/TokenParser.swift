@@ -190,13 +190,13 @@ enum CandidatePlanner {
                 .map { .issue(tracker: $0, key: key) }
         case let .hashNumber(number), let .bareNumber(number):
             let first = context.lastSeenTracker
-            let firstProject = context.project(for: first)
+            let firstProject = context.rememberedProject(for: first)
             let configured = TrackerDirectory.shared.connections.map(\.tracker)
             let trackers = configured.filter { $0 == first } + configured.filter { $0 != first }
             var candidates: [CandidateSpec] = trackers.compactMap { tracker in
                 context.rememberedProject(for: tracker).map { .issue(tracker: tracker, key: "\($0)-\(number)") }
             }
-            if let repo = repo(for: firstProject) {
+            if let firstProject, let repo = repo(for: firstProject) {
                 candidates.append(.pullRequest(number: number, repo: repo))
             }
             return candidates

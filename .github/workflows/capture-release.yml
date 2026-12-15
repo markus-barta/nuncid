@@ -166,6 +166,14 @@ jobs:
                   manual = json.loads((output / f"{name}.json").read_text())
                   check_status(name, manual, zoom)
                   compare(empty, manual, ("close", "navigation", "pin", "zoom"))
+                  name = f"missing-project-{mode}-{zoom}"
+                  preview(name, "--overlay-layout-probe", "--overlay-minimum-stress-probe",
+                          "--overlay-zoom-probe", zoom, *flags, "--unscoped-number-probe", "--manual-lookup-capture-probe")
+                  missing = json.loads((output / f"{name}.json").read_text())
+                  check_status(name, missing, zoom)
+                  compare(manual, missing, ("close", "navigation", "pin", "zoom"))
+                  if "guidance" not in missing or "statusHint" in missing:
+                      raise SystemExit(f"Missing project prompt or duplicate hint in {name}")
                   for action in ("confirm-project", "replaced-project", "tracker-choice", "changed-owner"):
                       name = f"{action}-{mode}-{zoom}"
                       args = [f"--overlay-{action}-probe", *flags]
