@@ -118,6 +118,14 @@ struct TrackerConnection: Codable, Equatable, Identifiable, Sendable {
 /// performs reads. No credential or OCR content is stored in the directory.
 final class TrackerDirectory: @unchecked Sendable {
     static let shared = TrackerDirectory(persists: !CommandLine.arguments.contains { $0.hasSuffix("self-test") })
+    // Only declared project renames share routing. Search terms and server
+    // replies cannot add aliases or rewrite saved ticket keys.
+    private static let renamedProjects = ["GLINT": "NUNCID"]
+
+    static func routingKey(for project: String) -> String {
+        renamedProjects[project] ?? project
+    }
+
     private let lock = NSLock()
     // Launches may overlap each other. Route changes are barriers, so a
     // profile cannot disappear between authorization and Process.run().
@@ -241,6 +249,16 @@ final class TrackerDirectory: @unchecked Sendable {
         fileprivate let source: CatalogIdentity
         fileprivate let locale: Locale
 
+        // A search hint on a different project may compete with a real
+        // historical key. Require confirmation before reusing a number there.
+        var conflictingRename: String? {
+            guard query.containsOnlyASCII else { return nil }
+            let typed = query.uppercased()
+            guard renamedProjects[typed] != nil || renamedProjects.values.contains(typed),
+                  routingKey(for: typed) != key else { return nil }
+            return typed
+        }
+
         // Reloading an equivalent list must not force another confirmation.
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.query == rhs.query && lhs.current == rhs.current && lhs.key == rhs.key &&
@@ -333,7 +351,7 @@ final class TrackerDirectory: @unchecked Sendable {
             let project = String(key.prefix { $0 != "-" })
             return try directory.lock.withLock {
                 let current = directory.catalog
-                let owners = current.routes[project == "GLINT" ? "NUNCID" : project] ?? []
+                let owners = current.routes[TrackerDirectory.routingKey(for: project)] ?? []
                 let allowed: Bool
                 switch origin {
                 case .explicit: allowed = current.enabled.contains(tracker)
@@ -368,7 +386,7 @@ final class TrackerDirectory: @unchecked Sendable {
         guard project.containsOnlyASCII else { return .unavailable }
         let key = project.uppercased()
         return lock.withLock {
-            let owners = catalog.routes[key == "GLINT" ? "NUNCID" : key] ?? []
+            let owners = catalog.routes[Self.routingKey(for: key)] ?? []
             // The currently displayed, verified ticket can be newer than
             // discovery. Never silently redirect its next number elsewhere.
             if let tracker, catalog.enabled.contains(tracker) { return .direct(tracker) }
@@ -383,7 +401,7 @@ final class TrackerDirectory: @unchecked Sendable {
     func routes(for project: String, preferred: Tracker? = nil) -> [Tracker] {
         guard project.containsOnlyASCII else { return [] }
         let key = project.uppercased()
-        let canonical = key == "GLINT" ? "NUNCID" : key
+        let canonical = Self.routingKey(for: key)
         let routes = lock.withLock { catalog.routes[canonical] ?? [] }
         guard let preferred, routes.count > 1, routes.contains(preferred) else { return routes }
         return routes.filter { $0 == preferred } + routes.filter { $0 != preferred }
