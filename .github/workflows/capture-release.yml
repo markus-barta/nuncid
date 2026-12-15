@@ -147,6 +147,13 @@ jobs:
                       "--overlay-zoom-probe", zoom, *args, "--overlay-capture-probe")
               frames = json.loads((output / f"{name}.json").read_text())
               print(f"Card frames {name} {frames}")
+              if "resultKey" in frames:
+                  x, y, w, h = frames["source"]
+                  px, py, pw, ph = frames["primary"]
+                  state, _, status_width, _ = frames["resultState"]
+                  if (w < 24 or h < 18.5 or x < max(px, state + status_width) - 0.5 or y < py - 0.5
+                          or x + w > px + pw + 0.5 or y + h > py + ph + 0.5):
+                      raise SystemExit(f"Overlapping, clipped or shrunken source control in {name}")
               return frames
 
           def compare(before, after, controls):

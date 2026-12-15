@@ -652,7 +652,6 @@ struct PrimaryResultCard: View {
                     .measureForCardProbe("resultState")
                 Spacer(minLength: 8)
                 SourceDestinationLink(line: line, bodyScale: bodyScale).lineLimit(1)
-                    .measureForCardProbe("source")
                     .layoutPriority(1)
                 if showsPin { PinToggleButton(isPinned: isPinned, action: onTogglePin) }
             }
@@ -1426,7 +1425,7 @@ private struct OverlayContent: View {
                     StatusPill(state: line.state, compact: true)
                         .measureForCardProbe("resultState")
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    SourceDestinationLink(line: line).lineLimit(1).measureForCardProbe("source")
+                    SourceDestinationLink(line: line).lineLimit(1)
                         .frame(minWidth: 62, alignment: .trailing).layoutPriority(1)
                 }
                 .frame(height: 20)
