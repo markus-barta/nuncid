@@ -140,11 +140,12 @@ enum MenuBarClickRouter {
         let outcome = state.performMenuBarScan()
         switch outcome {
         case .armed:
-            scanFeedback.show(message: "Detection on · Point at an ID", anchoredTo: button)
+            scanFeedback.show(.armed, anchoredTo: button)
         case .cancelled:
             scanFeedback.dismiss()
         case .permissionRequired:
-            scanFeedback.show(message: state.permissionFlow.blockedStatus, anchoredTo: button)
+            let access = state.permissionFlow
+            scanFeedback.show(.blocked(access.access, canRestart: access.canRestart), anchoredTo: button)
         }
     }
 
@@ -293,15 +294,38 @@ enum MenuBarClickRouter {
         menu.addItem(item)
         return item
     }
+}
 
-#if DEBUG
-    func captureScanFeedbackProbe(to url: URL) {
-        guard let button = statusItem.button else { Darwin.exit(1) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [scanFeedback] in
-            scanFeedback.captureProbe(message: "Point at an ID, or click it…", anchoredTo: button, to: url)
+enum MenuBarFeedback: String, CaseIterable {
+    case armed, missing, stale, restart, updates
+
+    static func blocked(_ access: ScreenRecordingAccess, canRestart: Bool) -> Self {
+        switch access {
+        case .missing: return .missing
+        case .stale: return .stale
+        case .ready, .unconfirmed: return canRestart ? .restart : .updates
         }
     }
-#endif
+
+    var title: String {
+        switch self {
+        case .armed: return "Detection on · Point at an ID"
+        case .missing: return "Screen Recording required"
+        case .stale: return "Allow Screen Recording again"
+        case .restart: return "Restart to finish setup"
+        case .updates: return "Setup needs a restart"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .armed: return "Right-click the icon for Settings"
+        case .missing: return "Enable Nuncid in System Settings"
+        case .stale: return "Open Nuncid Settings → Privacy"
+        case .restart: return "Choose Restart Nuncid in the menu"
+        case .updates: return "Review Updates in Nuncid Settings"
+        }
+    }
 }
 
 @MainActor private final class MenuBarScanFeedbackPanel: NSPanel {
@@ -313,13 +337,14 @@ enum MenuBarClickRouter {
     private var panel: NSPanel?
     private var hideWorkItem: DispatchWorkItem?
 
-    func show(message: String, anchoredTo button: NSStatusBarButton) {
-        hideWorkItem?.cancel()
-        panel?.orderOut(nil)
+    func show(_ message: MenuBarFeedback, anchoredTo button: NSStatusBarButton) {
+        dismiss()
+        guard let window = button.window, let screen = window.screen else { return }
+        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let panel = makePanel(message: message, reduceMotion: reduceMotion)
-        position(panel, below: button)
+        panel.setFrameOrigin(origin(for: panel.frame.size, below: anchor, in: screen.visibleFrame))
         self.panel = panel
         panel.alphaValue = reduceMotion ? 1 : 0
         panel.orderFrontRegardless()
@@ -356,7 +381,7 @@ enum MenuBarClickRouter {
         panel = nil
     }
 
-    private func makePanel(message: String, reduceMotion: Bool) -> NSPanel {
+    private func makePanel(message: MenuBarFeedback, reduceMotion: Bool) -> NSPanel {
         let size = NSSize(width: 280, height: 58)
         let panel = MenuBarScanFeedbackPanel(
             contentRect: NSRect(origin: .zero, size: size),
@@ -381,15 +406,16 @@ enum MenuBarClickRouter {
         effect.layer?.cornerRadius = 12
         effect.layer?.masksToBounds = true
 
-        let icon = NSImageView(image: NSImage(systemSymbolName: reduceMotion ? "viewfinder" : "sparkle.magnifyingglass", accessibilityDescription: nil)!)
+        let symbol = message == .armed ? (reduceMotion ? "viewfinder" : "sparkle.magnifyingglass") : "exclamationmark.shield"
+        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!)
         icon.contentTintColor = .controlAccentColor
         icon.translatesAutoresizingMaskIntoConstraints = false
-        let title = NSTextField(labelWithString: message)
+        let title = NSTextField(labelWithString: message.title)
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.textColor = .labelColor
-        let hint = NSTextField(labelWithString: "Right-click for Settings")
-        hint.font = .systemFont(ofSize: 10.5, weight: .regular)
-        hint.textColor = .secondaryLabelColor
+        let hint = NSTextField(labelWithString: message.hint)
+        hint.font = .systemFont(ofSize: 12)
+        hint.textColor = .labelColor
         let labels = NSStackView(views: [title, hint])
         labels.orientation = .vertical
         labels.alignment = .leading
@@ -410,34 +436,59 @@ enum MenuBarClickRouter {
         return panel
     }
 
-    private func position(_ panel: NSPanel, below button: NSStatusBarButton) {
-        guard let window = button.window else { return }
-        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
-        let visibleFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
-        let origin = CGPoint(
-            x: min(max(anchor.midX - panel.frame.width / 2, visibleFrame.minX + 8), visibleFrame.maxX - panel.frame.width - 8),
-            y: max(visibleFrame.minY + 8, anchor.minY - panel.frame.height - 8)
+    private func origin(for size: NSSize, below anchor: NSRect, in visibleFrame: NSRect) -> NSPoint {
+        NSPoint(
+            x: min(max(anchor.midX - size.width / 2, visibleFrame.minX + 8), visibleFrame.maxX - size.width - 8),
+            y: min(max(visibleFrame.minY + 8, anchor.minY - size.height - 8), visibleFrame.maxY - size.height - 8)
         )
-        panel.setFrameOrigin(origin)
     }
 
 #if DEBUG
-    func captureProbe(message: String, anchoredTo button: NSStatusBarButton, to url: URL) {
-        show(message: message, anchoredTo: button)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let view = self?.panel?.contentView else { Darwin.exit(1) }
-            view.layoutSubtreeIfNeeded()
-            guard let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { Darwin.exit(1) }
-            view.cacheDisplay(in: view.bounds, to: representation)
-            guard let data = representation.representation(using: .png, properties: [:]) else { Darwin.exit(1) }
-            do {
-                try data.write(to: url, options: .atomic)
-                print("Captured menu scan feedback probe at \(url.path)")
-                Darwin.exit(0)
-            } catch {
-                fputs("menu scan feedback capture failed: \(error)\n", stderr)
-                Darwin.exit(1)
+    static func checkLayout() -> Bool {
+        let controller = MenuBarScanFeedbackController()
+        let visible = NSRect(x: -1280, y: 80, width: 1280, height: 750)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            for message in MenuBarFeedback.allCases {
+                for reduced in [false, true] {
+                    let panel = controller.makePanel(message: message, reduceMotion: reduced)
+                    panel.appearance = NSAppearance(named: appearance)
+                    guard let view = panel.contentView, let stack = view.subviews.compactMap({ $0 as? NSStackView }).first,
+                          !panel.canBecomeKey, !panel.canBecomeMain, panel.ignoresMouseEvents,
+                          panel.sharingType == .none else { return false }
+                    view.layoutSubtreeIfNeeded()
+                    let lines = stack.arrangedSubviews.compactMap { $0 as? NSTextField }
+                    guard lines.map(\.stringValue) == [message.title, message.hint] else { return false }
+                    for line in lines {
+                        let frame = line.convert(line.bounds, to: view)
+                        // NSTextField pads the glyph alignment rect on each side.
+                        let text = line.alignmentRect(forFrame: frame)
+                        guard !line.isHiddenOrHasHiddenAncestor, text.width >= line.intrinsicContentSize.width,
+                              text.height >= line.intrinsicContentSize.height,
+                              text.minX >= 44, text.maxX <= 268, view.bounds.contains(frame) else { return false }
+                    }
+                    for x in [visible.minX, visible.midX, visible.maxX] {
+                        let anchor = NSRect(x: x, y: visible.maxY, width: 22, height: 22)
+                        let point = controller.origin(for: panel.frame.size, below: anchor, in: visible)
+                        let frame = NSRect(origin: point, size: panel.frame.size)
+                        guard visible.insetBy(dx: 8, dy: 8).contains(frame) else { return false }
+                    }
+                }
             }
+        }
+        return true
+    }
+
+    static func captureProbe(_ message: MenuBarFeedback, to url: URL) {
+        let panel = MenuBarScanFeedbackController().makePanel(message: message, reduceMotion: false)
+        NuncidWindowPlacement.center(panel)
+        panel.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard let view = panel.contentView else { Darwin.exit(1) }
+            view.layoutSubtreeIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { Darwin.exit(1) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            guard let data = bitmap.representation(using: .png, properties: [:]) else { Darwin.exit(1) }
+            do { try data.write(to: url, options: .atomic); Darwin.exit(0) } catch { Darwin.exit(1) }
         }
     }
 #endif

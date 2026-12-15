@@ -84,6 +84,8 @@ jobs:
           for mode in ("light", "dark"):
               flags = ["--privacy-dark-probe"] if mode == "dark" else []
               preview(f"about-{mode}", *flags, "--about-capture-probe")
+              for state in ("armed", "missing", "stale", "restart", "updates"):
+                  preview(f"feedback-{state}-{mode}", *flags, f"--feedback-{state}", "--menu-scan-feedback-capture-probe")
               preview(f"setup-{mode}", *flags, "--permission-capture-probe")
               preview(f"setup-stale-{mode}", *flags, "--permission-stale-probe", "--permission-capture-probe")
               for label, extra in [("setup", []), ("setup-stale", ["--permission-stale-probe"]),
