@@ -780,29 +780,6 @@ struct SettingsConfirmation {
             MenuBarClickRoutingProbe.runAndExit()
         }
         if CommandLine.arguments.contains("--permission-status") { print(CGPreflightScreenCaptureAccess() ? "granted" : "missing"); Darwin.exit(0) }
-        if let probeIndex = CommandLine.arguments.firstIndex(of: "--resolve-probe"), CommandLine.arguments.indices.contains(probeIndex + 1) {
-            let raw = CommandLine.arguments[probeIndex + 1].uppercased()
-            Task {
-                print(await TrackerDiscovery.shared.refresh(force: true))
-                let references = ScreenReferenceClassifier.classify(.init(lines: [raw]))
-                let resolver = TicketResolver()
-                for reference in references {
-                    let access = TrackerDirectory.IssueAccess(reference.hasExplicitURL ? .explicit : .screen)
-                    for spec in reference.lookupSpecs {
-                        if let line = await resolver.resolve(spec, access: access) {
-                            print("\(line.key) | \(line.source) | \(line.state) | \(line.title)"); Darwin.exit(0)
-                        }
-                    }
-                }
-                Darwin.exit(1)
-            }
-            return
-        }
-        if CommandLine.arguments.contains("--ocr-probe") {
-            guard let plan = CapturePlan.around(NSEvent.mouseLocation) else { Darwin.exit(1) }
-            Task { let recognized = await ScreenOCR().recognize(plan: plan); print(recognized.joined(separator: "\n")); Darwin.exit(recognized.isEmpty ? 1 : 0) }
-            return
-        }
 #endif
         NSApp.setActivationPolicy(.accessory)
 #if DEBUG
@@ -2093,6 +2070,15 @@ private struct AboutView: View {
 
 @main @MainActor enum NuncidApp {
     static func main() {
+#if DEBUG
+        // Old scripts must neither expose local content nor start the app.
+        if CommandLine.arguments.dropFirst().contains(where: {
+            $0 == "--ocr-probe" || $0 == "--resolve-probe"
+        }) {
+            fputs("Live content probes were retired. Use --self-test with synthetic data.\n", stderr)
+            Darwin.exit(64)
+        }
+#endif
         if AppRelaunch.runHelperIfRequested() { return }
         let application = NSApplication.shared
         let delegate = AppDelegate()

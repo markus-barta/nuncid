@@ -22,6 +22,16 @@ trap 'rm -rf "$task_tmp_dir"' EXIT
     print -u2 "Expected an invalid probe display to stop launch"
     exit 1
   fi
+  # Fail before app setup. The invalid display also blocks the old probe paths.
+  NUNCID_PROBE_DISPLAY_ID=invalid python3 - "$repo_dir/.build/debug/Nuncid" <<'CHECK'
+import subprocess, sys
+for args in (["--ocr-probe"], ["--resolve-probe"], ["--resolve-probe", "SAMPLE-42"]):
+    result = subprocess.run([sys.argv[1], *args], capture_output=True, timeout=10)
+    if (result.returncode != 64 or result.stdout or
+            result.stderr != b"Live content probes were retired. Use --self-test with synthetic data.\n"):
+        raise SystemExit("Expected a retired probe to stop before application setup")
+print("Retired content probes stopped before application setup")
+CHECK
   "$repo_dir/.build/debug/Nuncid" --self-test
   "$repo_dir/.build/debug/Nuncid" --inspection-state-self-test
   pin_suite=$(uuidgen)

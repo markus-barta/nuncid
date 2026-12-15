@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import CoreGraphics
 import Vision
 
@@ -10,34 +10,6 @@ struct CapturePlan: Sendable {
     let rect: CGRect
     let displayBounds: CGRect
     let screenFrame: CGRect
-    let focus: CGPoint
-
-    init(rect: CGRect, displayBounds: CGRect, screenFrame: CGRect, focus: CGPoint? = nil) {
-        self.rect = rect
-        self.displayBounds = displayBounds
-        self.screenFrame = screenFrame
-        self.focus = focus ?? CGPoint(x: rect.midX, y: rect.midY)
-    }
-
-    @MainActor
-    static func around(_ mouse: CGPoint, size: CGSize = CGSize(width: 620, height: 240)) -> CapturePlan? {
-        guard let screen = screen(containing: mouse),
-              let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
-        let displayBounds = CGDisplayBounds(CGDirectDisplayID(number.uint32Value))
-        let quartzFocus = CGPoint(
-            x: displayBounds.minX + mouse.x - screen.frame.minX,
-            y: displayBounds.minY + screen.frame.maxY - mouse.y
-        )
-        let proposed = CGRect(
-            x: quartzFocus.x - size.width / 2,
-            y: quartzFocus.y - size.height / 2,
-            width: size.width,
-            height: size.height
-        )
-        let bounded = proposed.intersection(displayBounds)
-        guard bounded.width > 20, bounded.height > 20 else { return nil }
-        return CapturePlan(rect: bounded, displayBounds: displayBounds, screenFrame: screen.frame, focus: quartzFocus)
-    }
 
     /// Converts a Vision normalized bounding box (bottom-left image origin) to
     /// the Quartz global coordinate space used by CGWindowListCreateImage.
@@ -70,22 +42,14 @@ struct CapturePlan: Sendable {
         ).standardized
     }
 
-    /// Normalized point used to keep the existing nearest-to-pointer ordering
-    /// correct when the crop is clipped by a screen edge.
+    /// Keep observations ordered by distance from the tile center.
     var normalizedFocus: CGPoint {
         guard rect.width > 0, rect.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+        let focus = CGPoint(x: rect.midX, y: rect.midY)
         return CGPoint(
             x: (focus.x - rect.minX) / rect.width,
             y: (rect.maxY - focus.y) / rect.height
         )
-    }
-
-    @MainActor
-    private static func screen(containing point: CGPoint) -> NSScreen? {
-        if let exact = NSScreen.screens.first(where: { $0.frame.contains(point) }) { return exact }
-        // CGRect excludes its maximum edge. A tiny expansion avoids losing a
-        // hotkey invocation exactly on the seam between two displays.
-        return NSScreen.screens.first(where: { $0.frame.insetBy(dx: -0.5, dy: -0.5).contains(point) })
     }
 }
 
@@ -183,24 +147,15 @@ actor ScreenOCR {
         pattern: #"[A-Za-z][A-Za-z0-9]{1,31}-[0-9]+|#[0-9]+|[0-9]+(?:\.[0-9]+){2,}|[0-9]+"#
     )
 
-    /// Compatibility API used by the current resolver pipeline.
-    func recognize(plan: CapturePlan) -> [String] {
-        performRecognition(plan: plan, preservingIdentifierGeometry: false).map(\.text)
-    }
-
     /// Geometry-preserving API for anchored scan feedback.
     func recognizeFragments(plan: CapturePlan, read: ScreenSession.Read)
         -> (started: ContinuousClock.Instant, fragments: [RecognizedTextFragment]) {
         // Timestamp on the OCR actor so queueing cannot use up the next pause.
         let started = ContinuousClock.now
-        return (started, performRecognition(plan: plan, preservingIdentifierGeometry: true, read: read))
+        return (started, performRecognition(plan: plan, read: read))
     }
 
-    private func performRecognition(
-        plan: CapturePlan,
-        preservingIdentifierGeometry: Bool,
-        read: ScreenSession.Read = ScreenSession.shared.read
-    ) -> [RecognizedTextFragment] {
+    private func performRecognition(plan: CapturePlan, read: ScreenSession.Read) -> [RecognizedTextFragment] {
         guard !Task.isCancelled, let image = read.sample({
             CGWindowListCreateImage(plan.rect, .optionOnScreenOnly, kCGNullWindowID,
                                     [.boundsIgnoreFraming, .bestResolution])
@@ -232,7 +187,7 @@ actor ScreenOCR {
                 confidence: candidate.confidence,
                 normalizedBounds: normalizedBounds,
                 screenBounds: plan.appKitRect(forVisionNormalized: normalizedBounds),
-                spans: preservingIdentifierGeometry ? identifierSpans(in: candidate, text: text, plan: plan) : []
+                spans: identifierSpans(in: candidate, text: text, plan: plan)
             )
             let distance = hypot(normalizedBounds.midX - focus.x, normalizedBounds.midY - focus.y)
             return (fragment, distance)
