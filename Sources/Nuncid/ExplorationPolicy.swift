@@ -258,6 +258,16 @@ enum ExplorationPolicy {
     }
 
     static func sameOccurrence(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+        // Most label pairs are on different rows. Skip the intersection for
+        // separated bounds, leaving negative spans to Core Graphics.
+        if lhs.size.height >= 0, rhs.size.height >= 0,
+           lhs.origin.y + lhs.size.height < rhs.origin.y || rhs.origin.y + rhs.size.height < lhs.origin.y {
+            return false
+        }
+        if lhs.size.width >= 0, rhs.size.width >= 0,
+           lhs.origin.x + lhs.size.width < rhs.origin.x || rhs.origin.x + rhs.size.width < lhs.origin.x {
+            return false
+        }
         let overlap = lhs.intersection(rhs)
         let smaller = min(lhs.width * lhs.height, rhs.width * rhs.height)
         return smaller > 0 && !overlap.isNull && overlap.width * overlap.height / smaller > 0.75
