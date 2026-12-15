@@ -126,6 +126,15 @@ final class TrackerDirectory: @unchecked Sendable {
         }
     }
 
+    struct Configuration: Equatable, Sendable {
+        let connections: [TrackerConnection]
+        let revision: UInt64
+    }
+
+    private var revision: UInt64 = 0
+    var configuration: Configuration {
+        lock.withLock { Configuration(connections: catalog.connections, revision: revision) }
+    }
     private var catalog: Catalog
     private let persists: Bool
     private let defaults: UserDefaults
@@ -210,6 +219,7 @@ final class TrackerDirectory: @unchecked Sendable {
     func replace(connections: [TrackerConnection], projects: [ProjectDescriptor], persist: Bool = true) {
         let replacement = Catalog(connections: connections, projects: projects)
         lock.lock(); defer { lock.unlock() }
+        if catalog.connections != connections { revision += 1 }
         catalog = replacement
         if persist && persists {
             defaults.set(try? JSONEncoder().encode(connections), forKey: Self.connectionsKey)
@@ -250,12 +260,13 @@ final class TrackerDirectory: @unchecked Sendable {
         return routes.filter { $0 == preferred } + routes.filter { $0 != preferred }
     }
 
-    func commit(projects: [ProjectDescriptor], ifConnections connections: [TrackerConnection]) -> Bool {
+    func commit(projects: [ProjectDescriptor], ifConnections connections: [TrackerConnection],
+                revision expected: UInt64? = nil) -> Bool {
         let previous = lock.withLock { catalog }
         guard previous.connections == connections else { return false }
         let next = previous.projects == projects ? previous : Catalog(connections: connections, projects: projects)
         lock.lock(); defer { lock.unlock() }
-        guard catalog.connections == connections else { return false }
+        guard catalog.connections == connections, expected == nil || expected == revision else { return false }
         // Keep any index prepared while we were comparing the incoming list.
         if catalog.projects != next.projects { catalog = next }
         if persists { saveProjects() }
@@ -300,54 +311,92 @@ actor TrackerDiscovery {
         guard !CommandLine.arguments.contains(where: { $0.hasSuffix("self-test") || $0.contains("capture-probe") }) else { return nil }
         return await TicketResolver.readPaimos(tracker, ["project", "list", "--all"])
     })
-    private var lastRefresh: (date: Date, connections: [TrackerConnection], summary: String, complete: Bool)?
-    private var inFlight: (id: UUID, connections: [TrackerConnection], task: Task<String, Never>)?
-    private var lastUnknownRefresh = Date.distantPast
-    private var unknownMisses: [String: Date] = [:]
+    private typealias Configuration = TrackerDirectory.Configuration
+    private typealias Instant = ContinuousClock.Instant
+    private var lastRefresh: (at: Instant, config: Configuration, summary: String, complete: Bool)?
+    private var inFlight: (id: UUID, config: Configuration, task: Task<String, Never>)?
+    private struct Miss {
+        let key: String
+        let checked: Instant
+    }
+    static let missLimit = 128
+    private var misses: [Miss] = [] // least recently used first
     private let directory: TrackerDirectory
+    private let now: @Sendable () -> Instant
     private let read: @Sendable (Tracker) async -> Data?
 
     init(directory: TrackerDirectory = .shared,
          read: @escaping @Sendable (Tracker) async -> Data? = { await TicketResolver.readPaimos($0, ["project", "list", "--all"]) }) {
+        self.init(directory: directory, now: { .now }, read: read)
+    }
+
+    init(directory: TrackerDirectory, now: @escaping @Sendable () -> ContinuousClock.Instant,
+         read: @escaping @Sendable (Tracker) async -> Data?) {
         self.directory = directory
+        self.now = now
         self.read = read
     }
 
-    func refreshUnknownProjects(_ keys: Set<String>, clock: @Sendable () -> Date = { Date() }) async {
-        let now = clock()
-        unknownMisses = unknownMisses.filter { now.timeIntervalSince($0.value) < 300 }
-        let missing = keys.filter { directory.routes(for: $0).isEmpty && unknownMisses[$0] == nil }
-        guard !missing.isEmpty, now.timeIntervalSince(lastUnknownRefresh) >= 30 else { return }
-        _ = await refresh(force: true)
-        lastUnknownRefresh = clock()
-        if let lastRefresh, lastRefresh.complete, lastRefresh.connections == directory.connections {
-            for key in missing where directory.routes(for: key).isEmpty { unknownMisses[key] = lastUnknownRefresh }
+    func refreshUnknownProjects(_ keys: Set<String>) async {
+        guard !keys.isEmpty, !Task.isCancelled else { return }
+        let config = directory.configuration
+        if lastRefresh?.config != config { misses.removeAll() }
+        let instant = now()
+        misses.removeAll { instant - $0.checked >= .seconds(300) }
+        var missing = keys.filter { directory.routes(for: $0).isEmpty }
+        guard !missing.isEmpty else { return }
+        // Touch a repeated miss without extending its lifetime.
+        let hits = misses.filter { missing.contains($0.key) }
+        if !hits.isEmpty {
+            misses.removeAll { missing.contains($0.key) }
+            misses += hits
+            missing.subtract(hits.map(\.key))
+        }
+        guard !missing.isEmpty else { return }
+        _ = await refresh(.unknown, config: config)
+        guard !Task.isCancelled, let lastRefresh, lastRefresh.complete,
+              lastRefresh.config == config, directory.configuration == config else { return }
+        for key in missing where directory.routes(for: key).isEmpty {
+            // Multiple tiles can finish the same shared read together.
+            misses.removeAll { $0.key == key }
+            misses.append(Miss(key: key, checked: lastRefresh.at))
+            if misses.count > Self.missLimit { misses.removeFirst() }
         }
     }
 
     /// Failed instances keep their last successful directory for offline use.
     func refresh(force: Bool = false) async -> String {
-        if let flight = inFlight {
+        await refresh(force ? .explicit : .ordinary, config: directory.configuration)
+    }
+
+    private enum Request { case ordinary, unknown, explicit }
+
+    private func refresh(_ request: Request, config: Configuration) async -> String {
+        if request == .explicit || lastRefresh?.config != config { misses.removeAll() }
+        if let flight = inFlight, flight.config == config {
             let result = await flight.task.value
             if inFlight?.id == flight.id { inFlight = nil }
-            if directory.connections != flight.connections { return await refresh(force: true) }
             return result
         }
-        let connections = directory.connections
-        if !force, let lastRefresh, lastRefresh.connections == connections,
-           Date().timeIntervalSince(lastRefresh.date) < 300 { return lastRefresh.summary }
+        if request != .explicit, let lastRefresh, lastRefresh.config == config {
+            // A new key needs no second copy of the list we just fetched.
+            // Failed lists become retryable on demand, without a retry timer.
+            let lifetime: Duration = request == .ordinary && lastRefresh.complete ? .seconds(300) : .seconds(30)
+            if now() - lastRefresh.at < lifetime { return lastRefresh.summary }
+        }
         let id = UUID()
-        // This task is shared and unstructured: cancellation of one OCR viewport
-        // must not discard discovery needed by a newer viewport or Settings.
-        let task = Task { await self.performRefresh(connections: connections) }
-        inFlight = (id, connections, task)
+        // The work survives cancellation of one viewport. Changed profiles
+        // get a separate read and the old revision can no longer commit.
+        let task = Task { await self.performRefresh(config: config) }
+        inFlight = (id, config, task)
         let result = await task.value
         if inFlight?.id == id { inFlight = nil }
-        if directory.connections != connections { return await refresh(force: true) }
         return result
     }
 
-    private func performRefresh(connections: [TrackerConnection]) async -> String {
+    private func performRefresh(config: Configuration) async -> String {
+        guard directory.configuration == config else { return "Instances changed; refresh again." }
+        let connections = config.connections
         var projects = directory.projects
         var failures: [String] = []
         let read = self.read
@@ -374,7 +423,9 @@ actor TrackerDiscovery {
             }
         }
         // A settings edit during a read must not resurrect removed instances.
-        guard directory.commit(projects: projects, ifConnections: connections) else { return "Instances changed; refresh again." }
+        guard directory.commit(projects: projects, ifConnections: connections, revision: config.revision) else {
+            return "Instances changed; refresh again."
+        }
         NotificationCenter.default.post(name: .nuncidProjectsRefreshed, object: nil)
         let count = projects.count == 1 ? "1 project" : "\(projects.count) projects"
         let status: String
@@ -384,7 +435,12 @@ actor TrackerDiscovery {
         default: status = "\(count) available · \(connections.count - failures.count) of \(connections.count) profiles refreshed."
         }
         let summary = ([status] + failures).joined(separator: " ")
-        lastRefresh = (Date(), connections, summary, failures.isEmpty)
+        if failures.isEmpty {
+            misses.removeAll { !directory.routes(for: $0.key).isEmpty }
+        } else {
+            misses.removeAll()
+        }
+        lastRefresh = (now(), config, summary, failures.isEmpty)
         return summary
     }
 

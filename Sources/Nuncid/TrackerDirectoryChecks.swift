@@ -368,6 +368,82 @@ private actor DirectoryReadFixture {
 }
 
 enum TrackerDiscoveryChecks {
+    private final class TestClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = ContinuousClock.now
+        var now: ContinuousClock.Instant { lock.withLock { value } }
+        func advance(_ seconds: Int) { lock.withLock { value += .seconds(seconds) } }
+    }
+
+    private static func checkFreshness() async -> [String] {
+        let clock = TestClock()
+        let profiles = [TrackerConnection.defaults[0]]
+        let directory = TrackerDirectory(connections: profiles, projects: [], persists: false)
+        let reads = DirectoryReadFixture()
+        await reads.respond("[]", for: .ppm)
+        let discovery = TrackerDiscovery(directory: directory, now: { clock.now }) { await reads.read($0) }
+        _ = await discovery.refresh()
+        clock.advance(29)
+        for _ in 0..<100 { await discovery.refreshUnknownProjects(["LATER"]) }
+        guard await reads.calls[.ppm] == 1 else { return ["unknown tiles reread a fresh list"] }
+        clock.advance(270)
+        await discovery.refreshUnknownProjects(["LATER"])
+        _ = await discovery.refresh()
+        guard await reads.calls[.ppm] == 1 else { return ["successful list or miss expired early"] }
+        clock.advance(1)
+        await reads.respond(#"[{"key":"LATER"}]"#, for: .ppm)
+        await discovery.refreshUnknownProjects(["LATER"])
+        guard await reads.calls[.ppm] == 2, directory.routes(for: "LATER") == [.ppm] else {
+            return ["a later hit extended the original five-minute miss"]
+        }
+
+        await reads.respond("{}", for: .ppm)
+        let failed = await discovery.refresh(force: true)
+        clock.advance(29)
+        let cached = await discovery.refresh()
+        guard failed == cached, cached.contains("Invalid project list"), await reads.calls[.ppm] == 3,
+              directory.routes(for: "LATER") == [.ppm] else { return ["explicit refresh, failure status or offline list lost"] }
+        await reads.respond(#"[{"key":"BACK"}]"#, for: .ppm)
+        clock.advance(1)
+        guard await reads.calls[.ppm] == 3 else { return ["discovery retried without demand"] }
+        _ = await discovery.refresh()
+        guard await reads.calls[.ppm] == 4, directory.routes(for: "BACK") == [.ppm] else {
+            return ["ordinary demand could not recover after 30 seconds"]
+        }
+
+        // Fill to the cap, touch the oldest key, then overflow by one.
+        for i in 0..<TrackerDiscovery.missLimit { await discovery.refreshUnknownProjects(["TEST" + String(i)]) }
+        await discovery.refreshUnknownProjects(["TEST0"])
+        await discovery.refreshUnknownProjects(["EXTRA"])
+        clock.advance(30)
+        await discovery.refreshUnknownProjects(["TEST0"])
+        guard await reads.calls[.ppm] == 4 else { return ["recently used miss was evicted"] }
+        await discovery.refreshUnknownProjects(["TEST1"])
+        guard await reads.calls[.ppm] == 5 else { return ["oldest unused miss survived overflow"] }
+        _ = await discovery.refresh(force: true)
+        clock.advance(30)
+        await discovery.refreshUnknownProjects(["TEST0"])
+        guard await reads.calls[.ppm] == 7 else { return ["Refresh Projects retained an old miss"] }
+
+        // Switch away and back during an actual read. Equal names and
+        // endpoints are insufficient to accept the old response.
+        let race = TrackerDiscovery(directory: directory) { _ in
+            directory.replace(connections: [], projects: [], persist: false)
+            directory.replace(connections: profiles, projects: [], persist: false)
+            return Data(#"[{"key":"SUPERSEDED"}]"#.utf8)
+        }
+        let discarded = await race.refresh()
+        guard discarded.contains("Instances changed"), directory.projects.isEmpty else {
+            return ["an old project list committed after switching away and back"]
+        }
+        await reads.respond(#"[{"key":"TEST0"}]"#, for: .ppm)
+        await discovery.refreshUnknownProjects(["TEST0"])
+        guard await reads.calls[.ppm] == 8, directory.routes(for: "TEST0") == [.ppm] else {
+            return ["miss or cooldown crossed a configuration revision"]
+        }
+        return []
+    }
+
     private static func checkCatalogRecovery() async -> [String] {
         let domain = "nuncid.catalog-checks.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: domain)!
@@ -378,9 +454,9 @@ enum TrackerDiscoveryChecks {
         let replies = DirectoryReadFixture()
         await replies.respond(#"[{"key":"PARTIAL"},{"name":"private fixture"}]"#, for: .ppm)
         await replies.respond(#"[{"key":"FRESH"}]"#, for: .pma)
-        let discovery = TrackerDiscovery(directory: directory, read: { await replies.read($0) })
-        let start = Date()
-        await discovery.refreshUnknownProjects(["LATER"]) { start }
+        let clock = TestClock()
+        let discovery = TrackerDiscovery(directory: directory, now: { clock.now }) { await replies.read($0) }
+        await discovery.refreshUnknownProjects(["LATER"])
         let summary = await discovery.refresh()
         let reopened = TrackerDirectory(defaults: defaults)
         guard summary.contains("Invalid project list from ppm."), !summary.contains("private fixture"),
@@ -390,7 +466,8 @@ enum TrackerDiscoveryChecks {
         }
         await replies.respond(#"[{"key":"LATER"}]"#, for: .ppm)
         // The global 30-second limit has passed. A false authoritative miss would suppress this read for five minutes.
-        await discovery.refreshUnknownProjects(["LATER"]) { start.addingTimeInterval(31) }
+        clock.advance(31)
+        await discovery.refreshUnknownProjects(["LATER"])
         let recovered = await discovery.refresh()
         guard recovered.contains("2 of 2 profiles refreshed"), directory.routes(for: "LATER") == [.ppm],
               directory.routes(for: "SAVED").isEmpty else { return ["bad catalogs must not cache unknown projects as misses"] }
@@ -415,6 +492,7 @@ enum TrackerDiscoveryChecks {
 
     static func run() async -> [String] {
         var failures = await checkCatalogRecovery()
+        failures += await checkFreshness()
         let connection = TrackerConnection.defaults[0]
         let directory = TrackerDirectory(connections: [connection], projects: [], persists: false)
         let reads = DirectoryReadFixture()
