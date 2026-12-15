@@ -191,7 +191,9 @@ enum LookupSourceLifecyclePolicy {
             guard let self else { return .none }
             // Even with detection off, a suspended scan keeps its results.
             if exploration.isActive { return .all }
-            return PinnedTicketContext.load(defaults: entryDefaults)?.number == nil ? .none : .projects
+            guard !overlay.hasGitHubDraft, PinnedTicketContext.load(defaults: entryDefaults)?.number != nil,
+                  !ProjectDescriptor.selectable.isEmpty else { return .none }
+            return .projects
         }
         exploration.onStateChange = { [weak self] _, found, activity in
             self?.publishDetectionState(found: found, activity: activity)
@@ -772,6 +774,21 @@ enum LookupSourceLifecyclePolicy {
                 return ["saved number must allow project steps and ignore result steps"]
             }
             overlay.onCycleProject = projectAction
+            coordinator.handleInput(.escape)
+            coordinator.handleInput(.paste("https://github.com/example/demo/pull/42"))
+            guard let github = coordinator.editTask, overlay.debugNavigation == .none,
+                  overlay.debugNavigationInputs(), !github.isCancelled, overlay.hasGitHubDraft else {
+                return ["a saved ticket allowed project navigation during a GitHub read"]
+            }
+            coordinator.resetEditing() // Cancel before dispatch.
+            guard overlay.debugNavigation == .projects else { return ["project steps did not return after GitHub"] }
+            directory.replace(connections: TrackerConnection.defaults, projects: [], persist: false)
+            coordinator.performManualLookup()
+            coordinator.handleInput(.letters("sh"))
+            guard overlay.debugNavigation == .none, overlay.debugNavigationInputs(), overlay.debugInput != nil else {
+                return ["a saved ticket allowed navigation without any selectable projects"]
+            }
+            directory.replace(connections: TrackerConnection.defaults, projects: owners, persist: false)
             coordinator.handleInput(.escape)
             if flow.needsGuidance {
                 coordinator.closePinned()

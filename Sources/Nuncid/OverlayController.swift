@@ -1591,6 +1591,7 @@ private struct OverlayRootView: View {
     private let panel: FocusablePanel
     private let viewState = OverlayViewState()
     private var permissionObserver: AnyCancellable?
+    private var projectsObserver: AnyCancellable?
     // A manual card needs no pixels. This only changes which view is shown.
     // Permission and detection remain owned by the normal capture path.
     private var manualLookup = false
@@ -2158,6 +2159,9 @@ private struct OverlayRootView: View {
                 self.syncViewState()
             }
         }
+        projectsObserver = NotificationCenter.default.publisher(for: .nuncidProjectsRefreshed)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.syncNavigation() }
         screenParameterObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.panel.isVisible else { return }
@@ -2403,8 +2407,10 @@ private struct OverlayRootView: View {
         // An older queued arrow must not clear a newer draft or pending key.
         if value != nil { resetResultInteraction() } else { dismissGuidance() }
         cancelTrackerChoice()
+        let wasGitHub = hasGitHubDraft
         viewState.updateEntry(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint,
                                     gitHub: value != nil && gitHub))
+        if hasGitHubDraft != wasGitHub { syncNavigation() }
     }
 
     func showPinnedStatus(_ status: String, miss: MissedIssue? = nil, gitHub: Bool = false) {
@@ -2701,6 +2707,8 @@ private struct OverlayRootView: View {
     }
 
     private func cycleProject(_ direction: Int) {
+        // Discovery may have finished before its main-loop notification.
+        if viewState.navigation == .projects { syncNavigation() }
         guard viewState.navigation.canCycleProjects else { return }
         resetResultInteraction()
         let normalizedDirection = direction >= 0 ? 1 : -1
