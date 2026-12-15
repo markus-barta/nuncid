@@ -2062,7 +2062,7 @@ struct SettingsCard<Content: View>: View {
 }
 
 /// Keep labels independent of both the desktop behind the sidebar and
-/// the user's accent. The leading mark also identifies selection in grayscale.
+/// the user's accent. A thin outline identifies selection in grayscale.
 struct SettingsSelection: View {
     static let tintOpacity = 0.16
 
@@ -2070,9 +2070,7 @@ struct SettingsSelection: View {
         let shape = RoundedRectangle(cornerRadius: 7)
         shape.fill(Color(nsColor: .controlBackgroundColor))
             .overlay(shape.fill(Color.accentColor.opacity(Self.tintOpacity)))
-            .overlay(alignment: .leading) {
-                Capsule().fill(.primary).frame(width: 3, height: 18).padding(.leading, 4)
-            }
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.60), lineWidth: 1))
     }
 }
 

@@ -694,7 +694,7 @@ private actor ResolverConcurrencyProbe {
         for dark in [false, true] {
             NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
                 // The hardest selection tints are black on the light base
-                // and white on the dark base. Text and mark use primary ink.
+                // and white on the dark base. The label uses primary ink.
                 let base = NSColor.controlBackgroundColor.usingColorSpace(.sRGB)!
                 let edge: NSColor = dark ? .white : .black
                 let background = luminance(edge, opacity: SettingsSelection.tintOpacity, over: base.redComponent)
