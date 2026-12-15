@@ -82,11 +82,15 @@ struct ExplorationDisplay: Equatable {
     func capturePlan(for bounds: CGRect) -> CapturePlan? {
         let bounded = bounds.intersection(content)
         guard bounded.width > 20, bounded.height > 20 else { return nil }
-        let quartz = CGRect(x: quartzBounds.minX + bounded.minX - frame.minX,
-                            y: quartzBounds.minY + frame.maxY - bounded.maxY,
+        let quartz = CGRect(x: bounded.minX + (quartzBounds.minX - frame.minX),
+                            y: quartzBounds.minY + (frame.maxY - bounded.maxY),
                             width: bounded.width, height: bounded.height)
-        guard quartzBounds.contains(quartz) else { return nil }
-        return CapturePlan(displayID: id, rect: quartz, displayBounds: quartzBounds, screenFrame: frame)
+        // A fractional Vision anchor can put the last edge a few ULPs
+        // outside. Clip only rounding error, never a mismatched viewport.
+        let margin = CGFloat(0.000_001)
+        guard quartzBounds.insetBy(dx: -margin, dy: -margin).contains(quartz) else { return nil }
+        return CapturePlan(displayID: id, rect: quartz.intersection(quartzBounds),
+                           displayBounds: quartzBounds, screenFrame: frame)
     }
 }
 

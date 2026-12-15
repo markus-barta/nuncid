@@ -96,6 +96,20 @@ enum ExplorationDisplayChecks {
         if ExplorationPolicy.tiles(in: tiny, around: tiny.origin) != [tiny] {
             failures.append("an edge click inside a small display must not duplicate or exceed its content")
         }
+        for x: CGFloat in [1920, -3840] {
+            let frame = CGRect(x: x, y: 0, width: 1920, height: 1080)
+            let display = ExplorationDisplay(id: 5, frame: frame, content: frame, quartzBounds: frame)
+            let start = (x + 920) + 3 * CGFloat(2840).ulp
+            let crop = CGRect(x: start, y: 100, width: 1000, height: 240).intersection(frame)
+            guard let plan = display.capturePlan(for: crop), frame.contains(plan.rect),
+                  plan.rect.maxX == frame.maxX, abs(plan.rect.width - crop.width) < 0.000_001 else {
+                failures.append("a fractional context read was lost at the right display edge")
+                continue
+            }
+            let smaller = ExplorationDisplay(id: 5, frame: frame, content: frame,
+                                             quartzBounds: frame.insetBy(dx: 1, dy: 0))
+            if smaller.capturePlan(for: crop) != nil { failures.append("a changed viewport was clipped to fit") }
+        }
         failures += checkQueuedCapture(on: displays[1])
         failures += checkPointerPriority()
         return failures
