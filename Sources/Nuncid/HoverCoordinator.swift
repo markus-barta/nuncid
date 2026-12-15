@@ -1713,6 +1713,31 @@ enum LookupSourceLifecyclePolicy {
               ResolutionContext.load(defaults: defaults).lastSeenTracker == .pma else {
             return ["Escape disturbed a fresh, completed ticket"]
         }
+        // A current reply may arrive while the panel is temporarily
+        // ordered out. Bringing it back must not restore a loading cue.
+        coordinator.resolveDirect(project: "NEXT", number: 3, explicitTracker: .pma, directory: directory)
+        card.debugOrderOutWithoutClosing()
+        guard !card.isVisible else { return ["ticket panel did not order out"] }
+        await coordinator.editTask?.value
+        card.focusPinned()
+        guard card.isVisible, card.debugKeyHint == nil, card.debugInput == nil,
+              coordinator.previewedNumber == nil, card.selectedLine?.key == "NEXT-2" else {
+            return ["hidden completion retained a pending ticket or replaced the pin"]
+        }
+        let owner = ProjectDescriptor(key: "NEXT", name: "Synthetic", aliases: [], tracker: .pma)
+        let moved = ProjectDescriptor(key: "NEXT", name: "Synthetic", aliases: [], tracker: .ppm)
+        directory.replace(connections: TrackerConnection.defaults, projects: [owner], persist: false)
+        coordinator.resolveDirect(project: "NEXT", number: 4, directory: directory)
+        guard card.debugKeyHint == .resolving else { return ["missing cue before tracker change"] }
+        let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
+        flow.record(preflightGranted: false, access: .missing)
+        card.configurePermissionGuide(flow)
+        directory.replace(connections: TrackerConnection.defaults, projects: [moved], persist: false)
+        await coordinator.editTask?.value
+        guard !card.isChoosingTracker, card.debugKeyHint == nil, card.debugInput == nil,
+              coordinator.previewedNumber == nil, card.selectedLine?.key == "NEXT-2" else {
+            return ["blocked tracker choice retained a pending ticket"]
+        }
         print("Escape cancelled queued and active tickets, stopped detection and preserved the old pin")
         return []
     }
@@ -2813,6 +2838,19 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
+    private func acceptManualReply(_ generation: Int) -> Bool {
+        guard !Task.isCancelled, generation == directGeneration else { return false }
+        guard overlay.isVisible else {
+            // AppKit can order the panel out without calling hide(). Drop
+            // this result and its progress, never a later request's draft.
+            editTask = nil
+            resetEditing()
+            overlay.setInput(nil)
+            return false
+        }
+        return true
+    }
+
     private func resolveGitHub(_ spec: CandidateSpec, retry: Bool = false) {
         let label, repository: String
         switch spec {
@@ -2828,7 +2866,7 @@ enum LookupSourceLifecyclePolicy {
         editTask = Task { [weak self] in
             guard let self, !Task.isCancelled, generation == directGeneration else { return }
             let (line, problem) = await resolver.resolveManual(spec, retryMiss: retry)
-            guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
+            guard acceptManualReply(generation) else { return }
             overlay.setInput(nil)
             if let line {
                 overlay.replacePinnedResults([line], selecting: line.key)
@@ -2907,7 +2945,12 @@ enum LookupSourceLifecyclePolicy {
                 previewedNumber = NumberPreview(project: project, revision: revision, route: route)
                 editState.rememberProject(project)
                 activity.entry(prompt)
-            } else { activity.selected(overlay.selectedLine) }
+            } else {
+                // A permission guide can prevent a new choice after the
+                // original lookup lost its owner. No lookup is pending now.
+                overlay.setInput(nil)
+                activity.selected(overlay.selectedLine)
+            }
         case let .direct(tracker):
             // A replacement number can cancel this read before the resolver
             // rechecks ownership. Keep even an explicit choice until it lands.
@@ -2933,7 +2976,7 @@ enum LookupSourceLifecyclePolicy {
                     return
                 }
                 let (line, problem) = await resolver.resolveManual(spec, retryMiss: retry, access: access)
-                guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
+                guard acceptManualReply(generation) else { return }
                 previewedNumber = nil
                 guard access.permits(spec) else {
                     if explicitTracker != nil {

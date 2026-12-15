@@ -1957,6 +1957,7 @@ private struct OverlayRootView: View {
         return nil
     }
 
+    func debugOrderOutWithoutClosing() { panel.orderOut(nil) }
     var debugKeyHint: LiteralKeyHint? { viewState.entry.draft.hint }
     var debugInput: String? { viewState.entry.draft.text }
     var debugGuidance: EntryGuidance? { viewState.guidance }
