@@ -775,10 +775,12 @@ private struct TrackerChoiceView: View {
 
 enum LiteralKeyHint: Equatable {
     case incomplete, submit, confirmProject, reviewProject
+    case invalidNumber(PinnedEditState.NumberProblem)
 
     var label: String {
         switch self {
         case .incomplete: return "Enter a full ticket key"
+        case let .invalidNumber(problem): return problem.rawValue
         case .submit: return "Press Return to look up this ticket"
         case .confirmProject: return "Project list changed. Press Return to confirm this project"
         case .reviewProject: return "No close match. Press Return to choose this project"
@@ -851,7 +853,13 @@ private struct PinnedContext: View {
                         .background(Color.accentColor.opacity(0.12), in: Capsule())
                         .measureForCardProbe("chip")
                 }
-                if let keyHint {
+                if case let .invalidNumber(problem) = keyHint {
+                    Text(problem.rawValue)
+                        .font(.caption.weight(.medium))
+                        .fixedSize()
+                        .layoutPriority(2)
+                        .measureForCardProbe("numberHint")
+                } else if let keyHint {
                     Image(systemName: "return")
                         .font(.caption.weight(.semibold))
                         .frame(width: keyHint == .reviewProject ? 18 : 22, height: 17)

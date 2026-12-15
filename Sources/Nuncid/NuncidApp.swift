@@ -986,6 +986,13 @@ struct SettingsConfirmation {
             if CommandLine.arguments.contains("--overlay-header-prefix-probe") {
                 overlay.setInput("ab", projectPreview: "ALBUM")
             }
+            if let index = CommandLine.arguments.firstIndex(of: "--overlay-number-probe"),
+               CommandLine.arguments.indices.contains(index + 1) {
+                let digits = CommandLine.arguments[index + 1]
+                if case let .failure(problem) = PinnedEditState.ticketNumber(digits) {
+                    overlay.setInput("WWWWWWWWWWWW-\(digits)", keyHint: .invalidNumber(problem))
+                }
+            }
             if CommandLine.arguments.contains("--overlay-typed-key-probe") {
                 overlay.setInput("SAMPLE2-42", keyHint: .submit)
             }
