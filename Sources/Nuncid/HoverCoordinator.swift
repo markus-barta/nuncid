@@ -2117,9 +2117,7 @@ enum LookupSourceLifecyclePolicy {
         screenPaused = true
         appState?.permissionFlow.pauseChecks()
         pauseTargetSelection()
-        if exploration.automaticEnabled || exploration.hasSourceAnchors {
-            exploration.suspend(clearAnchors: true)
-        }
+        exploration.pauseForDesktop()
         updatePointerTimer()
         if detection.enabled { publishDetectionState(activity: reason.rawValue) }
     }

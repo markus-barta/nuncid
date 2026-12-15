@@ -262,28 +262,37 @@ actor TicketResolver {
         }
 
         let line: TicketLine?
-        if let lookupForTesting { line = await lookupForTesting(spec) }
-        else {
-            switch spec {
-            case let .issue(tracker, key):
-                guard let access else { return nil }
-                if TokenParser.canonicalIssueKey(key) == key, let command = executable(.paimos),
-                   let data = await Self.run(command, paimos: .issue(tracker, key: key, access: access)) {
-                    line = Self.issueLine(data: data, tracker: tracker, key: key)
-                } else { line = nil }
-            case let .pullRequest(number, repo):
-                guard let request = GitHubRead.pr.request(id: number, repo: repo) else { return nil }
-                if let command = executable(.gh), let data = await Self.run(command, gitHub: request) {
-                    // A conflicting reply is not evidence that the requested PR is missing.
-                    guard let pull = Self.pullRequestLine(data: data, number: number, repo: repo) else { return nil }
-                    line = pull
-                } else { line = nil }
-            case let .workflowRun(id, repo):
-                if let request = GitHubRead.run.request(id: id, repo: repo),
-                   let command = executable(.gh), let data = await Self.run(command, gitHub: request) {
-                    line = GitHubRunPreview.line(data: data, id: id, repo: repo)
-                } else { line = nil }
+        do {
+            if let lookupForTesting { line = await lookupForTesting(spec) }
+            else {
+                switch spec {
+                case let .issue(tracker, key):
+                    guard let access else { return nil }
+                    if TokenParser.canonicalIssueKey(key) == key, let command = executable(.paimos),
+                       let data = try await Self.run(command, screenRead: screenRead,
+                                                     paimos: .issue(tracker, key: key, access: access)) {
+                        line = Self.issueLine(data: data, tracker: tracker, key: key)
+                    } else { line = nil }
+                case let .pullRequest(number, repo):
+                    guard let request = GitHubRead.pr.request(id: number, repo: repo) else { return nil }
+                    if let command = executable(.gh),
+                       let data = try await Self.run(command, screenRead: screenRead, gitHub: request) {
+                        // A conflicting reply is not evidence that the requested PR is missing.
+                        guard let pull = Self.pullRequestLine(data: data, number: number, repo: repo) else { return nil }
+                        line = pull
+                    } else { line = nil }
+                case let .workflowRun(id, repo):
+                    if let request = GitHubRead.run.request(id: id, repo: repo),
+                       let command = executable(.gh),
+                       let data = try await Self.run(command, screenRead: screenRead, gitHub: request) {
+                        line = GitHubRunPreview.line(data: data, id: id, repo: repo)
+                    } else { line = nil }
+                }
             }
+        } catch {
+            // Refusing a launch is not a missing ticket, even if the desktop
+            // becomes available again before the resolver resumes.
+            return nil
         }
         // Cancellation is not a negative lookup and must never poison the miss cache.
         guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false else { return nil }
@@ -389,7 +398,7 @@ actor TicketResolver {
 
     static func readPaimos(_ request: PaimosRead) async -> Data? {
         guard let executable = findExecutable(named: "paimos") else { return nil }
-        return await run(executable, paimos: request)
+        return try? await run(executable, paimos: request)
     }
 
     static func matchesIssueKey(requested: String, returned: String) -> Bool {
@@ -614,6 +623,38 @@ actor TicketResolver {
     }
 
     static func checkScreenPause() async -> [String] {
+        let session = ScreenSession(probe: { true })
+        let demo = ProjectDescriptor(key: "TEST", name: "Synthetic", aliases: [], tracker: .ppm)
+        let directory = TrackerDirectory(connections: TrackerConnection.defaults, projects: [demo], persists: false)
+        let issue = PaimosRead.issue(.ppm, key: "TEST-42", access: .init(.screen, directory: directory))
+        let typed = PaimosRead.issue(.ppm, key: "TEST-42", access: .init(.manual, directory: directory))
+        func allowed(_ request: PaimosRead?, _ read: ScreenSession.Read?) -> Bool {
+            var started = false
+            try? start(request, screenRead: read) { started = true }
+            return started
+        }
+        // Both issue and GitHub launches use the original screen read.
+        // Neither the child nor its authorization touches a real tracker.
+        for pause in [ScreenSession.Blocker.locked, .asleep, .inactive] {
+            let original = session.read
+            session.set(pause, active: true)
+            guard !allowed(issue, original), !allowed(nil, original), allowed(typed, nil) else {
+                return ["launch during a screen pause or paused manual request"]
+            }
+            session.set(pause, active: false)
+            guard !allowed(issue, original), !allowed(nil, original),
+                  allowed(issue, session.read), allowed(nil, session.read) else {
+                return ["launch reused an old screen session or refused a fresh one"]
+            }
+        }
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return allowed(issue, session.read) || allowed(nil, session.read) || allowed(typed, nil)
+        }
+        guard await !cancelled.value else { return ["cancelled lookup started a command"] }
+        directory.replace(connections: [], projects: [], persist: false)
+        guard !allowed(issue, session.read), !allowed(typed, nil) else { return ["launch lost its route guard"] }
+
         actor Fixture {
             private(set) var count = 0
             func lookup(_ screen: ScreenSession) -> TicketLine {
@@ -640,6 +681,7 @@ actor TicketResolver {
         screen.set(.inactive, active: true)
         guard await resolver.resolveWithExpiry(spec, screenRead: screen.read) == nil,
               await resolver.resolve(spec) != nil else { return ["session pause changed the independent manual path"] }
+        print("Paused and cancelled lookups stopped at launch, fresh and manual lookups succeeded")
         return []
     }
 
@@ -809,12 +851,28 @@ actor TicketResolver {
 
     static func runProcessForTesting(_ executable: URL, _ arguments: [String],
                                      timeout: TimeInterval = ProcessExecutionPolicy.timeout) async -> Data? {
-        await run(executable, arguments, timeout: timeout)
+        try? await run(executable, arguments, timeout: timeout)
     }
 
-    private static func run(_ executable: URL, _ arguments: [String] = [], paimos: PaimosRead? = nil,
-                            gitHub: GitHubRead.Request? = nil, timeout: TimeInterval = ProcessExecutionPolicy.timeout) async -> Data? {
-        guard !Task.isCancelled else { return nil }
+    /// Paimos authorization can wait for a route change. Check the original
+    /// screen session inside the authorized region, immediately before launch.
+    /// Typed input and project discovery do not depend on a display.
+    private static func start(_ request: PaimosRead?, screenRead: ScreenSession.Read?,
+                              launch: () throws -> Void) throws {
+        func checkedLaunch() throws {
+            guard screenRead?.current != false else { throw CancellationError() }
+            try Task.checkCancellation()
+            try launch()
+        }
+        if let request {
+            guard try request.performIfAllowed(checkedLaunch) else { throw CancellationError() }
+        } else { try checkedLaunch() }
+    }
+
+    private static func run(_ executable: URL, _ arguments: [String] = [], screenRead: ScreenSession.Read? = nil,
+                            paimos: PaimosRead? = nil, gitHub: GitHubRead.Request? = nil,
+                            timeout: TimeInterval = ProcessExecutionPolicy.timeout) async throws -> Data? {
+        try Task.checkCancellation()
         let process = Process()
         let stdout = Pipe()
         let output = ProcessOutputBuffer()
@@ -844,13 +902,12 @@ actor TicketResolver {
         let exit: ProcessExecutionPolicy.Exit
         do {
             exit = try await ProcessExecutionPolicy.run(process, timeout: timeout) {
-                if let paimos {
-                    guard try paimos.performIfAllowed({ try process.run() }) else { throw CancellationError() }
-                } else { try process.run() }
+                try start(paimos, screenRead: screenRead) { try process.run() }
             }
         } catch {
             _ = output.finish(stdout.fileHandleForReading, drain: false)
             if let stderr { _ = errorOutput.finish(stderr.fileHandleForReading, drain: false) }
+            if error is CancellationError { throw error }
             return nil
         }
         let result = output.finish(stdout.fileHandleForReading, drain: exit.succeeded)
