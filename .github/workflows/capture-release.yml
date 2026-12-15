@@ -247,8 +247,12 @@ jobs:
                           check_tracker_name(name, sample, 0, zoom)
                           # Up from an empty selection reveals the last option.
                           last = layout(f"last-tracker-{mode}-{zoom}", zoom, *args, "--overlay-choice-highlight-probe")
+                          reveal = (output / f"last-tracker-{mode}-{zoom}.reveal").read_text()
+                          print(f"Tracker reveal {mode}-{zoom}: {reveal}")
                           compare(sample, last, ("choiceKey", "choiceCancel", "choiceList", "close", "navigation", "pin"))
                           check_tracker_name(f"last-tracker-{mode}-{zoom}", last, 2, zoom)
+                          if reveal != "visible":
+                              raise SystemExit(f"Last tracker was not fully visible within 250 ms in {mode}-{zoom}")
                   for state in ("ready", "reading", "checking", "miss", "link-miss", "context", "typing", "guidance", "retry", "retry-wrap", "retry-long", "retrying", "missing-paimos", "missing-gh", "timed-out", "oversized", "confirm-host", "confirm-wrap", "confirm-long"):
                       name = f"status-{state}-{mode}-{zoom}"
                       flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]

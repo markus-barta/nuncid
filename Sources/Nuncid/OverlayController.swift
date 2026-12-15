@@ -2712,6 +2712,32 @@ private struct OverlayRootView: View {
 
     func captureProbe(to url: URL) { probeImage()?.save(to: url) }
 
+    // Give the single Up event its original 250 ms budget even if launch
+    // delayed the key. Observe the actual row without requesting a scroll.
+    func captureHighlightedTracker(to url: URL) {
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        let id = debugChoice?.id
+        func ready() -> Bool {
+            guard let choice = debugChoice, choice.id == id, choice.highlighted == 2 else { return false }
+            return choice.selection.isVisible(2)
+        }
+        Task { @MainActor in
+            while !ready() && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            let revealed = ready() && ContinuousClock.now <= deadline
+            // Keep the full observation window even for an early hit.
+            // A row that disappears before capture also fails the gate.
+            if revealed { try? await Task.sleep(until: deadline, clock: .continuous) }
+            DispatchQueue.main.async { [self] in
+                let result = revealed ? (ready() ? "visible" : "lost") : "timeout"
+                try? result.write(to: url.deletingPathExtension().appendingPathExtension("reveal"),
+                                  atomically: true, encoding: .utf8)
+                captureProbe(to: url)
+            }
+        }
+    }
+
     /// Only static layout fixtures may finish early. Preserve the normal
     /// capture deadline if focus, pixels or measured frames are unsettled.
     func captureStaticLayout(to url: URL, deadline: DispatchTime) {
