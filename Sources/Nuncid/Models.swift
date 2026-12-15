@@ -204,12 +204,19 @@ struct TicketLine: Codable, Hashable, Identifiable, Sendable {
 enum HoverResultPolicy {
     static let maximumResults = 12
 
-    static func visible(from attempts: [TicketLine?], limit: Int = maximumResults) -> [TicketLine] {
-        var seen = Set<String>()
-        return attempts.compactMap { $0 }
-            .filter { !$0.key.isEmpty && seen.insert($0.id).inserted }
-            .prefix(max(0, limit))
-            .map { $0 }
+    static func visible(from groups: [[TicketLine]], limit: Int = maximumResults) -> [TicketLine] {
+        guard limit > 0 else { return [] }
+        let count = min(limit, groups.reduce(0) { $0 + $1.count })
+        var seen = Set<String>(minimumCapacity: count)
+        var lines: [TicketLine] = []
+        lines.reserveCapacity(count)
+        for group in groups {
+            for line in group where !line.key.isEmpty && seen.insert(line.id).inserted {
+                lines.append(line)
+                if lines.count == limit { return lines }
+            }
+        }
+        return lines
     }
 }
 

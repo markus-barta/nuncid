@@ -1039,10 +1039,15 @@ private actor ResolverConcurrencyProbe {
         }
         let first = TicketLine(key: "GLINT-7", state: "in-progress", title: "First", source: "ppm")
         let second = TicketLine(key: "#7", state: "open", title: "Second", source: "gh")
-        guard HoverResultPolicy.visible(from: [nil, nil]).isEmpty,
-              HoverResultPolicy.visible(from: [nil, first, nil, second, first]) == [first, second],
+        let duplicate = TicketLine(key: first.key, state: "open", title: "Later copy", source: first.source)
+        let empty = TicketLine(key: "", state: "open", title: "Missing key", source: "ppm")
+        guard HoverResultPolicy.visible(from: [[], []]).isEmpty,
+              HoverResultPolicy.visible(from: [[empty, first], [duplicate, second]], limit: 2) == [first, second],
+              HoverResultPolicy.visible(from: [[], [first], [], [second, first]]) == [first, second],
+              HoverResultPolicy.visible(from: [[first, first], [second]], limit: 1) == [first],
+              HoverResultPolicy.visible(from: [[first]], limit: 0).isEmpty,
               HoverResultPolicy.visible(from: (1...20).map {
-                  TicketLine(key: "PAI-\($0)", state: "open", title: "Result \($0)", source: "ppm")
+                  [TicketLine(key: "PAI-\($0)", state: "open", title: "Result \($0)", source: "ppm")]
               }).count == HoverResultPolicy.maximumResults else {
             fputs("self-test failed: visible result policy\n", stderr)
             exit(1)

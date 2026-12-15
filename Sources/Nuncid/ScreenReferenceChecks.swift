@@ -560,7 +560,8 @@ enum ScreenReferenceChecks {
             check(preview(mismatch) == nil, "pull destination must match the canonical reference")
         }
         let otherPull = preview("https://github.com/example/other/pull/42", repo: "example/other")
-        check(HoverResultPolicy.visible(from: [pull, otherPull, pull]).count == 2, "same number stays distinct across repositories")
+        let group = [pull, otherPull, pull].compactMap { $0 }
+        check(HoverResultPolicy.visible(from: [group]).count == 2, "same number stays distinct across repositories")
 
         func pulls(_ input: OCRContextInput) -> [CandidateSpec] {
             ScreenReferenceClassifier.classify(input).compactMap(\.spec).filter {

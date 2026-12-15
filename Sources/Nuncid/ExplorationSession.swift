@@ -517,7 +517,9 @@ private final class ExplorationMarkerView: NSView {
         var lines = job.lines
         if let current {
             // The candidate cap applies to jobs, not their combined matches.
-            var matches = HoverResultPolicy.visible(from: navigationIDs().flatMap { jobs[$0]?.lines ?? [] } + job.lines, limit: .max)
+            var groups = navigationIDs().compactMap { jobs[$0]?.lines }
+            groups.append(job.lines)
+            var matches = HoverResultPolicy.visible(from: groups, limit: .max)
             if let index = matches.firstIndex(where: { $0.id == current.id }) {
                 // A linked occurrence can still hold an older copy of this ticket.
                 matches[index] = current
