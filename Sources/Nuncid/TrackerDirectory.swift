@@ -188,13 +188,16 @@ final class TrackerDirectory: @unchecked Sendable {
     }
 
     private static func loadConnections(defaults: UserDefaults, persist: Bool) -> [TrackerConnection] {
-        if let saved = defaults.data(forKey: connectionsKey) {
-            // Keep undecodable data intact and disable routing rather than activate defaults.
-            return (try? JSONDecoder().decode([TrackerConnection].self, from: saved)) ?? []
+        // Only a missing key permits fallback. A typed read also returns
+        // nil for an incompatible value and could resurrect removed profiles.
+        func decode(_ value: Any) -> [TrackerConnection]? {
+            guard let data = value as? Data else { return nil }
+            return try? JSONDecoder().decode([TrackerConnection].self, from: data)
         }
+        if let saved = defaults.object(forKey: connectionsKey) { return decode(saved) ?? [] }
         let connections: [TrackerConnection]
-        if let legacy = defaults.data(forKey: "trackerConnectionsV1") {
-            guard let decoded = try? JSONDecoder().decode([TrackerConnection].self, from: legacy) else { return [] }
+        if let legacy = defaults.object(forKey: "trackerConnectionsV1") {
+            guard let decoded = decode(legacy) else { return [] }
             connections = defaults.bool(forKey: migrationKey) ? decoded : decoded.map { $0.migratingLegacyDefault() }
         } else {
             connections = TrackerConnection.defaults

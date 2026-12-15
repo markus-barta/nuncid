@@ -448,6 +448,33 @@ enum TrackerDirectoryChecks {
         check((try? JSONDecoder().decode(TrackerConnection.self, from: JSONEncoder().encode(removed))) == removed, "multiple endpoints roundtrip in the new format")
 
         defaults.removePersistentDomain(forName: domain)
+        // Preserve unreadable settings even when a rollback profile exists.
+        defaults.set(false, forKey: "trackerConnectionsV1")
+        let incompatible = TrackerDirectory(defaults: defaults)
+        check(incompatible.connections.isEmpty && defaults.object(forKey: "trackerConnectionsV1") as? Bool == false
+            && defaults.object(forKey: "trackerConnectionsV2") == nil && defaults.object(forKey: "trackerEndpointsMigratedV1") == nil,
+            "incompatible legacy settings must not activate or save default profiles")
+
+        defaults.removePersistentDomain(forName: domain)
+        defaults.set(legacy, forKey: "trackerConnectionsV1")
+        defaults.set("unreadable", forKey: "trackerConnectionsV2")
+        defaults.set(try? JSONEncoder().encode([current]), forKey: "trackerProjectsV1")
+        defaults.set(true, forKey: "trackerEndpointsMigratedV1")
+        let blocked = TrackerDirectory(defaults: defaults)
+        check(blocked.connections.isEmpty && blocked.projects.isEmpty && blocked.routes(for: current.key).isEmpty
+            && blocked.manualRoute(for: current.key) == .unavailable && blocked.tracker(forBaseURL: "https://custom.example/team") == nil
+            && defaults.object(forKey: "trackerConnectionsV2") as? String == "unreadable"
+            && defaults.data(forKey: "trackerConnectionsV1") == legacy && defaults.bool(forKey: "trackerEndpointsMigratedV1"),
+            "incompatible current settings must not reactivate a rollback profile")
+        defaults.set(try? JSONEncoder().encode([base]), forKey: "trackerConnectionsV2")
+        let repaired = TrackerDirectory(defaults: defaults)
+        check(repaired.connections == [base] && repaired.manualRoute(for: current.key) == .direct(.ppm),
+              "a repaired current configuration must still take precedence over a rollback profile")
+        defaults.set(Data("[]".utf8), forKey: "trackerConnectionsV2")
+        check(TrackerDirectory(defaults: defaults).connections.isEmpty, "an empty current list must override legacy profiles")
+        if failures.isEmpty { print("Unreadable tracker settings stayed intact and blocked fallback until repair") }
+
+        defaults.removePersistentDomain(forName: domain)
         let invalid = Data("undecodable settings".utf8)
         defaults.set(invalid, forKey: "trackerConnectionsV1")
         check(TrackerDirectory(projects: [], defaults: defaults).connections.isEmpty
