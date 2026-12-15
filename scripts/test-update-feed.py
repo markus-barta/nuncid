@@ -8,6 +8,7 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 assert "NUNCID_SPARKLE_PRIVATE_KEY" not in os.environ, "Never pass a production signing key to tests"
@@ -38,6 +39,19 @@ with tempfile.TemporaryDirectory(prefix="nuncid-feed-fixture-") as directory:
     version = (fixture / "VERSION").read_text().strip()
     archive = fixture / "dist" / f"Nuncid-{version}.zip"
     subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(app), str(archive)], check=True)
+    # Verify the same ZIP sent to Sparkle. Missing images can silently fall back
+    # to system artwork, and a directory copy would ship the design masters.
+    with zipfile.ZipFile(archive) as package:
+        resources = "Nuncid.app/Contents/Resources/"
+        brand = resources + "Brand/"
+        icons = ["nuncid-app-icon-1024.png", "nuncid-menubar-18.png", "nuncid-menubar-36.png"]
+        files = [entry.filename for entry in package.infolist()
+                 if entry.filename.startswith(brand) and not entry.is_dir()]
+        assert sorted(files) == sorted(brand + name for name in icons), "Unexpected packaged artwork"
+        for name in icons:
+            source = ROOT / "Sources/Nuncid/Resources/Brand" / name
+            assert package.read(brand + name) == source.read_bytes(), f"Packaged image differs: {name}"
+        assert plist["CFBundleIconFile"] == "Nuncid" and package.read(resources + "Nuncid.icns").startswith(b"icns")
     fixture_environment = dict(os.environ, NUNCID_SPARKLE_PRIVATE_KEY=SEED)
     command = ["python3", str(fixture / "scripts/update-feed.py")]
     subprocess.run(command + ["create"], env=fixture_environment, check=True)
