@@ -139,6 +139,19 @@ enum TrackerDirectoryChecks {
             let specs = labels.flatMap { ScreenReferenceClassifier.classify(.init(lines: [$0])).flatMap(\.lookupSpecs) }
             check(specs == [.issue(tracker: extra, key: "\(key)-22")], "project matcher must follow current keys and preserve boundaries")
         }
+        let savedKeys = TrackerDirectory.shared.screenKeys
+        for keys in [["TEAM1", "TEAM10"], ["TEAM1", "TEAM10", "TEAM+OLD"]] {
+            let projects = keys.map { ProjectDescriptor(key: $0, name: "Team", aliases: [], tracker: extra) }
+            TrackerDirectory.shared.replace(connections: [connection], projects: projects, persist: false)
+            let input = ["TEAM1 24", "TEAM10 #25", "TEAM100 26", "UNKNOWN 27 TEAM1", "team1 28", "KEY 29",
+                         "TEAM1 issue 30 TEAM10", "TEAM1 #31.8", "/tmp/TEAM10 issue 32"]
+            let matches = input.flatMap { ScreenReferenceClassifier.classify(.init(lines: [$0])).flatMap(\.lookupSpecs) }
+            check(matches == [.issue(tracker: extra, key: "TEAM1-24"), .issue(tracker: extra, key: "TEAM10-25")],
+                  "only complete, known project words supply labels or scope")
+            check(savedKeys?.names.contains("HNET") == true && savedKeys?.names.contains("TEAM1") == false,
+                  "a refreshed directory changed an existing screen snapshot")
+        }
+        print("Screen project words preserved exact keys and earlier directory snapshots")
         let mixed = OCRContextInput(lines: ["FRESH-42", "HNET-130", "HNET issue 131", "HNET 132"])
         TrackerDirectory.shared.replace(connections: [connection], projects: found.filter { $0.key == "FRESH" }, persist: false)
         let batch = ExplorationReferenceBatch(ScreenReferenceClassifier.classify(mixed))

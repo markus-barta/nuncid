@@ -135,6 +135,7 @@ final class TrackerDirectory: @unchecked Sendable {
         let enabled: [Tracker]
         let projects: [ProjectDescriptor]
         let routes: [String: [Tracker]]
+        let screenKeys: ScreenProjectKeys?
         var projectIndex: ProjectMatcher.Index?
         // Set only for bytes known to represent this entire active list.
         var savedProjects: Data?
@@ -148,6 +149,7 @@ final class TrackerDirectory: @unchecked Sendable {
             var owners: [String: Set<Tracker>] = [:]
             for project in self.projects { owners[project.key, default: []].insert(project.tracker) }
             routes = owners.mapValues { verified in order.filter(verified.contains) }
+            screenKeys = ScreenProjectKeys(routes.keys)
         }
     }
 
@@ -207,6 +209,7 @@ final class TrackerDirectory: @unchecked Sendable {
 
     var connections: [TrackerConnection] { lock.withLock { catalog.connections } }
     var projects: [ProjectDescriptor] { lock.withLock { catalog.projects } }
+    var screenKeys: ScreenProjectKeys? { lock.withLock { catalog.screenKeys } }
 
     /// Build lazily, outside the route lock. A concurrent catalog refresh
     /// must never install the old index in the new snapshot.

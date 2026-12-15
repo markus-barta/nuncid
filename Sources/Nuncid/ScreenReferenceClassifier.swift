@@ -56,18 +56,43 @@ struct ClassifiedScreenReference: Hashable, Sendable {
     }
 }
 
+/// Match the standard project grammar once, then check exact membership in
+/// the immutable routing index. Only older saved keys outside that grammar
+/// need literal expressions to keep their original boundaries and precedence.
+struct ScreenProjectKeys {
+    private static let standardWord = try! NSRegularExpression(pattern: #"\b[A-Z][A-Z0-9]{1,11}\b"#)
+    private static let standardLabel = try! NSRegularExpression(pattern: #"\b([A-Z][A-Z0-9]{1,11})\s+#?([0-9]+)(?![\w]|\.[0-9])"#)
+    let names: Dictionary<String, [Tracker]>.Keys
+    private let literal: (word: NSRegularExpression, label: NSRegularExpression)?
+    var word: NSRegularExpression { literal?.word ?? Self.standardWord }
+    var label: NSRegularExpression { literal?.label ?? Self.standardLabel }
+
+    init?(_ names: Dictionary<String, [Tracker]>.Keys) {
+        guard !names.isEmpty else { return nil }
+        self.names = names
+        if names.allSatisfy(Self.isStandard) {
+            literal = nil
+        } else {
+            let alternatives = names.sorted().map(NSRegularExpression.escapedPattern).joined(separator: "|")
+            guard let word = try? NSRegularExpression(pattern: "\\b(?:" + alternatives + ")\\b"),
+                  let label = try? NSRegularExpression(pattern: "\\b(" + alternatives + ")\\s+#?([0-9]+)(?![\\w]|\\.[0-9])")
+            else { return nil }
+            literal = (word, label)
+        }
+    }
+
+    private static func isStandard(_ key: String) -> Bool {
+        guard (2...12).contains(key.utf8.count), let first = key.utf8.first, (65...90).contains(first) else { return false }
+        return key.utf8.dropFirst().allSatisfy { (65...90).contains($0) || (48...57).contains($0) }
+    }
+}
+
 enum ScreenReferenceClassifier {
     static let maximumFragments = 256
     static let maximumCharactersPerFragment = 2_048
     static let maximumReferences = 512
-    private static let regexCache: NSCache<NSString, NSRegularExpression> = {
-        let cache = NSCache<NSString, NSRegularExpression>(); cache.countLimit = 128; return cache
-    }()
     private static func regex(_ pattern: String) -> NSRegularExpression {
-        if let cached = regexCache.object(forKey: pattern as NSString) { return cached }
-        let compiled = try! NSRegularExpression(pattern: pattern)
-        regexCache.setObject(compiled, forKey: pattern as NSString)
-        return compiled
+        try! NSRegularExpression(pattern: pattern)
     }
     private static let url = regex(#"(?i)https?://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/(pull|actions/runs)/([0-9]+)"#)
     private static let issueURL = regex(#"((?i:https?)://[^\s?#]+?)/(?:(?i:issues)|(?i:p)/([A-Za-z][A-Za-z0-9]{1,11}))/([A-Za-z][A-Za-z0-9]{1,11})-([0-9]+)(?:/)?"#)
@@ -228,12 +253,8 @@ enum ScreenReferenceClassifier {
         // fragments as context, including a project or cue on its own row.
         let candidates = fragments.indices.filter { fragments[$0].hasASCIIDigit }
         guard !candidates.isEmpty else { return [] }
-        // Snapshot the keys once per classification. The next pass after
-        // directory discovery will naturally pick up a new set of keys.
-        let keys = CandidatePlanner.projectKeys
-        let alternatives = keys.sorted().map(NSRegularExpression.escapedPattern).joined(separator: "|")
-        let project = keys.isEmpty ? nil : regex("\\b(?:" + alternatives + ")\\b")
-        let labels = keys.isEmpty ? [label] : [label, regex("\\b(" + alternatives + ")\\s+#?([0-9]+)(?![\\w]|\\.[0-9])")]
+        let keys = TrackerDirectory.shared.screenKeys
+        let labels = keys.map { [label, $0.label] } ?? [label]
         let bounded = OCRContextInput(fragments: fragments)
         let tokens = Dictionary(grouping: TokenParser.parse(bounded), by: \.fragmentIndex)
         var result: [ClassifiedScreenReference] = []
@@ -341,7 +362,7 @@ enum ScreenReferenceClassifier {
                 if let repo { remember(category, number, repo, explicitHost: true) }
                 resolve(numberRange, category: category, number: number, scopes: repo.map { [$0] } ?? [], invalid: repo == nil, reason: "Explicit GitHub reference URL", hasExplicitURL: true)
             }
-            lazy var inferred = repositoryScopes(in: neighbors, project: project)
+            lazy var inferred = repositoryScopes(in: neighbors, keys: keys)
             for command in commandValues {
                 guard let number = Int(command.number.text) else { continue }
                 let inherited = command.scope.isEmpty && !command.invalidScope
@@ -385,20 +406,21 @@ enum ScreenReferenceClassifier {
                     endClipped: fragment.endClipped || NSMaxRange(window) < ns.length)
             }
             func repositories(in window: NSRange) -> RepositoryScopes {
-                repositoryScopes(in: [local(window)], project: project, startingWith: inferred)
+                repositoryScopes(in: [local(window)], keys: keys, startingWith: inferred)
             }
             lazy var neighborProjects = neighbors.flatMap {
-                projectScopes(in: $0.text, project: project, startClipped: $0.startClipped, endClipped: $0.endClipped)
+                projectScopes(in: $0.text, keys: keys, startClipped: $0.startClipped, endClipped: $0.endClipped)
             }
             func projects(in window: NSRange) -> [String] {
                 let row = local(window)
-                return projectScopes(in: row.text, project: project, startClipped: row.startClipped, endClipped: row.endClipped)
+                return projectScopes(in: row.text, keys: keys, startClipped: row.startClipped, endClipped: row.endClipped)
                     + neighborProjects
             }
             lazy var lineRepos = repositories(in: fullRange(text))
             lazy var lineProjects = projects(in: fullRange(text))
             for pattern in labels {
                 for match in pattern.matches(in: text, range: fullRange(text)) {
+                    if let keys, pattern === keys.label, !keys.names.contains(ns.substring(with: match.range(at: 1))) { continue }
                     let range = match.range(at: 2)
                     guard let number = Int(ns.substring(with: range)) else { continue }
                     guard complete(range) else {
@@ -580,7 +602,7 @@ enum ScreenReferenceClassifier {
         }
     }
 
-    private static func repositoryScopes(in lines: [OCRContextFragment], project: NSRegularExpression?,
+    private static func repositoryScopes(in lines: [OCRContextFragment], keys: ScreenProjectKeys?,
                                          startingWith neighbors: RepositoryScopes = RepositoryScopes()) -> RepositoryScopes {
         var result = neighbors
         for fragment in lines {
@@ -636,7 +658,7 @@ enum ScreenReferenceClassifier {
                 let enclosing = paths.contains { NSIntersectionRange($0.range, match.range).length > 0 && $0.range != match.range }
                 if !enclosing { result.addRepository(raw, explicitHost: false) }
             }
-            for key in projectScopes(in: line, project: project, startClipped: fragment.startClipped, endClipped: fragment.endClipped) {
+            for key in projectScopes(in: line, keys: keys, startClipped: fragment.startClipped, endClipped: fragment.endClipped) {
                 if let repo = CandidatePlanner.repo(for: key) { result.scopes.append(repo) }
             }
         }
@@ -743,16 +765,17 @@ enum ScreenReferenceClassifier {
         }
     }
 
-    private static func projectScopes(in text: String, project: NSRegularExpression?, startClipped: Bool, endClipped: Bool) -> [String] {
-        guard let project else { return [] }
-        let matches = project.matches(in: text, range: fullRange(text))
-        guard !matches.isEmpty else { return [] }
-        let protected = spans(containers, in: text)
+    private static func projectScopes(in text: String, keys: ScreenProjectKeys?, startClipped: Bool, endClipped: Bool) -> [String] {
+        guard let keys else { return [] }
+        let matches = keys.word.matches(in: text, range: fullRange(text))
+        lazy var protected = spans(containers, in: text)
         return matches.compactMap {
-            guard !clippedStart($0.range, in: text as NSString, clipped: startClipped),
+            let key = (text as NSString).substring(with: $0.range)
+            guard keys.names.contains(key),
+                  !clippedStart($0.range, in: text as NSString, clipped: startClipped),
                   !clippedEnd($0.range, in: text as NSString, clipped: endClipped),
                   overlaps($0.range, protected) == nil else { return nil }
-            return (text as NSString).substring(with: $0.range)
+            return key
         }
     }
 

@@ -164,8 +164,6 @@ enum TokenParser {
 }
 
 enum CandidatePlanner {
-    static var projectKeys: Set<String> { Set(ProjectDescriptor.known.map(\.key)) }
-
     /// Explicit GitHub CLI/URL scope only. Reject hosts, paths, shell syntax,
     /// empty components and option-like owner names before constructing argv.
     static func validatedGitHubRepo(_ raw: String) -> String? {
