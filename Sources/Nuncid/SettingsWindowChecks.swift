@@ -23,6 +23,11 @@ import SwiftUI
             fputs("self-test failed: repeated reopen replaced Settings\n", stderr)
             Darwin.exit(1)
         }
+        guard MenuBarScanFeedbackController.checkLayout() else {
+            fputs("self-test failed: detection feedback text or panel geometry\n", stderr)
+            Darwin.exit(1)
+        }
+        print("Menu feedback fit all five states in both appearances with and without reduced motion")
         // Press the native control in this window only, without system events
         // or depending on macOS to expose a SwiftUI accessibility tree.
         let restore = state.popupInteractionPreferences.restorePinned

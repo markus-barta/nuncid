@@ -809,6 +809,12 @@ struct SettingsConfirmation {
         if AutomatedWindowProbe.active, CommandLine.arguments.contains("--privacy-dark-probe") {
             NSApp.appearance = NSAppearance(named: .darkAqua)
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--menu-scan-feedback-capture-probe") {
+            guard CommandLine.arguments.indices.contains(index + 1) else { Darwin.exit(2) }
+            let message = MenuBarFeedback.allCases.first { CommandLine.arguments.contains("--feedback-" + $0.rawValue) }
+            MenuBarScanFeedbackController.captureProbe(message ?? .armed, to: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
+            return
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--permission-capture-probe"),
            CommandLine.arguments.indices.contains(index + 2) {
             let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
@@ -949,12 +955,6 @@ struct SettingsConfirmation {
                     try? data.write(to: output, options: .atomic)
                 }
             }
-        }
-        if let index = CommandLine.arguments.firstIndex(of: "--menu-scan-feedback-capture-probe"),
-           CommandLine.arguments.indices.contains(index + 1) {
-            statusItemController.captureScanFeedbackProbe(
-                to: URL(fileURLWithPath: CommandLine.arguments[index + 1])
-            )
         }
         if CommandLine.arguments.contains("--scan-feedback-probe") {
             Task { @MainActor [weak self] in self?.showScanFeedbackProbe() }

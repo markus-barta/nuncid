@@ -324,7 +324,16 @@ import Darwin
         stale.settingsOpened()
         stale.record(preflightGranted: true, access: .stale)
         check(stale.granted && stale.needsGuidance && !stale.captureAllowed && stale.restartRequired, "stale grant blocks detection")
-        check(stale.blockedStatus == "Screen Recording needs to be allowed again", "stale grant names the menu and toast status")
+        check(stale.blockedStatus == "Screen Recording needs to be allowed again", "stale grant names the menu status")
+        for canRestart in [true, false] {
+            check(MenuBarFeedback.blocked(.missing, canRestart: canRestart) == .missing &&
+                  MenuBarFeedback.blocked(.stale, canRestart: canRestart) == .stale,
+                  "feedback distinguishes a missing grant from a stale one")
+            for access in [ScreenRecordingAccess.unconfirmed, .ready] {
+                check(MenuBarFeedback.blocked(access, canRestart: canRestart) == (canRestart ? .restart : .updates),
+                      "feedback must respect competing updates")
+            }
+        }
         check(stale.menuActionTitle == "Allow Screen Recording Again…", "stale grant asks to allow screen recording again")
         check(ScreenRecordingAccessCopy.settingsTitle(access: .stale, restartRequired: false) == "Screen Recording needs to be allowed again",
               "settings names a stale grant")
