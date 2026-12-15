@@ -761,14 +761,25 @@ struct TrackerChoice {
 /// Read its current clipping at Return, including scroll bar and VoiceOver
 /// movement. A recycled or detached row cannot authorize a lookup.
 final class TrackerSelection {
-    fileprivate weak var row: NSView?
-    fileprivate var index: Int?
+    // SwiftUI can update an outgoing marker after the incoming one.
+    // Each view reports only its own index, even on a rapid wrap back.
+    private let rows = NSMapTable<NSView, NSNumber>.weakToStrongObjects()
 
-    @MainActor func isVisible(_ highlighted: Int) -> Bool {
-        guard index == highlighted, let row, row.window != nil, !row.isHiddenOrHasHiddenAncestor,
-              row.bounds.width > 1, row.bounds.height > 1 else { return false }
-        return row.visibleRect.contains(row.bounds.insetBy(dx: 0.5, dy: 0.5))
+    @MainActor fileprivate func register(_ row: NSView, at index: Int) {
+        rows.setObject(NSNumber(value: index), forKey: row)
     }
+
+    @MainActor fileprivate func visibleRow(at index: Int) -> NSView? {
+        for case let row as NSView in rows.keyEnumerator() {
+            guard rows.object(forKey: row)?.intValue == index, row.window != nil,
+                  !row.isHiddenOrHasHiddenAncestor, row.bounds.width > 1, row.bounds.height > 1 else { continue }
+            let visible = row.visibleRect
+            if !visible.isInfinite, visible.contains(row.bounds.insetBy(dx: 0.5, dy: 0.5)) { return row }
+        }
+        return nil
+    }
+
+    @MainActor func isVisible(_ highlighted: Int) -> Bool { visibleRow(at: highlighted) != nil }
 }
 
 private struct TrackerSelectionMarker: NSViewRepresentable {
@@ -777,8 +788,7 @@ private struct TrackerSelectionMarker: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
-        selection.row = view
-        selection.index = index
+        selection.register(view, at: index)
     }
 }
 
@@ -2379,6 +2389,16 @@ private struct OverlayRootView: View {
         guard debugChoiceKey(125), await visible(first, 0) else {
             return ["Down did not wrap to the first tracker"]
         }
+        // A retiring row can report after the visible one, even for
+        // the same index if the user has already wrapped back to it.
+        let retired = NSView(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
+        first.selection.register(retired, at: 2)
+        guard first.selection.isVisible(0), !first.selection.isVisible(2) else {
+            return ["a late tracker marker displaced the first row"]
+        }
+        first.selection.register(retired, at: 0)
+        guard first.selection.isVisible(0) else { return ["a detached duplicate hid the selected tracker"] }
+        print("Late and duplicate tracker markers kept the visible row")
         guard debugChoiceKey(126), cancelTrackerChoice(), present(), debugChoiceKey(125),
               let second = debugChoice, second.id != first.id, await visible(second, 0) else {
             return ["a replaced tracker choice did not start at its first row"]
@@ -2433,7 +2453,7 @@ private struct OverlayRootView: View {
             }
             return choice.selection.isVisible(0)
         }
-        guard await firstVisible(), let scroll = choice.selection.row?.enclosingScrollView,
+        guard await firstVisible(), let scroll = choice.selection.visibleRow(at: 0)?.enclosingScrollView,
               let document = scroll.documentView else { return ["missing visible first tracker or scroller"] }
         let clip = scroll.contentView
         clip.scroll(to: CGPoint(x: 0, y: document.bounds.height - clip.bounds.height))
