@@ -22,6 +22,19 @@ struct ReleaseNote: Identifiable, Equatable {
 enum ReleaseHistory {
     static let notes: [ReleaseNote] = [
         ReleaseNote(
+            version: "261215201122.0.0",
+            isoDate: "2026-12-15",
+            date: "15 December 2026",
+            theme: "Pins",
+            headline: "Check the workspace first.",
+            intro: "If a project moves, pinned cards now ask before looking up a saved ticket in a different workspace. Older pins may need one confirmation after updating.",
+            items: [
+                ReleaseNoteItem(label: "Shared keys", detail: "Browse each match for the same ticket key. Your selection stays in place when results refresh."),
+                ReleaseNoteItem(label: "Escape", detail: "After you erase the last digit, press Escape once to stop detection and keep the card pinned.")
+            ],
+            versionScheme: .calVer3
+        ),
+        ReleaseNote(
             version: "261215160013.0.0",
             isoDate: "2026-12-15",
             date: "15 December 2026",
