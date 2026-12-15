@@ -402,8 +402,7 @@ struct PinnedEditState: Equatable {
     private(set) var appliedProject: String?
     private var appliedPrefix = ""
     var canContinueWithHyphen: Bool { !appliedPrefix.isEmpty }
-    var hasInput: Bool { literal != nil || numberBuffer != nil || !projectQuery.isEmpty }
-    var acceptsSpace: Bool { literal != nil || numberBuffer?.isEmpty == false || !projectQuery.isEmpty }
+    var hasInput: Bool { literal != nil || numberBuffer?.isEmpty == false || !projectQuery.isEmpty }
 
     var completeKey: (project: String, number: Int)? {
         guard let literal, literal.utf8.count <= 32,

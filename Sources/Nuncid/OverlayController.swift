@@ -3318,6 +3318,9 @@ private struct OverlayRootView: View {
         if event.keyCode == 36 || event.keyCode == 76 {
             guard heldInputKeys.insert(event.keyCode).inserted, !event.isARepeat else { return nil }
         }
+        // One Escape clears one draft or prompt. A held key must not also
+        // stop detection on the newly empty card.
+        if event.keyCode == 53, event.isARepeat { return nil }
         if handleEditingKey(event.keyCode, modifiers: event.modifierFlags, repeated: event.isARepeat) { return nil }
         if event.keyCode == 53 { onInput?(.escape); return nil }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
