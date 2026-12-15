@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -160,8 +161,28 @@ with tempfile.TemporaryDirectory(dir=ROOT / ".build") as directory:
             if process.poll() is None:
                 process.terminate()
             process.wait(timeout=10)
-quit_install = fixture("quit")
-fixture("reject")
-fixture("restart")
-verify_later_launch(*quit_install)
+
+
+def exercise_updates():
+    quit_install = fixture("quit")
+    fixture("reject")
+    fixture("restart")
+    verify_later_launch(*quit_install)
+
+
+if "--build-release" in sys.argv[1:]:
+    # The debug fixture is fully packaged. Compile into .build/release while
+    # Sparkle installs temporary copies. Only the later packaging step can
+    # replace dist/Nuncid.app, after both the build and update checks pass.
+    sdk = subprocess.check_output([ROOT / "scripts/select-swift-sdk.sh"], text=True).strip()
+    command = ["swift", "build", "-c", "release", "-Xswiftc", "-warnings-as-errors"]
+    if sdk:
+        command.extend(["--sdk", sdk])
+    with subprocess.Popen(command, cwd=ROOT) as build:
+        exercise_updates()
+        status = build.wait()
+        if status:
+            raise subprocess.CalledProcessError(status, command)
+else:
+    exercise_updates()
 print("Real Sparkle signature rejection, staging, user-triggered install, relaunch and preference preservation passed")

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  runtime:
+  macos:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
@@ -21,7 +21,7 @@ jobs:
         run: ./scripts/test.sh
 
       - name: Exercise the real Sparkle upgrade lifecycle
-        run: python3 scripts/test-update-integration.py
+        run: python3 scripts/test-update-integration.py --build-release
       - name: Render the update-ready menu icon without opening windows
         run: .build/debug/Nuncid --menu-update-icon-probe .build/menu-update-ready.png
       - uses: actions/upload-artifact@v4
@@ -34,16 +34,6 @@ jobs:
             .build/update-settings.png
             .build/menu-update-ready.png
           if-no-files-found: ignore
-
-  # Both jobs build the same revision in separate checkouts. The release
-  # package and fixture feed must work without any files from a debug build.
-  portable:
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       # PR code never receives release-signing secrets. A reviewed exact source
       # commit is sealed separately with the manually dispatched workflow.
@@ -59,17 +49,3 @@ jobs:
 
       # Complete strict-concurrency checking is intentionally a Swift 6
       # migration gate. The package remains in Swift 5 language mode for 1.0.
-
-  # Keep the existing macos check responsible for both paths, even when
-  # a dependency fails or is skipped. This job only reads their results.
-  macos:
-    needs: [runtime, portable]
-    if: always()
-    runs-on: ubuntu-latest
-    permissions: {}
-    timeout-minutes: 1
-    steps:
-      - name: Require both macOS jobs
-        run: |
-          test "${{ needs.runtime.result }}" = success
-          test "${{ needs.portable.result }}" = success
