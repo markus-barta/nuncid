@@ -35,6 +35,10 @@ private struct ExplorationOccurrence {
     let anchor: ScanFeedbackAnchor
     let confidence: Double
     var explicitIssue = false
+
+    func covered(by blockers: [CGRect]) -> Bool {
+        blockers.contains { $0.intersects(anchor.bounds) }
+    }
 }
 
 #if DEBUG
@@ -338,8 +342,10 @@ private final class ExplorationMarkerView: NSView {
         let moved = lastHoverPoint.map { $0 != point } ?? false
         lastHoverPoint = point
         if presentationHeld, heldPointer == point { return }
-        heldPointer = nil
         let candidate = occurrence(at: point)
+        // Uncovering a marker beneath a resting pointer is not a request
+        // to replace manual entry. A visible target still gets its full dwell.
+        heldPointer = presentationHeld && candidate == nil ? point : nil
         if candidate?.anchor.id != hoveredAnchor {
             enteredByMovement = moved
             hoveredAnchor = candidate?.anchor.id
@@ -835,10 +841,23 @@ private final class ExplorationMarkerView: NSView {
     }
 
     private func occurrence(at point: CGPoint) -> ExplorationOccurrence? {
-        guard !overOwnWindow(CGRect(x: point.x, y: point.y, width: 1, height: 1)) else { return nil }
-        return occurrences.filter { $0.anchor.bounds.insetBy(dx: -5, dy: -4).contains(point) }.min {
-            ExplorationPolicy.distance($0.anchor.bounds, to: point) < ExplorationPolicy.distance($1.anchor.bounds, to: point)
+        let nearby = occurrences.filter { $0.anchor.bounds.insetBy(dx: -5, dy: -4).contains(point) }
+        guard !nearby.isEmpty else { return nil }
+        let blockers = ownWindowFrames()
+        let pointer = CGRect(origin: point, size: CGSize(width: 1, height: 1))
+        guard !blockers.contains(where: { $0.intersects(pointer) }) else { return nil }
+        var nearest: ExplorationOccurrence?
+        var distance = CGFloat.infinity
+        for item in nearby {
+            if item.covered(by: blockers) {
+                // A neighbor's hit padding must not steal the hidden text.
+                if item.anchor.bounds.contains(point) { return nil }
+                continue
+            }
+            let candidate = ExplorationPolicy.distance(item.anchor.bounds, to: point)
+            if candidate < distance { nearest = item; distance = candidate }
         }
+        return nearest
     }
 
     static func displayIsAwake(_ screen: NSScreen) -> Bool {
@@ -887,7 +906,7 @@ private final class ExplorationMarkerView: NSView {
             let markers: [ExplorationMarker] = occurrences.compactMap { occurrence in
                 guard let localBounds = ExplorationPolicy.localMarker(occurrence.anchor.bounds, on: display.frame),
                       let job = jobs[occurrence.jobID],
-                      !blockers.contains(where: { $0.intersects(occurrence.anchor.bounds) }),
+                      !occurrence.covered(by: blockers),
                       automaticEnabled || occurrence.anchor.id == selectedID else { return nil }
                 return (localBounds, job.outcome, occurrence.anchor.id == selectedID)
             }
@@ -1575,9 +1594,33 @@ private final class ExplorationMarkerView: NSView {
         if session.markerSurfaces[2]?.panel.isVisible != false || session.markerSurfaces[1]?.panel.isVisible != true {
             failures.append("a covering window should hide only the obscured marker")
         }
+        // A small overlap hides the entire marker. Neither its exposed
+        // text nor the hit padding next to it may take a draft.
+        blocker.setFrame(secondBounds.offsetBy(dx: -60, dy: 0), display: false)
+        session.renderMarkers()
+        let exposed = CGPoint(x: secondBounds.maxX - 12, y: secondBounds.midY)
+        let padding = CGPoint(x: secondBounds.maxX + 4, y: secondBounds.midY)
+        if blocker.frame.contains(exposed) || session.markerSurfaces[2]?.panel.isVisible != false ||
+            session.occurrence(at: exposed) != nil || session.occurrence(at: padding) != nil {
+            failures.append("partially covered marker retained a hover target")
+        }
+        let next = CGRect(x: secondBounds.maxX + 2, y: secondBounds.minY, width: 12, height: secondBounds.height)
+        let neighbor = ScanFeedbackAnchor(literal: "fixture-2", bounds: next)
+        session.occurrences.append(ExplorationOccurrence(jobID: "fixture-2", anchor: neighbor, confidence: 1))
+        if session.occurrence(at: CGPoint(x: secondBounds.maxX - 1, y: exposed.y)) != nil ||
+            session.occurrence(at: padding)?.anchor.id != neighbor.id {
+            failures.append("neighbor padding claimed covered text or lost its own marker")
+        }
+        session.occurrences.removeLast()
+        session.updateHover(at: exposed, now: Date(), delay: 0)
         blocker.orderOut(nil)
         session.renderMarkers()
         if session.markerSurfaces[2]?.panel.isVisible != true { failures.append("uncovered markers must return") }
+        session.updateHover(at: exposed, now: Date(), delay: 0)
+        if !session.presentationHeld || session.selected != nil || session.promoted != nil || !session.workers.isEmpty {
+            failures.append("a hidden or newly uncovered marker took entry without a fresh hover")
+        }
+        print("Covered markers ignored exposed text, neighboring padding and stationary uncover")
         session.hideMarkers()
         if panels.contains(where: { $0.panel.isVisible }) { failures.append("hidden markers must order out") }
         session.renderMarkers()
