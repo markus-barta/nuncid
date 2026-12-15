@@ -850,6 +850,7 @@ struct SettingsConfirmation {
                 failures += await TicketResolver.checkSharedReads()
                 failures += await TicketResolver.checkQueuedOwnership()
                 failures += await TicketResolver.checkCachePersistence()
+                failures += await ReferenceCopy.checkFeedbackLink()
                 failures += await ForgetFeedback.checkCompletion()
                 failures += await AppUpdater.checkDevelopmentTimer()
                 if failures.isEmpty { print("Nuncid inspection runtime lifetime checks passed") }
