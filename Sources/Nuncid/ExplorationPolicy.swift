@@ -238,6 +238,23 @@ enum ExplorationPolicy {
         return tiles
     }
 
+    /// One resolver cache entry per destination, one exploration job per
+    /// ordered set of destinations. A shared key is never its first URL.
+    static func jobID(specs: [CandidateSpec], category: ScreenReferenceCategory, anchor: ScanFeedbackAnchor) -> String {
+        guard let first = specs.first else { return "unresolved:\(category.rawValue):\(anchor.id)" }
+        guard specs.count > 1 else { return first.cacheKey }
+        // Only issue keys expand. Profile names and keys cannot contain "|".
+        return "owners:" + specs.map(\.cacheKey).joined(separator: "|")
+    }
+
+    static func missStatus(literal: String, specs: [CandidateSpec]) -> String {
+        let target: String
+        if specs.count == 1, case let .issue(tracker, key) = specs.first {
+            target = "\(key) on \(tracker.rawValue)"
+        } else { target = literal }
+        return "No match for \(target) · Option + scroll to retry"
+    }
+
     static func sameOccurrence(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
         let overlap = lhs.intersection(rhs)
         let smaller = min(lhs.width * lhs.height, rhs.width * rhs.height)

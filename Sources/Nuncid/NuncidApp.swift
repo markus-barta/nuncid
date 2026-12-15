@@ -861,6 +861,9 @@ enum AutomatedWindowProbe {
                     switch CommandLine.arguments[index + 1] {
                     case "reading": message = "Reading text… · Esc to cancel"
                     case "checking": message = "Checking LONGPROJECT1-123456789…"
+                    case "link-miss":
+                        message = ExplorationPolicy.missStatus(literal: "LONGPROJECT1-123456789",
+                            specs: [.issue(tracker: Tracker(rawValue: "sample-tracker")!, key: "LONGPROJECT1-123456789")])
                     case "miss", "retry", "retrying": message = "No verified match for LONGPROJECT1-123456789 on sample-tracker"
                     case "context": message = "#123456789 · Reference type and scope needed. Add context or paste a complete reference."
                     default: message = "Ready for a ticket number"

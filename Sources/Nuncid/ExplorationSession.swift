@@ -31,6 +31,7 @@ private struct ExplorationOccurrence {
     let jobID: String
     let anchor: ScanFeedbackAnchor
     let confidence: Double
+    var explicitIssue = false
 }
 
 #if DEBUG
@@ -195,8 +196,12 @@ private final class ExplorationMarkerView: NSView {
         lastHoverPoint = point
         if isActive, automaticEnabled, current == displays, refreshAfter == nil {
             tiles.follow(point)
-            promoted = occurrence(at: point)?.jobID
-            if let promoted { select(promoted, retry: false, near: point) }
+            let hit = occurrence(at: point)
+            promoted = hit?.jobID
+            if let promoted {
+                selectedBounds = hit?.anchor.bounds
+                select(promoted, retry: false, near: point)
+            }
             pump()
             return
         }
@@ -415,7 +420,7 @@ private final class ExplorationMarkerView: NSView {
         switch job.outcome {
         case .queued, .resolving:
             status = job.specs.isEmpty ? "\(job.literal) · \(job.contextReason). Add context or paste a complete reference." : "Checking \(job.literal)…"
-        case .missed: status = "No match for \(job.literal) · Option + scroll to retry"
+        case .missed: status = ExplorationPolicy.missStatus(literal: job.literal, specs: job.specs)
         case .matched: status = nil
         }
         var lines = job.lines
@@ -704,23 +709,41 @@ private final class ExplorationMarkerView: NSView {
                     }
                 }
             }
-            let id = reference.spec?.cacheKey ?? "unresolved:\(reference.category.rawValue):\(anchor.id)"
+            let id = ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor)
             if jobs[id] == nil {
                 guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
                 jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs,
                                           contextReason: reference.reason, category: reference.category)
                 notes?.record(token: token.raw, reason: reference.reason, used: reference.spec != nil)
             }
-            let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0)
+            let link = reference.category == .issue && reference.hasExplicitURL && !specs.isEmpty
+            let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0,
+                                                  explicitIssue: link)
             if let index = occurrences.firstIndex(where: { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }) {
-                // Overlapping tiles may OCR one glyph differently. Keep
-                // one marker, preferring a verified result then confidence.
+                // A wider tile may reveal a URL around a previously plain key.
+                // Its single destination wins even over a verified fallback.
                 let previous = occurrences[index]
                 let verified = jobs[previous.jobID]?.outcome == .matched
                 let strongerScope = jobs[previous.jobID]?.specs.isEmpty == true && !specs.isEmpty
-                if strongerScope || (!verified && candidate.confidence > previous.confidence) {
-                    occurrences[index] = candidate
-                    if selected == previous.jobID { selected = id }
+                let replace = link != previous.explicitIssue ? link
+                    : strongerScope || (!verified && candidate.confidence > previous.confidence)
+                guard replace else { continue }
+                occurrences[index] = candidate
+                guard previous.jobID != id else { continue }
+                // Navigation can precede geometry during a rescan. Do not
+                // strand a selection on the last job we are about to retire.
+                let retired = !occurrences.contains { $0.jobID == previous.jobID }
+                let atSelection = selectedBounds.map { ExplorationPolicy.sameOccurrence($0, previous.anchor.bounds) }
+                if selected == previous.jobID, retired || atSelection == true {
+                    selected = id
+                    selectedBounds = anchor.bounds
+                    refreshSelection()
+                }
+                if link, retired, selected != previous.jobID {
+                    if promoted == previous.jobID { promoted = id }
+                    previousNavigationIDs.removeAll { $0 == previous.jobID }
+                    workers.removeValue(forKey: previous.jobID)?.cancel()
+                    if jobs[previous.jobID]?.outcome == .resolving { jobs[previous.jobID]?.outcome = .queued }
                 }
             } else { occurrences.append(candidate) }
         }
@@ -1174,6 +1197,112 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    /// A link to the first owner must not inherit another owner's hit.
+    /// Exercise classification, overlapping tiles, real dispatch and retry.
+    private static func checkLinkIsolation(overlay: OverlayController) async -> [String] {
+        actor Probe {
+            private(set) var calls: [CandidateSpec] = []
+            func lookup(_ spec: CandidateSpec) -> TicketLine? {
+                calls.append(spec)
+                guard case let .issue(owner, key) = spec, owner == .pma else { return nil }
+                return TicketLine(key: key, state: "open", title: "Test", source: owner.rawValue)
+            }
+        }
+        let directory = TrackerDirectory.shared
+        let connections = directory.connections, projects = directory.projects
+        defer { directory.replace(connections: connections, projects: projects, persist: false) }
+        let owners: [Tracker] = [.ppm, .pma]
+        directory.replace(connections: owners.map {
+            TrackerConnection(tracker: $0, endpoints: ["https://\($0.rawValue).invalid"])
+        }, projects: owners.map {
+            ProjectDescriptor(key: "SHARED", name: "Shared", aliases: [], tracker: $0)
+        }, persist: false)
+        let key = "SHARED-2", link = "https://ppm.invalid/p/SHARED/SHARED-2"
+        let specs = owners.map { CandidateSpec.issue(tracker: $0, key: key) }
+        let frame = NuncidWindowPlacement.probeScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 900, height: 600)
+        let display = ExplorationDisplay(id: 1, frame: frame, content: frame, quartzBounds: frame)
+        let tile = ExplorationTile(display: display, bounds: frame)
+        let upper = CGRect(x: frame.midX, y: frame.midY, width: 90, height: 20)
+        let lower = upper.offsetBy(dx: 0, dy: -45)
+        let point = CGPoint(x: lower.midX, y: lower.midY)
+        for linkFirst in [false, true] {
+            let fixture = Probe()
+            let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
+            let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(),
+                                             overlay: overlay, screen: ScreenSession(probe: { true }))
+            var status = ""
+            session.onStateChange = { _, _, message in status = message }
+            session.isActive = true; session.automaticEnabled = true; session.presentationHeld = true
+            defer { session.end(); overlay.hide() }
+            func publish(_ text: String, _ bounds: CGRect) {
+                let fragments = [RecognizedTextFragment(text: text, confidence: 1, normalizedBounds: .zero,
+                                                         screenBounds: bounds, spans: [])]
+                var reads = Set<String>()
+                session.publish(ScreenReferenceClassifier.classify(.init(lines: [text])), phase: .complete,
+                                observation: nil, fragments: fragments, tile: tile, windows: [],
+                                captureBounds: frame, contextReads: &reads)
+            }
+            func drain() async {
+                for _ in 0..<6 {
+                    guard let worker = session.workers.values.first else { break }
+                    await worker.value
+                }
+            }
+            if linkFirst { publish(link, upper); publish(key, lower) }
+            else { publish(key, lower); publish(link, upper) }
+            await drain()
+            let single = "issue:ppm:SHARED-2"
+            guard let multi = session.occurrences.first(where: { $0.anchor.bounds == lower })?.jobID,
+                  session.occurrences.first(where: { $0.anchor.bounds == upper })?.jobID == single,
+                  let anchor = session.occurrences.first?.anchor,
+                  multi != ExplorationPolicy.jobID(specs: specs.reversed(), category: .issue, anchor: anchor),
+                  session.jobs.count == 2, session.jobs[single]?.specs == [specs[0]],
+                  session.jobs[single]?.outcome == .missed, session.jobs[single]?.lines.isEmpty == true,
+                  session.jobs[multi]?.specs == specs, session.jobs[multi]?.matches == [specs[1]],
+                  let expiry = session.jobs[multi]?.expiresAt, await fixture.calls.count == 2
+            else { return ["a link and a shared key inherited one another's destinations or results"] }
+            session.selectedBounds = lower
+            session.select(multi, retry: false, near: point)
+            guard overlay.selectedLine?.source == "pma" else { return ["shared key lost its second owner"] }
+            // Only the occurrence at the link's position may change selection.
+            let repeatBounds = lower.offsetBy(dx: 0, dy: -45)
+            publish(key, repeatBounds)
+            // Navigation can precede this scan. Without bounds, keep the
+            // selected job as long as a plain occurrence is still visible.
+            session.selectedBounds = linkFirst ? nil : lower
+            publish(link, repeatBounds)
+            publish(key, upper)
+            guard session.selected == multi, session.occurrences.filter({ $0.jobID == single }).count == 2,
+                  session.jobs.count == 2 else { return ["overlapping tiles displaced an explicit URL or moved selection"] }
+            // The selected occurrence becomes a URL while another plain
+            // one still exists. Now the known position must follow the URL.
+            let exact = lower.offsetBy(dx: 0, dy: -90)
+            publish(key, exact)
+            session.selectedBounds = exact
+            publish(link, exact)
+            guard session.selected == single, session.selectedBounds == exact, overlay.selectedLine == nil,
+                  session.occurrences.contains(where: { $0.jobID == multi })
+            else { return ["the URL at the selected position lost to another occurrence"] }
+            session.select(multi, retry: false, near: point)
+            guard overlay.selectedLine?.source == "pma" else { return ["the other plain key lost its result"] }
+            // Simulate navigation before geometry arrives, and a stale
+            // selection rectangle from a previous scan.
+            session.selectedBounds = linkFirst ? nil : repeatBounds
+            publish(link, lower)
+            guard session.selected == single, session.selectedBounds == lower,
+                  overlay.selectedLine == nil, status.contains("SHARED-2 on ppm"),
+                  session.occurrences.allSatisfy({ $0.jobID == single })
+            else { return ["a verified fallback overrode the selected explicit link"] }
+            session.select(single, retry: true, near: point)
+            await drain()
+            let calls = await fixture.calls
+            guard calls.count == 3, calls.last == specs[0], session.jobs[single]?.outcome == .missed,
+                  session.jobs[multi]?.expiresAt == expiry, session.jobs[multi]?.matches == [specs[1]],
+                  overlay.selectedLine == nil else { return ["link retry changed a shared job or tried a second owner"] }
+        }
+        return []
+    }
+
     /// Real queue/lifetime paths with synthetic jobs and an in-process resolver.
     /// No OCR, subprocess or network work is performed by this probe.
     static func checkInspectionLifetimes() async -> [String] {
@@ -1181,6 +1310,7 @@ private final class ExplorationMarkerView: NSView {
         failures += await checkRouteOrdering()
         let overlay = OverlayController(allowsCapture: true)
         failures += await checkOwnerDispatch(overlay: overlay)
+        failures += await checkLinkIsolation(overlay: overlay)
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
         let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay,
