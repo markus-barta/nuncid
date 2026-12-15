@@ -85,7 +85,8 @@ struct ExplorationDisplay: Equatable {
         let quartz = CGRect(x: quartzBounds.minX + bounded.minX - frame.minX,
                             y: quartzBounds.minY + frame.maxY - bounded.maxY,
                             width: bounded.width, height: bounded.height)
-        return CapturePlan(rect: quartz, displayBounds: quartzBounds, screenFrame: frame)
+        guard quartzBounds.contains(quartz) else { return nil }
+        return CapturePlan(displayID: id, rect: quartz, displayBounds: quartzBounds, screenFrame: frame)
     }
 }
 

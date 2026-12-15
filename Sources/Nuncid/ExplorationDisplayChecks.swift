@@ -36,7 +36,7 @@ enum ExplorationDisplayChecks {
                     guard let plan = target.capturePlan(for: tile.bounds) else {
                         failures.append("every queued tile has its own display capture plan"); continue
                     }
-                    if !target.content.contains(tile.bounds) || !target.quartzBounds.contains(plan.rect)
+                    if plan.displayID != target.id || !target.content.contains(tile.bounds) || !target.quartzBounds.contains(plan.rect)
                         || plan.appKitRect(forQuartz: plan.rect) != tile.bounds {
                         failures.append("capture and marker coordinates round-trip on offset displays")
                     }
@@ -96,8 +96,50 @@ enum ExplorationDisplayChecks {
         if ExplorationPolicy.tiles(in: tiny, around: tiny.origin) != [tiny] {
             failures.append("an edge click inside a small display must not duplicate or exceed its content")
         }
+        failures += checkQueuedCapture(on: displays[1])
         failures += checkPointerPriority()
         return failures
+    }
+
+    private static func checkQueuedCapture(on target: ExplorationDisplay) -> [String] {
+        let session = ScreenSession(probe: { true }) // Another display stays awake.
+        let read = session.read
+        guard let plan = target.capturePlan(for: target.content) else { return ["missing queued plan"] }
+        let bounds = target.quartzBounds
+        var live: CGRect? = bounds
+        var id = target.id
+        func awake(_ display: UInt32) -> CGRect? { display == id ? live : nil }
+        var captures = 0
+        func sample(_ snapshot: ScreenSession.Read, during: () -> Void = {}) -> Int? {
+            snapshot.sample(plan: plan, awakeBounds: awake) {
+                captures += 1
+                during()
+                return captures
+            }
+        }
+        for changed in [nil, CGRect.zero, .infinite, bounds.offsetBy(dx: 1, dy: 0), bounds.insetBy(dx: -1, dy: 0)] {
+            live = changed
+            _ = sample(read)
+        }
+        live = bounds
+        id += 1
+        _ = sample(read)
+        id = target.id
+        let outside = CapturePlan(displayID: id, rect: bounds.offsetBy(dx: 1, dy: 0),
+                                  displayBounds: bounds, screenFrame: target.frame)
+        guard !read.matches(outside, awakeBounds: awake),
+              captures == 0, sample(read) == 1, sample(read, during: { live = nil }) == nil else {
+            return ["a queued capture ignored its intended display or returned a removed screen"]
+        }
+        live = bounds
+        guard sample(read, during: session.displaysChanged) == nil,
+              read.current, sample(read) == nil, captures == 3, sample(session.read) == 4,
+              sample(session.read, during: { session.set(.locked, active: true) }) == nil,
+              sample(session.read) == nil, captures == 5 else {
+            return ["a lock or layout change crossed a read, or fresh layout did not recover"]
+        }
+        print("Queued captures checked the target display before sampling and discarded changes before OCR")
+        return []
     }
 
     private static func checkPointerPriority() -> [String] {

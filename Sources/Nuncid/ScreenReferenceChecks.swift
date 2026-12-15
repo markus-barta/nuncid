@@ -46,7 +46,7 @@ enum ScreenReferenceChecks {
 
     private static func checkCapturedWindows() -> [String] {
         let frame = CGRect(x: -600, y: 0, width: 600, height: 300)
-        let plan = CapturePlan(rect: frame, displayBounds: frame, screenFrame: frame)
+        let plan = CapturePlan(displayID: 1, rect: frame, displayBounds: frame, screenFrame: frame)
         func row(_ id: Int, _ rect: CGRect, own: Bool = true) -> [String: Any] {
             [kCGWindowNumber as String: id, kCGWindowBounds as String: rect.dictionaryRepresentation,
              kCGWindowOwnerPID as String: own ? ProcessInfo.processInfo.processIdentifier : pid_t(-1)]
