@@ -10,7 +10,8 @@ import SwiftUI
     @Published private(set) var verification: ScreenRecordingVerification?
     @Published var error: String?
     let appURL: URL?
-    var onGrantedChange: ((Bool) -> Void)?
+    var onCaptureChange: ((Bool) -> Void)?
+    private var lastDetail: ContinuousClock.Instant?
     private var consecutiveStaleSamples = 0
     private var helper: PermissionHelperController?
     private let restarter = PermissionRestarter()
@@ -27,20 +28,10 @@ import SwiftUI
         access == .stale ? "Allow Screen Recording Again…" : "Grant Screen Recording…"
     }
 
-    init(granted: Bool = CGPreflightScreenCaptureAccess(), appURL: URL? = AppRelaunch.bundleURL()) {
+    init(granted: Bool = false, appURL: URL? = AppRelaunch.bundleURL()) {
         self.granted = granted
         self.access = granted ? .unconfirmed : .missing
         self.appURL = appURL
-    }
-
-    func update(granted: Bool) {
-        guard self.granted != granted else { return }
-        self.granted = granted
-        if granted {
-            if access == .missing { access = .unconfirmed }
-        } else {
-            access = .missing
-        }
     }
 
     var targetActivity: String {
@@ -56,14 +47,47 @@ import SwiftUI
         }
     }
 
-    func recheckAccess() {
-        sampleAccess(confirmStaleImmediately: false)
+    enum Check {
+        case idle, active, event, verify
+
+        static func tick(detecting: Bool, anchors: Bool, settings: Bool) -> Self {
+            detecting || anchors || settings ? .active : .idle
+        }
+    }
+
+    /// The one-second preflight remains live. Only a confirmed, unchanged
+    /// grant can skip asking the window server for the list of visible windows.
+    @discardableResult
+    func checkAccess(_ check: Check, read: ScreenSession.Read = ScreenSession.shared.read,
+                     now: ContinuousClock.Instant = .now,
+                     preflight: () -> Bool = CGPreflightScreenCaptureAccess,
+                     windows: () -> [ScreenCaptureWindowRecord] = ScreenCaptureAccessProbe.currentWindows) -> Bool {
+        guard let allowed = read.sample(preflight), read.current else { pauseChecks(); return false }
+        if allowed, granted, check != .verify, let lastDetail {
+            if check == .idle, access == .ready, !restartRequired, consecutiveStaleSamples == 0 { return true }
+            // Wake, activation and screen changes often arrive together. A
+            // burst must not turn a single stale observation into a pair.
+            let elapsed = now - lastDetail
+            if consecutiveStaleSamples == 1, elapsed < .milliseconds(750) { return true }
+            if check == .event, !restartRequired, elapsed < .milliseconds(200) { return true }
+        }
+        let verdict = ScreenCaptureAccessPolicy.verdict(
+            preflightGranted: allowed, windows: windows(), ownPID: ProcessInfo.processInfo.processIdentifier)
+        guard read.current else { pauseChecks(); return false }
+        lastDetail = allowed ? now : nil
+        applyLiveVerdict(verdict, preflightGranted: allowed, confirmStaleImmediately: check == .verify)
+        if check == .verify { noteVerification() }
+        return true
+    }
+
+    func pauseChecks() {
+        lastDetail = nil
+        consecutiveStaleSamples = 0
     }
 
     func verifyAccess() {
         error = nil
-        sampleAccess(confirmStaleImmediately: true)
-        noteVerification()
+        checkAccess(.verify)
     }
 
     /// A background poll waits for two stale samples so one untitled window
@@ -95,23 +119,12 @@ import SwiftUI
     }
 
     func record(preflightGranted: Bool, access next: ScreenRecordingAccess) {
-        let changedGrant = granted != preflightGranted
+        let previouslyAllowed = captureAllowed
         if access != next, next == .stale || next == .missing, verification != nil { verification = nil }
-        if changedGrant { granted = preflightGranted }
+        if granted != preflightGranted { granted = preflightGranted }
         if access != next { access = next }
         if next == .ready, restartRequired { restartRequired = false }
-        if changedGrant { onGrantedChange?(granted) }
-    }
-
-    private func sampleAccess(confirmStaleImmediately: Bool) {
-        let read = ScreenSession.shared.read
-        guard let (preflight, verdict) = read.sample({
-            let preflight = CGPreflightScreenCaptureAccess()
-            return (preflight, ScreenCaptureAccessPolicy.verdict(
-                preflightGranted: preflight, windows: ScreenCaptureAccessProbe.currentWindows(),
-                ownPID: ProcessInfo.processInfo.processIdentifier))
-        }), read.current else { return }
-        applyLiveVerdict(verdict, preflightGranted: preflight, confirmStaleImmediately: confirmStaleImmediately)
+        if previouslyAllowed != captureAllowed { onCaptureChange?(captureAllowed) }
     }
 
     func removeStaleApproval() {
@@ -147,7 +160,11 @@ import SwiftUI
         helper?.show()
     }
 
-    func settingsOpened() { restartRequired = true }
+    func settingsOpened() {
+        let previouslyAllowed = captureAllowed
+        restartRequired = true
+        if previouslyAllowed { onCaptureChange?(false) }
+    }
 
     func restart() {
         guard !restarting else { return }

@@ -51,21 +51,87 @@ import Darwin
         return []
     }
 
+    static func checkIdleAccess() -> [String] {
+        let session = ScreenSession(probe: { true })
+        let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
+        typealias Check = ScreenRecordingPermissionFlow.Check
+        let idle = Check.tick(detecting: false, anchors: false, settings: false)
+        var now = ContinuousClock.now
+        final class Calls {
+            var polls = 0, lists = 0
+            var changes: [Bool] = []
+        }
+        let calls = Calls()
+        flow.onCaptureChange = { calls.changes.append($0) }
+        @discardableResult
+        func sample(_ check: Check, _ name: ScreenCaptureWindowName? = .titled,
+                    granted: Bool = true, advance: Duration = .seconds(1)) -> Bool {
+            now += advance
+            return flow.checkAccess(check, read: session.read, now: now, preflight: {
+                calls.polls += 1
+                return granted
+            }, windows: {
+                calls.lists += 1
+                guard let name else { return [] }
+                return [ScreenCaptureWindowRecord(ownerPID: 1, layer: 0, name: name)]
+            })
+        }
+
+        sample(.event)
+        guard calls.lists == 1, flow.access == .ready else { return ["launch must check the actual grant"] }
+        calls.polls = 0
+        calls.lists = 0
+        for _ in 0..<3600 { sample(idle) }
+        guard calls.polls == 3600, calls.lists == 0, calls.changes == [true] else { return ["idle requested window lists or lost preflight"] }
+        for tick in [Check.tick(detecting: true, anchors: false, settings: false),
+                     Check.tick(detecting: false, anchors: true, settings: false),
+                     Check.tick(detecting: false, anchors: false, settings: true), .event] {
+            let before = calls.lists
+            sample(tick)
+            guard calls.lists == before + 1 else { return ["a live check skipped its window list"] }
+        }
+        for _ in 0..<10 { sample(.event, advance: .milliseconds(5)) }
+        guard calls.lists == 4 else { return ["duplicate activation events repeated the detailed check"] }
+        sample(idle, granted: false, advance: .zero)
+        guard calls.lists == 4, !flow.captureAllowed, calls.changes == [true, false] else { return ["idle ignored revocation"] }
+        sample(idle, nil, advance: .zero)
+        sample(idle)
+        guard calls.lists == 6, flow.access == .ready else { return ["regrant or unconfirmed grant skipped a check"] }
+
+        sample(.event, .absent)
+        sample(.event, .absent, advance: .milliseconds(100))
+        guard calls.lists == 7, flow.captureAllowed else { return ["two events counted as two stale samples"] }
+        session.set(.locked, active: true)
+        let beforeLock = calls.polls
+        guard !sample(.verify), !sample(.event), !sample(idle), calls.polls == beforeLock,
+              calls.lists == 7, flow.verification == nil else { return ["locked check sampled or confirmed an old result"] }
+        session.set(.locked, active: false)
+        sample(idle, .absent)
+        guard calls.lists == 8, flow.captureAllowed else { return ["stale samples crossed a session boundary"] }
+        sample(idle, .absent)
+        guard calls.lists == 9, flow.access == .stale, !flow.captureAllowed else { return ["stale follow-up missed"] }
+        sample(idle)
+        sample(.verify, .absent, advance: .zero)
+        guard calls.lists == 11, flow.verification == .stillBlocked,
+              calls.changes == [true, false, true, false, true, false] else { return ["stale recovery or explicit verify missed"] }
+        return []
+    }
+
     static func run() -> [String] {
-        var failures = checkSession()
+        var failures = checkSession() + checkIdleAccess()
         func check(_ value: Bool, _ name: String) { if !value { failures.append(name) } }
         let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
         check(flow.needsGuidance, "denied permission gates detection")
         flow.settingsOpened()
-        flow.update(granted: true)
+        flow.record(preflightGranted: true, access: .unconfirmed)
         check(flow.granted && flow.needsGuidance && flow.restartRequired, "grant waits for restart")
         flow.settingsOpened()
         check(flow.restartRequired, "repeated setup preserves restart requirement")
-        flow.update(granted: false)
+        flow.record(preflightGranted: false, access: .missing)
         check(flow.needsGuidance, "revocation keeps guidance")
         let restarted = ScreenRecordingPermissionFlow(granted: true, appURL: nil)
         check(!restarted.needsGuidance, "fresh process uses granted permission")
-        restarted.update(granted: false)
+        restarted.record(preflightGranted: false, access: .missing)
         check(restarted.needsGuidance, "revocation replaces detection UI")
         let own = Int32(42)
         func window(_ pid: Int32, _ layer: Int, _ name: ScreenCaptureWindowName) -> ScreenCaptureWindowRecord {
@@ -74,7 +140,7 @@ import Darwin
         let sampled = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
         var queries = 0, publications = 0
         var grants: [Bool] = []
-        sampled.onGrantedChange = { grants.append($0) }
+        sampled.onCaptureChange = { grants.append($0) }
         let observation = sampled.objectWillChange.sink { publications += 1 }
         func windows() -> [ScreenCaptureWindowRecord] {
             queries += 1
@@ -106,7 +172,7 @@ import Darwin
             sample(granted: false)
             check(queries == 0 && publications > 0 && !sampled.captureAllowed && sampled.verification == nil,
                   "revocation clears a previous confirmation and publishes without querying windows")
-            check(grants == [true, false], "only grant transitions invoke the callback")
+            check(grants == [true, false, true, false], "only capture changes invoke the callback, including restart waits")
         }
         check(ScreenCaptureAccessPolicy.verdict(preflightGranted: false, windows: [window(7, 0, .titled)], ownPID: own) == .missing,
               "preflight denial ignores visible window titles")

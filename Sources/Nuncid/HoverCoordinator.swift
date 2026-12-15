@@ -226,11 +226,14 @@ enum LookupSourceLifecyclePolicy {
         // Do not start profile discovery, permission polling, or pin restoration.
         guard !AutomatedWindowProbe.active else { return }
 #endif
+        appState?.permissionFlow.onCaptureChange = { [weak self] allowed in
+            self?.captureAccessChanged(allowed)
+        }
         screenObserver = ScreenSessionObserver(session: .shared) { [weak self] pause in
             if pause { self?.pauseScreen() } else { self?.checkPermission() }
         }
         checkPermission()
-        timers.startPermissionChecks { [weak self] in self?.checkPermission() }
+        timers.startPermissionChecks { [weak self] in self?.checkPermission(periodic: true) }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
 #if DEBUG
@@ -1577,6 +1580,7 @@ enum LookupSourceLifecyclePolicy {
     private func toggleDetection(at point: CGPoint, waitForTarget: Bool) {
         defer { updatePointerTimer() }
         if detection.enabled { stopDetection(); return }
+        checkPermission()
         detection.toggle(); detectionOrigin = point
         directGeneration += 1
         resetEditing()
@@ -1682,6 +1686,7 @@ enum LookupSourceLifecyclePolicy {
         case .openPinned:
             resetEditing()
         }
+        checkPermission()
         guard appState?.canDetect == true else {
             // The permission guide owns the access warning. Keep the card
             // underneath usable if the user switches to manual entry.
@@ -1696,6 +1701,7 @@ enum LookupSourceLifecyclePolicy {
     private func pauseScreen(_ reason: ExplorationSession.Pause = .desktop) {
         guard !screenPaused else { return }
         screenPaused = true
+        appState?.permissionFlow.pauseChecks()
         // Never credit time spent locked toward a pending target.
         menuTargetSelection?.resetDwell()
         if exploration.automaticEnabled || exploration.hasSourceAnchors {
@@ -1705,10 +1711,15 @@ enum LookupSourceLifecyclePolicy {
         if detection.enabled { publishDetectionState(activity: reason.rawValue) }
     }
 
-    private func checkPermission() {
-        guard ScreenSession.shared.available else { pauseScreen(); return }
-        let resuming = screenPaused
-        screenPaused = false
+    func checkPermission(periodic: Bool = false) {
+        guard let appState else { return }
+#if DEBUG
+        guard !AutomatedWindowProbe.active else { return }
+#endif
+        let check: ScreenRecordingPermissionFlow.Check = periodic && !screenPaused
+            ? .tick(detecting: detection.enabled, anchors: exploration.hasSourceAnchors, settings: appState.settingsVisible)
+            : .event
+        guard appState.permissionFlow.checkAccess(check) else { pauseScreen(); return }
         if needsLaunchRefresh {
             needsLaunchRefresh = false
             Task {
@@ -1716,12 +1727,16 @@ enum LookupSourceLifecyclePolicy {
                 _ = await TrackerDiscovery.shared.refresh()
             }
         }
-        let couldDetect = appState?.canDetect == true
-        appState?.refreshScreenRecordingAccess()
-        if resuming { updatePointerTimer() }
-        let canDetect = appState?.canDetect == true
-        guard resuming || couldDetect != canDetect else { return }
-        if couldDetect && !canDetect { exploration.suspend(clearAnchors: true) }
+        if screenPaused {
+            screenPaused = false
+            updatePointerTimer()
+            captureAccessChanged(appState.canDetect)
+        }
+    }
+
+    private func captureAccessChanged(_ canDetect: Bool) {
+        guard !screenPaused else { return }
+        if !canDetect { exploration.suspend(clearAnchors: true) }
         if detection.enabled, menuTargetSelection != nil, let flow = appState?.permissionFlow {
             publishDetectionState(activity: flow.targetActivity)
         } else if canDetect {

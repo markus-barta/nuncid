@@ -135,6 +135,7 @@ enum MenuBarClickRouter {
     }
 
     private func openMenu(from button: NSStatusBarButton) {
+        state.refreshScreenRecordingAccess()
         let menu = makeMenu()
         statusItem.menu = menu
         button.performClick(nil)

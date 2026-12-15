@@ -76,10 +76,14 @@ final class ScreenSessionObserver: NSObject {
         self.session = session
         self.changed = changed
         super.init()
-        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification,
+        for name in [NSWorkspace.activeSpaceDidChangeNotification,
+                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification,
                      NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
                      NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(receive), name: name, object: nil)
+        }
+        for name in [NSApplication.didChangeScreenParametersNotification, NSApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(receive), name: name, object: nil)
         }
         for name in [Self.locked, Self.unlocked] {
             DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive), name: name,
@@ -89,12 +93,17 @@ final class ScreenSessionObserver: NSObject {
 
     deinit {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
     }
 
     @objc private func receive(_ notification: Notification) {
         let blocker: ScreenSession.Blocker, pause: Bool
         switch notification.name {
+        case NSWorkspace.activeSpaceDidChangeNotification, NSApplication.didChangeScreenParametersNotification,
+             NSApplication.didBecomeActiveNotification:
+            Task { @MainActor [changed] in changed(false) }
+            return
         case Self.locked: (blocker, pause) = (.locked, true)
         case Self.unlocked: (blocker, pause) = (.locked, false)
         case NSWorkspace.sessionDidResignActiveNotification: (blocker, pause) = (.inactive, true)
