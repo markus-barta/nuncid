@@ -712,11 +712,24 @@ private struct TrackerChoiceView: View {
     }
 
     private var cue: String {
-        if let old = choice.replacingProject, !choice.key.hasPrefix(old + "-") {
-            return sole ? "Replacing \(old)" : "Replacing \(old) (\(choice.options.count))"
-        }
-        if !sole { return "Choose a tracker (\(choice.options.count))" }
-        return previous == nil ? "Confirm tracker" : "Confirm tracker change"
+        let replacing = choice.replacingProject.flatMap { choice.key.hasPrefix($0 + "-") ? nil : "Replacing \($0)" }
+        if sole { return replacing ?? (previous == nil ? "Confirm tracker" : "Confirm tracker change") }
+        let count = choice.options.count
+        let title = replacing ?? "Choose a tracker"
+        guard compact else { return "\(title) (\(count))" }
+        // Only one row may be visible and the compact card has no footer.
+        let position = choice.highlighted.map { "\($0 + 1)/" } ?? ""
+        return "↑ ↓ \(title) (\(position)\(count))"
+    }
+
+    private func label(for tracker: Tracker) -> String {
+        let name = tracker.rawValue
+        if sole && name.count <= 24 { return "Use \(name)" }
+        // Tracker IDs are 1–64 ASCII characters. Keep the distinguishing
+        // suffix visible even when the name contains hyphens or underscores.
+        guard name.count > 32 else { return name }
+        let split = name.index(name.startIndex, offsetBy: (name.count + 1) / 2)
+        return "\(name[..<split])\n\(name[split...])"
     }
 
     private var explanation: String {
@@ -756,7 +769,7 @@ private struct TrackerChoiceView: View {
                     .controlSize(.small).fixedSize().measureForCardProbe("choiceCancel")
             }
             if !compact {
-                Text(explanation).font(.callout).foregroundStyle(.secondary)
+                Text(explanation).font(.callout).settingsInstruction()
             }
             ScrollViewReader { reader in
                 ScrollView {
@@ -767,12 +780,13 @@ private struct TrackerChoiceView: View {
                             Button {
                                 choice.answer(choice.id, tracker)
                             } label: {
-                                HStack(spacing: 8) {
+                                HStack(spacing: compact ? 5 : 8) {
                                     if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
-                                    Text(sole && tracker.rawValue.count <= 24 ? "Use \(tracker.rawValue)" : tracker.rawValue)
-                                        .font((compact ? Font.caption : Font.body).monospaced().weight(.medium))
-                                        .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.leading)
-                                    Spacer(minLength: 0)
+                                    Text(verbatim: label(for: tracker))
+                                        .font(.system(size: compact ? 11 : 13, weight: .medium, design: .monospaced))
+                                        .multilineTextAlignment(.leading).fixedSize()
+                                        .measureForCardProbe(active ? "selectedTrackerName" : "trackerName\(index)")
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                     Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
                                 }
                                 .padding(.horizontal, compact ? 7 : 10).frame(minHeight: compact ? 30 : 34)
@@ -1118,7 +1132,7 @@ private struct OverlayContent: View {
             TrackerChoiceView(choice: choice, compact: compact)
             if !compact {
                 Text("↑ ↓ Choose   ·   Return to look up   ·   Esc to cancel")
-                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
+                    .font(.caption).settingsInstruction().padding(.horizontal, 8)
             }
         }
         .padding(.horizontal, compact ? 4 : 10)

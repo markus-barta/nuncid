@@ -1111,7 +1111,8 @@ struct SettingsConfirmation {
                 let changed = CommandLine.arguments.contains("--overlay-changed-owner-probe")
                 let long = Tracker(rawValue: String(repeating: "W", count: 64))!
                 let key = minimumStress ? "LONGPROJECT1-\(Int.max)" : "SAMPLE-42"
-                let options: [Tracker] = changed ? [.pma] : minimumStress ? [long, .pma, .ppm] : [.ppm, .pma]
+                let similar = Tracker(rawValue: String(repeating: "W", count: 63) + "A")!
+                let options: [Tracker] = changed ? [.pma] : minimumStress ? [long, .pma, similar] : [.ppm, .pma]
                 overlay.chooseTracker(for: key, options: options, verified: changed || !minimumStress,
                                       previousTracker: changed ? (minimumStress ? long : .ppm) : nil) { _ in }
                 if CommandLine.arguments.contains("--overlay-choice-highlight-probe") {
