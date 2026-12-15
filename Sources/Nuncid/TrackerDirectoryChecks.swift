@@ -61,6 +61,24 @@ enum TrackerDirectoryChecks {
         let collision = found + [ProjectDescriptor(key: "HNET", name: "Other HNET", aliases: [], tracker: .ppm)]
         check(ProjectMatcher.cycle(1, projects: [], current: "HNET", tracker: .ppm) == nil, "empty catalog cannot crash project cycling")
         check(ProjectMatcher.bestMatch(for: "HNET", projects: []) == nil, "empty catalog has no project match")
+        let legacy = ProjectDescriptor(key: "GLINT", name: "Old name", aliases: [], tracker: .ppm)
+        let current = ProjectDescriptor(key: "NUNCID", name: "Current", aliases: [], tracker: .ppm)
+        let shared = ProjectDescriptor(key: "NUNCID", name: "Other", aliases: [], tracker: .pma)
+        let catalog = [legacy, current, legacy, shared, legacy]
+        check(!legacy.isSelectable && ProjectMatcher.cycle(1, projects: [legacy], current: "GLINT", tracker: .ppm) == nil,
+              "hidden history alone cannot enable project arrows")
+        for direction in [-1, 1] {
+            check(ProjectMatcher.cycle(direction, projects: [legacy, current, legacy], current: "OTHER", tracker: nil) == current,
+                  "one selectable project did not wrap")
+            check(ProjectMatcher.cycle(direction, projects: catalog, current: "NUNCID", tracker: .pma) == current &&
+                  ProjectMatcher.cycle(direction, projects: catalog, current: "NUNCID", tracker: extra) == shared &&
+                  ProjectMatcher.cycle(direction, projects: catalog, current: "GLINT", tracker: .ppm) == shared,
+                  "project cycling lost its owner, fallback or history exclusion")
+        }
+        let searchable = ProjectDescriptor.selectable(from: catalog)
+        check(searchable.count == 2 && searchable.allSatisfy { $0.aliases.contains("glint") },
+              "project search lost its legacy alias")
+        print("Project arrows skipped legacy entries and preserved owner order in both directions")
         let first = ProjectDescriptor(key: "TEST", name: "Synthetic", aliases: ["Büro", "workroom"], tracker: .ppm)
         let second = ProjectDescriptor(key: "TEST2", name: "Synthetic", aliases: [], tracker: .pma)
         let search = TrackerDirectory(connections: TrackerConnection.defaults, projects: [first, second], persists: false)
@@ -139,6 +157,19 @@ enum TrackerDirectoryChecks {
             let specs = labels.flatMap { ScreenReferenceClassifier.classify(.init(lines: [$0])).flatMap(\.lookupSpecs) }
             check(specs == [.issue(tracker: extra, key: "\(key)-22")], "project matcher must follow current keys and preserve boundaries")
         }
+        let savedKeys = TrackerDirectory.shared.screenKeys
+        for keys in [["TEAM1", "TEAM10"], ["TEAM1", "TEAM10", "TEAM+OLD"]] {
+            let projects = keys.map { ProjectDescriptor(key: $0, name: "Team", aliases: [], tracker: extra) }
+            TrackerDirectory.shared.replace(connections: [connection], projects: projects, persist: false)
+            let input = ["TEAM1 24", "TEAM10 #25", "TEAM100 26", "UNKNOWN 27 TEAM1", "team1 28", "KEY 29",
+                         "TEAM1 issue 30 TEAM10", "TEAM1 #31.8", "/tmp/TEAM10 issue 32"]
+            let matches = input.flatMap { ScreenReferenceClassifier.classify(.init(lines: [$0])).flatMap(\.lookupSpecs) }
+            check(matches == [.issue(tracker: extra, key: "TEAM1-24"), .issue(tracker: extra, key: "TEAM10-25")],
+                  "only complete, known project words supply labels or scope")
+            check(savedKeys?.names.contains("HNET") == true && savedKeys?.names.contains("TEAM1") == false,
+                  "a refreshed directory changed an existing screen snapshot")
+        }
+        print("Screen project words preserved exact keys and earlier directory snapshots")
         let mixed = OCRContextInput(lines: ["FRESH-42", "HNET-130", "HNET issue 131", "HNET 132"])
         TrackerDirectory.shared.replace(connections: [connection], projects: found.filter { $0.key == "FRESH" }, persist: false)
         let batch = ExplorationReferenceBatch(ScreenReferenceClassifier.classify(mixed))
@@ -415,6 +446,33 @@ enum TrackerDirectoryChecks {
         relaunched.replace(connections: [empty], projects: [project])
         check(TrackerDirectory(defaults: defaults).connections == [empty] && empty.destination(key: "NUNCID-111") == nil, "removing the last endpoint retains the instance across relaunch")
         check((try? JSONDecoder().decode(TrackerConnection.self, from: JSONEncoder().encode(removed))) == removed, "multiple endpoints roundtrip in the new format")
+
+        defaults.removePersistentDomain(forName: domain)
+        // Preserve unreadable settings even when a rollback profile exists.
+        defaults.set(false, forKey: "trackerConnectionsV1")
+        let incompatible = TrackerDirectory(defaults: defaults)
+        check(incompatible.connections.isEmpty && defaults.object(forKey: "trackerConnectionsV1") as? Bool == false
+            && defaults.object(forKey: "trackerConnectionsV2") == nil && defaults.object(forKey: "trackerEndpointsMigratedV1") == nil,
+            "incompatible legacy settings must not activate or save default profiles")
+
+        defaults.removePersistentDomain(forName: domain)
+        defaults.set(legacy, forKey: "trackerConnectionsV1")
+        defaults.set("unreadable", forKey: "trackerConnectionsV2")
+        defaults.set(try? JSONEncoder().encode([current]), forKey: "trackerProjectsV1")
+        defaults.set(true, forKey: "trackerEndpointsMigratedV1")
+        let blocked = TrackerDirectory(defaults: defaults)
+        check(blocked.connections.isEmpty && blocked.projects.isEmpty && blocked.routes(for: current.key).isEmpty
+            && blocked.manualRoute(for: current.key) == .unavailable && blocked.tracker(forBaseURL: "https://custom.example/team") == nil
+            && defaults.object(forKey: "trackerConnectionsV2") as? String == "unreadable"
+            && defaults.data(forKey: "trackerConnectionsV1") == legacy && defaults.bool(forKey: "trackerEndpointsMigratedV1"),
+            "incompatible current settings must not reactivate a rollback profile")
+        defaults.set(try? JSONEncoder().encode([base]), forKey: "trackerConnectionsV2")
+        let repaired = TrackerDirectory(defaults: defaults)
+        check(repaired.connections == [base] && repaired.manualRoute(for: current.key) == .direct(.ppm),
+              "a repaired current configuration must still take precedence over a rollback profile")
+        defaults.set(Data("[]".utf8), forKey: "trackerConnectionsV2")
+        check(TrackerDirectory(defaults: defaults).connections.isEmpty, "an empty current list must override legacy profiles")
+        if failures.isEmpty { print("Unreadable tracker settings stayed intact and blocked fallback until repair") }
 
         defaults.removePersistentDomain(forName: domain)
         let invalid = Data("undecodable settings".utf8)

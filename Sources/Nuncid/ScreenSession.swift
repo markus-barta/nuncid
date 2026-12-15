@@ -7,8 +7,15 @@ final class ScreenSession: @unchecked Sendable {
     enum Blocker: Hashable { case locked, inactive, asleep }
     private let lock = NSLock()
     private var blockers: Set<Blocker> = []
-    private var generation = 0
     private let probe: @Sendable () -> Bool
+    private var generation = 0
+    // Retire queued tiles on layout changes. Permission checks and
+    // tracker reads for verified results can continue.
+    private var layout = 0
+
+    func displaysChanged() {
+        lock.withLock { layout += 1 }
+    }
 
     init(probe: @escaping @Sendable () -> Bool = { ScreenSession.currentDesktop() }) {
         self.probe = probe
@@ -30,6 +37,28 @@ final class ScreenSession: @unchecked Sendable {
     struct Read: Sendable {
         fileprivate let session: ScreenSession
         fileprivate let generation: Int
+        fileprivate let layout: Int
+
+        private static func awakeBounds(_ id: CGDirectDisplayID) -> CGRect? {
+            guard CGDisplayIsActive(id) != 0, CGDisplayIsAsleep(id) == 0 else { return nil }
+            return CGDisplayBounds(id)
+        }
+
+        func matches(_ plan: CapturePlan, awakeBounds: (CGDirectDisplayID) -> CGRect? = Self.awakeBounds) -> Bool {
+            guard !Task.isCancelled, !plan.rect.isEmpty, !plan.displayBounds.isInfinite,
+                  plan.displayBounds.contains(plan.rect), awakeBounds(plan.displayID) == plan.displayBounds
+            else { return false }
+            return session.lock.withLock { layout == session.layout && generation == session.generation && session.blockers.isEmpty }
+        }
+
+        // Quartz takes a global rectangle. Recheck the intended display on
+        // both sides so a change during the call discards the image before OCR.
+        func sample<T>(plan: CapturePlan, awakeBounds: (CGDirectDisplayID) -> CGRect? = Self.awakeBounds,
+                       _ body: () -> T?) -> T? {
+            guard !Task.isCancelled, current, matches(plan, awakeBounds: awakeBounds), let image = body(),
+                  current, matches(plan, awakeBounds: awakeBounds) else { return nil }
+            return image
+        }
 
         func sample<T>(_ body: () -> T?) -> T? {
             guard current else { return nil }
@@ -43,7 +72,7 @@ final class ScreenSession: @unchecked Sendable {
         }
     }
 
-    var read: Read { lock.withLock { Read(session: self, generation: generation) } }
+    var read: Read { lock.withLock { Read(session: self, generation: generation, layout: layout) } }
     var available: Bool { read.current }
 
     static func permits(_ session: [String: Any]?) -> Bool {
@@ -99,6 +128,9 @@ final class ScreenSessionObserver: NSObject {
 
     @objc private func receive(_ notification: Notification) {
         let blocker: ScreenSession.Blocker, pause: Bool
+        if notification.name == NSApplication.didChangeScreenParametersNotification {
+            session.displaysChanged()
+        }
         switch notification.name {
         case NSWorkspace.activeSpaceDidChangeNotification, NSApplication.didChangeScreenParametersNotification,
              NSApplication.didBecomeActiveNotification:

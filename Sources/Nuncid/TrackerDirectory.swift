@@ -135,6 +135,7 @@ final class TrackerDirectory: @unchecked Sendable {
         let enabled: [Tracker]
         let projects: [ProjectDescriptor]
         let routes: [String: [Tracker]]
+        let screenKeys: ScreenProjectKeys?
         var projectIndex: ProjectMatcher.Index?
         // Set only for bytes known to represent this entire active list.
         var savedProjects: Data?
@@ -148,6 +149,7 @@ final class TrackerDirectory: @unchecked Sendable {
             var owners: [String: Set<Tracker>] = [:]
             for project in self.projects { owners[project.key, default: []].insert(project.tracker) }
             routes = owners.mapValues { verified in order.filter(verified.contains) }
+            screenKeys = ScreenProjectKeys(routes.keys)
         }
     }
 
@@ -186,13 +188,16 @@ final class TrackerDirectory: @unchecked Sendable {
     }
 
     private static func loadConnections(defaults: UserDefaults, persist: Bool) -> [TrackerConnection] {
-        if let saved = defaults.data(forKey: connectionsKey) {
-            // Keep undecodable data intact and disable routing rather than activate defaults.
-            return (try? JSONDecoder().decode([TrackerConnection].self, from: saved)) ?? []
+        // Only a missing key permits fallback. A typed read also returns
+        // nil for an incompatible value and could resurrect removed profiles.
+        func decode(_ value: Any) -> [TrackerConnection]? {
+            guard let data = value as? Data else { return nil }
+            return try? JSONDecoder().decode([TrackerConnection].self, from: data)
         }
+        if let saved = defaults.object(forKey: connectionsKey) { return decode(saved) ?? [] }
         let connections: [TrackerConnection]
-        if let legacy = defaults.data(forKey: "trackerConnectionsV1") {
-            guard let decoded = try? JSONDecoder().decode([TrackerConnection].self, from: legacy) else { return [] }
+        if let legacy = defaults.object(forKey: "trackerConnectionsV1") {
+            guard let decoded = decode(legacy) else { return [] }
             connections = defaults.bool(forKey: migrationKey) ? decoded : decoded.map { $0.migratingLegacyDefault() }
         } else {
             connections = TrackerConnection.defaults
@@ -207,6 +212,7 @@ final class TrackerDirectory: @unchecked Sendable {
 
     var connections: [TrackerConnection] { lock.withLock { catalog.connections } }
     var projects: [ProjectDescriptor] { lock.withLock { catalog.projects } }
+    var screenKeys: ScreenProjectKeys? { lock.withLock { catalog.screenKeys } }
 
     /// Build lazily, outside the route lock. A concurrent catalog refresh
     /// must never install the old index in the new snapshot.
@@ -357,7 +363,7 @@ final class TrackerDirectory: @unchecked Sendable {
     /// A number may continue the visible result's project and tracker. A
     /// remembered preference or a fuzzy match is never consent to pick an owner.
     func manualRoute(for project: String, continuing tracker: Tracker? = nil,
-                     afterMissOn previous: Tracker? = nil, confirmOwner: Bool = false,
+                     previousTracker previous: Tracker? = nil, confirmOwner: Bool = false,
                      requireOwner: Bool = false) -> ManualRoute {
         guard project.containsOnlyASCII else { return .unavailable }
         let key = project.uppercased()

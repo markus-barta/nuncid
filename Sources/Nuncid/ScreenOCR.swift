@@ -7,6 +7,7 @@ import Vision
 /// bottom-left global origin; keeping both display frames makes conversion
 /// deterministic even when a display has a negative origin.
 struct CapturePlan: Sendable {
+    let displayID: CGDirectDisplayID
     let rect: CGRect
     let displayBounds: CGRect
     let screenFrame: CGRect
@@ -165,7 +166,7 @@ actor ScreenOCR {
     }
 
     private func performRecognition(plan: CapturePlan, read: ScreenSession.Read) -> [RecognizedTextFragment] {
-        guard !Task.isCancelled, let image = read.sample({
+        guard let image = read.sample(plan: plan, {
             CGWindowListCreateImage(plan.rect, .optionOnScreenOnly, kCGNullWindowID,
                                     [.boundsIgnoreFraming, .bestResolution])
         }) else { return [] }

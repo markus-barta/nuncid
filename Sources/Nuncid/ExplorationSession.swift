@@ -677,6 +677,7 @@ private final class ExplorationMarkerView: NSView {
 
     private func refresh(useCurrentPointer: Bool, retried: Bool = false) {
         guard isActive, automaticEnabled else { return }
+        let read = screen.read
         displays = Self.currentDisplays()
         guard !displays.isEmpty else {
             suspend(clearAnchors: true); onPauseRequested?(.display); return
@@ -695,7 +696,6 @@ private final class ExplorationMarkerView: NSView {
         rememberSource(preferences: .load())
         tiles.reset(displays: displays, focus: focus, pointer: useCurrentPointer ? scanPointer() : nil)
         let generation = geometryGeneration
-        let read = screen.read
         onStateChange?(true, selected.flatMap { jobs[$0]?.outcome } == .matched, "Exploring outward from pointer…")
         discovery = Task { [weak self] in
             guard let self, !Task.isCancelled, generation == geometryGeneration, mayContinue(read) else { return }
@@ -725,15 +725,17 @@ private final class ExplorationMarkerView: NSView {
                 let observation = DeveloperObservation()
                 let windows = ScreenContextGeometry.windows(for: capture)
                 let (started, recognized) = await ocr.recognizeFragments(plan: capture, read: read)
-                guard !Task.isCancelled, generation == geometryGeneration, mayContinue(read),
-                      acceptRead(generation: generation, retried: retried, retry: retrySlowRead) else { return }
+                guard !Task.isCancelled, generation == geometryGeneration, mayContinue(read) else { return }
+                guard read.matches(capture) else { invalidateGeometry(); return }
+                guard acceptRead(generation: generation, retried: retried, retry: retrySlowRead) else { return }
                 let captureBounds = capture.appKitRect(forQuartz: capture.rect)
                 let (fragments, input) = ScreenContextGeometry.visibleText(
                     recognized, in: captureBounds, windows: windows, blockers: ownWindowFrames)
                 let references = await planner.classifyScreen(input)
                 guard !Task.isCancelled, generation == geometryGeneration, mayContinue(read) else { return }
+                guard read.matches(capture) else { invalidateGeometry(); return }
                 deferred = await scheduleReferences(references, input: input, generation: generation, previous: deferred) { [self] ready, phase in
-                    guard self.mayContinue(read) else { return }
+                    guard self.mayContinue(read), read.matches(capture) else { return }
                     self.publish(ready, phase: phase, observation: observation, fragments: fragments, tile: tile, windows: windows,
                                  captureBounds: captureBounds, contextReads: &contextReads)
                 }

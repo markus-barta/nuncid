@@ -192,7 +192,7 @@ enum LookupSourceLifecyclePolicy {
         overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         overlay.onPauseDraft = { [weak self] in self?.pauseDraft() }
         // A pending or verified key can remain in the header without a draft.
-        overlay.acceptsEntrySpace = { [weak self] in self?.editState.acceptsSpace == true }
+        overlay.acceptsEntrySpace = { [weak self] in self?.editState.hasInput == true }
         overlay.onConfirmGitHub = { [weak self] spec in
             guard let self else { return }
             exploration.holdPresentation()
@@ -207,7 +207,7 @@ enum LookupSourceLifecyclePolicy {
             let project = overlay.hasGitHubDraft ? nil : projectForNumber(in: context)
             // Even with detection off, a suspended scan keeps its results.
             if exploration.isActive { return (.all, project) }
-            guard context?.number != nil, !ProjectDescriptor.selectable.isEmpty else { return (.none, project) }
+            guard context?.number != nil, ProjectDescriptor.known.contains(where: { $0.isSelectable }) else { return (.none, project) }
             return (.projects, project)
         }
         exploration.onStateChange = { [weak self] _, found, activity in
@@ -307,7 +307,8 @@ enum LookupSourceLifecyclePolicy {
         let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await reads.read($0) }),
                                             defaults: defaults)
         if reopening {
-            return saved() == verified && coordinator.currentContext == verified &&
+            return saved() == verified && verified.verifiedTracker(defaults: defaults) == .ppm &&
+                coordinator.currentContext == verified &&
                 coordinator.overlay.missedIssue == nil ? [] : ["pin did not survive a fresh launch"]
         }
         guard let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main else { return ["missing pin display"] }
@@ -482,7 +483,7 @@ enum LookupSourceLifecyclePolicy {
               defaults.data(forKey: "applicationResolutionHistoryV1") == history else {
             return ["manual entry must resolve without window metadata or per-app history"]
         }
-        guard defaults.string(forKey: "lastSeenTracker") == "pma",
+        guard PinnedTicketContext.load(defaults: defaults)?.verifiedTracker(defaults: defaults) == .pma,
               PinnedTicketContext.load(defaults: defaults) == .init(project: project.key, number: 42),
               ["lastPPMProject", "lastPMAProject", "lastAdditionalProjects"].allSatisfy({
                   defaults.object(forKey: $0) == nil
@@ -862,12 +863,55 @@ enum LookupSourceLifecyclePolicy {
             }
             await pending.value
             coordinator.performManualLookup()
-            guard overlay.debugNavigation == .all, overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
-                  defaults.string(forKey: "lastSeenTracker") == "ppm", defaults.object(forKey: "lastPPMProject") == nil,
+            guard overlay.debugNavigation == .projects, overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
+                  PinnedTicketContext.load(defaults: defaults)?.verifiedTracker(defaults: defaults) == .ppm,
+                  defaults.object(forKey: "lastPPMProject") == nil,
                   await reads.sent == [.issue(tracker: .ppm, key: "SHARED-42")], pinWrites == 0, pasteReads == 0,
                   LookupSourceSnapshot.captureCount == captures, !coordinator.exploration.automaticEnabled else {
                 return ["manual result or lookup scope changed"]
             }
+            // The first manual hit is a single result. Project arrows are
+            // still live, so count those callbacks without moving the card.
+            let realProjectStep = overlay.onCycleProject
+            var arrowSteps = 0
+            overlay.onCycleProject = { _ in arrowSteps += 1 }
+            coordinator.handleInput(.letters("sample"))
+            coordinator.handleInput(.hyphen)
+            coordinator.handleInput(.digits("61"))
+            guard let shown = overlay.selectedLine, overlay.debugNavigationInputs(), overlay.debugInput == "SAMPLE-61",
+                  coordinator.editState.completeKey?.number == 61, arrowSteps == 2 else {
+                return ["result navigation discarded a draft on the only manual result"]
+            }
+            coordinator.handleInput(.paste("SAMPLE-62"))
+            guard let nextRead = coordinator.editTask, overlay.debugNavigationInputs(), !nextRead.isCancelled,
+                  overlay.debugInput == "SAMPLE-62", arrowSteps == 4 else {
+                return ["result navigation cancelled a request on the only manual result"]
+            }
+            overlay.onCycleProject = realProjectStep
+            let another = TicketLine(key: "SAMPLE-63", state: "open", title: "Another", source: "ppm")
+            overlay.replacePinnedResults([shown, another])
+            overlay.advanceCaptureProbe()
+            overlay.finishNavigationProbe()
+            await nextRead.value
+            guard nextRead.isCancelled, overlay.debugNavigation == .all, overlay.selectedLine == another,
+                  await reads.sent.count == 1 else { return ["a second manual result did not restore navigation"] }
+            overlay.retreatCaptureProbe()
+            overlay.finishNavigationProbe()
+            overlay.replacePinnedResults([shown])
+            guard overlay.debugNavigation == .projects, overlay.selectedLine == shown,
+                  overlay.debugVisibleStatus == nil, !coordinator.exploration.isActive else {
+                return ["a manual result showed an empty-card hint or lost project navigation"]
+            }
+            // A suspended scan can offer additional stops even when this
+            // panel displays one line. Honor the coordinator's navigation.
+            let manualState = overlay.manualEntryState
+            overlay.manualEntryState = { (.all, "SHARED") }
+            overlay.refreshManualEntry()
+            guard overlay.debugNavigation == .all, overlay.debugVisibleStatus == nil else {
+                return ["manual card suppressed additional scan results"]
+            }
+            overlay.manualEntryState = manualState
+            overlay.refreshManualEntry()
             // Exercise the UI transition without invoking macOS permission or capture APIs.
             coordinator.detection.toggle()
             coordinator.publishDetectionState(activity: "Detection on")
@@ -983,6 +1027,7 @@ enum LookupSourceLifecyclePolicy {
                 }
             }
         }
+        print("One manual result kept drafts and pending requests until another result became available")
         print("Empty manual hint survived paste, both arrows and three wheel routes across all four access states")
         return []
     }
@@ -995,7 +1040,7 @@ enum LookupSourceLifecyclePolicy {
             var sent: [CandidateSpec] = []
             func read(_ spec: CandidateSpec) -> TicketLine? {
                 sent.append(spec)
-                guard case let .issue(tracker, key) = spec else { return nil }
+                guard case let .issue(tracker, key) = spec, !key.hasPrefix("MISSING-") else { return nil }
                 return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
             }
         }
@@ -1052,7 +1097,7 @@ enum LookupSourceLifecyclePolicy {
         // A refresh can complete after the first digit, before the next
         // keystroke or the number timer. Keep the shown key until confirmed.
         let pin = PinnedTicketContext(project: "SAND", number: 12)
-        pin.persist(defaults: defaults)
+        pin.persist(defaults: defaults, verifiedBy: .ppm)
         refresh([sand])
         overlay.pin()
         guard overlay.isActive else { return ["missing focus before number pause"] }
@@ -1143,7 +1188,7 @@ enum LookupSourceLifecyclePolicy {
         print("Modified Delete paused drafts and ignored repeats until a fresh correction")
         for initial in [[sand], [sand, moved], []] {
             for event in [nil, .submit, .digits("2"), .backspace, .paste("73")] as [PinnedInputEvent?] {
-                pin.persist(defaults: defaults)
+                pin.persist(defaults: defaults, verifiedBy: .ppm)
                 refresh(initial)
                 coordinator.handleInput(.digits("41"))
                 guard overlay.debugInput == "SAND-41" else { return ["missing number preview"] }
@@ -1170,7 +1215,7 @@ enum LookupSourceLifecyclePolicy {
         for first in [[sand, moved], [sand], []] {
             for confirm in [false, true] {
                 for paste in [false, true] {
-                    pin.persist(defaults: defaults)
+                    pin.persist(defaults: defaults, verifiedBy: .ppm)
                     refresh(first)
                     coordinator.handleInput(.digits("41"))
                     coordinator.handleInput(.submit)
@@ -1204,7 +1249,7 @@ enum LookupSourceLifecyclePolicy {
         coordinator.handleInput(.escape)
         coordinator.handleInput(.digits("8"))
         coordinator.handleInput(.backspace)
-        pin.persist(defaults: defaults)
+        pin.persist(defaults: defaults, verifiedBy: .ppm)
         coordinator.handleInput(.digits("9"))
         guard overlay.debugInput == "SAND-9" else { return ["deleting the last digit retained an old destination"] }
         coordinator.handleInput(.escape)
@@ -1457,6 +1502,201 @@ enum LookupSourceLifecyclePolicy {
         await coordinator.editTask?.value
         guard pauses == [250_000_000], overlay.selectedLine?.key == "SAND-50",
               overlay.selectedLine?.source == "pma" else { return ["visible number continuation was redirected"] }
+        // Discovery now lists only ppm for the visible ticket on pma.
+        // Project arrows can wrap to the exact same key, even after removal.
+        let beforeWrap = await reads.sent
+        let visible = overlay.selectedLine
+        for connections in [TrackerConnection.defaults, TrackerConnection.defaults.filter { $0.tracker == .ppm }] {
+            shared.replace(connections: connections, projects: [sand], persist: false)
+            for direction in [-1, 1] {
+                coordinator.cycleProject(direction)
+                guard let choice = overlay.debugChoice, choice.key == "SAND-50", choice.highlighted == nil,
+                      choice.previousTracker == .pma, choice.options == [.ppm], choice.verified,
+                      coordinator.editTask == nil, overlay.cancelTrackerChoice() else {
+                    return ["project wrap did not ask before changing the visible tracker"]
+                }
+                choice.answer(choice.id, .ppm)
+                guard overlay.selectedLine == visible, coordinator.editTask == nil, await reads.sent == beforeWrap,
+                      ResolutionContext.load(defaults: defaults).lastSeenTracker == .pma else {
+                    return ["cancelled project wrap replaced the visible ticket"]
+                }
+            }
+        }
+        // The formerly visible owner is now disabled. A bare number
+        // cannot continue there, but it still needs a choice to move.
+        coordinator.handleInput(.paste("52"))
+        guard let disabled = overlay.debugChoice, disabled.key == "SAND-52", disabled.previousTracker == .pma,
+              disabled.options == [.ppm], disabled.highlighted == nil, coordinator.editTask == nil,
+              await reads.sent == beforeWrap, overlay.cancelTrackerChoice() else {
+            return ["a disabled visible tracker silently redirected a new number"]
+        }
+        // A refresh can also finish before typing starts. The project
+        // preview then stays stable while reusing the visible number.
+        refresh([sand])
+        for automatic in [false, true] {
+            coordinator.handleInput(.letters(automatic ? "snad" : "sa"))
+            guard let pause = coordinator.editTask else { return ["missing project pause after refresh"] }
+            if !automatic { coordinator.handleInput(.submit) }
+            await pause.value
+            guard let choice = overlay.debugChoice, choice.key == "SAND-50",
+                  choice.previousTracker == .pma, choice.options == [.ppm], choice.highlighted == nil,
+                  coordinator.editTask == nil, overlay.selectedLine == visible, await reads.sent == beforeWrap else {
+                return ["a project suggestion changed the visible tracker without confirmation"]
+            }
+            coordinator.handleInput(.paste("51"))
+            guard let correction = overlay.debugChoice, correction.key == "SAND-51", correction.options == [.ppm],
+                  correction.highlighted == nil, coordinator.editTask == nil, await reads.sent == beforeWrap,
+                  overlay.cancelTrackerChoice() else { return ["a correction bypassed the tracker change prompt"] }
+        }
+        refresh([sand, moved])
+        coordinator.cycleProject(-1)
+        guard let sharedChoice = overlay.debugChoice, sharedChoice.options == [.ppm, .pma],
+              sharedChoice.highlighted == nil, overlay.cancelTrackerChoice() else {
+            return ["shared project wrap lost its tracker options"]
+        }
+        refresh([sand])
+        coordinator.cycleProject(1)
+        guard let confirmed = overlay.debugChoice, confirmed.options == [.ppm] else {
+            return ["missing tracker change after cancellation"]
+        }
+        confirmed.answer(confirmed.id, .ppm)
+        await coordinator.editTask?.value
+        refresh([sand, salt])
+        coordinator.cycleProject(1)
+        await coordinator.editTask?.value
+        guard await reads.sent == beforeWrap + [.issue(tracker: .ppm, key: "SAND-50"),
+                                                .issue(tracker: .pma, key: "SALT-50")],
+              overlay.selectedLine?.key == "SALT-50", overlay.selectedLine?.source == "pma" else {
+            return ["confirmed tracker or ordinary project change failed"]
+        }
+        // The empty card shows only the saved project. A different owner
+        // still needs confirmation, whether the pin came from hover or entry.
+        let moves = [(moved, sand, true), (moved, sand, false), (sand, moved, true), (sand, moved, false)]
+        for (index, move) in moves.enumerated() {
+            let (origin, destination, manual) = move
+            let owner = destination.tracker
+            coordinator.closePinned()
+            refresh([origin])
+            let number = 710 + index * 10
+            let key = "SAND-\(number)"
+            if manual {
+                coordinator.performManualLookup()
+                coordinator.handleInput(.paste(key))
+                await coordinator.editTask?.value
+            } else {
+                let shown = TicketLine(key: key, state: "open", title: "Synthetic", source: origin.tracker.rawValue)
+                overlay.showExploration([shown], status: nil, near: center)
+            }
+            let saved = PinnedTicketContext(project: "SAND", number: number)
+            guard PinnedTicketContext.load(defaults: defaults) == saved,
+                  saved.verifiedTracker(defaults: defaults) == origin.tracker else { return ["lost the saved ticket's tracker"] }
+            coordinator.closePinned()
+            refresh([destination])
+            coordinator.performManualLookup()
+            let before = await reads.sent
+            for action in 0..<6 {
+                switch action {
+                case 0: coordinator.handleInput(.digits(String(number)))
+                case 1: coordinator.handleInput(.paste(String(number)))
+                case 2: coordinator.cycleProject(-1)
+                case 3: coordinator.cycleProject(1)
+                case 4: coordinator.handleInput(.letters("sa")); coordinator.handleInput(.submit)
+                default: coordinator.handleInput(.letters("snad"))
+                }
+                await coordinator.editTask?.value
+                guard let choice = overlay.debugChoice, choice.key == key, choice.previousTracker == origin.tracker,
+                      choice.options == [owner], choice.highlighted == nil, overlay.selectedLine == nil,
+                      coordinator.editTask == nil, await reads.sent == before, overlay.cancelTrackerChoice() else {
+                    return ["saved ticket changed tracker on action \(action) after \(manual ? "entry" : "hover")"]
+                }
+            }
+            // The resolver keeps an in-memory cache even with a fake
+            // transport. Exercise new reads for both sources of a pin.
+            let correction = String(number + 2), followUp = String(number + 3)
+            coordinator.handleInput(.paste(String(number + 1)))
+            coordinator.handleInput(.paste(correction))
+            guard let next = overlay.debugChoice, next.key == "SAND-" + correction, next.options == [owner],
+                  next.highlighted == nil, await reads.sent == before else { return ["lost saved tracker during correction"] }
+            next.answer(next.id, owner)
+            await coordinator.editTask?.value
+            let confirmedReads = before + [.issue(tracker: owner, key: next.key)]
+            guard overlay.selectedLine?.key == next.key, overlay.selectedLine?.source == owner.rawValue,
+                  await reads.sent == confirmedReads else { return ["missing confirmed correction \(correction)"] }
+            coordinator.closePinned()
+            coordinator.performManualLookup()
+            coordinator.handleInput(.paste(followUp))
+            await coordinator.editTask?.value
+            let followingKey = "SAND-" + followUp
+            guard overlay.selectedLine?.key == followingKey, overlay.selectedLine?.source == owner.rawValue,
+                  await reads.sent == confirmedReads + [.issue(tracker: owner, key: followingKey)] else {
+                return ["missing same-owner number \(followUp) after reopening"]
+            }
+            // Refresh again while the old prompt is open. It cannot
+            // authorize the new route or leave a retry behind.
+            coordinator.closePinned()
+            coordinator.performManualLookup()
+            let prior = await reads.sent
+            refresh([origin])
+            coordinator.handleInput(.paste(String(number + 4)))
+            guard let stale = overlay.debugChoice, stale.options == [origin.tracker],
+                  stale.highlighted == nil, await reads.sent == prior else { return ["missing reverse confirmation"] }
+            refresh([destination])
+            stale.answer(stale.id, origin.tracker)
+            await coordinator.editTask?.value
+            guard overlay.debugRetry == nil, overlay.selectedLine == nil,
+                  overlay.missedIssue?.tracker == nil, await reads.sent == prior else {
+                return ["a retired saved-ticket choice triggered a read or a retry"]
+            }
+        }
+        // A miss on a different project keeps the pin. Going back
+        // through that miss must still check the pin's original owner.
+        for (index, move) in moves.enumerated() {
+            let (origin, destination, legacy) = move
+            let miss = ProjectDescriptor(key: "MISSING", name: "Missing", aliases: [], tracker: origin.tracker)
+            for typing in [false, true] {
+                coordinator.closePinned()
+                let number = 810 + 2 * index + (typing ? 1 : 0)
+                let saved = PinnedTicketContext(project: "SAND", number: number)
+                saved.persist(defaults: defaults, verifiedBy: origin.tracker)
+                if legacy { defaults.set(destination.tracker.rawValue, forKey: "lastSeenTracker") }
+                refresh([destination, miss])
+                coordinator.performManualLookup()
+                let before = await reads.sent
+                coordinator.cycleProject(1)
+                await coordinator.editTask?.value
+                let expected = before + [.issue(tracker: origin.tracker, key: "MISSING-\(number)")]
+                guard overlay.missedIssue?.project == miss.key, overlay.missedIssue?.number == number,
+                      PinnedTicketContext.load(defaults: defaults) == saved, await reads.sent == expected else {
+                    return ["missing project detour did not preserve the pin"]
+                }
+                if typing { coordinator.handleInput(.letters("sand")); coordinator.handleInput(.submit) }
+                else { coordinator.cycleProject(-1) }
+                await coordinator.editTask?.value
+                guard let back = overlay.debugChoice, back.key == "SAND-\(number)", back.options == [destination.tracker],
+                      back.previousTracker == (legacy ? nil : origin.tracker), back.highlighted == nil,
+                      coordinator.editTask == nil, await reads.sent == expected, overlay.cancelTrackerChoice() else {
+                    return ["returning from a miss silently changed the saved tracker for \(number)"]
+                }
+            }
+        }
+        print("Saved tracker survived a miss and a return by project arrow or name in both directions")
+        coordinator.closePinned()
+        refresh([sand])
+        coordinator.performManualLookup()
+        let priorReads = await reads.sent
+        for stale in [nil, "ppm", "pma", ["ticket": "SAND-7", "tracker": "ppm"]] as [Any?] {
+            defaults.set(stale, forKey: "lastSeenTracker")
+            coordinator.handleInput(.paste("76"))
+            guard let choice = overlay.debugChoice, choice.options == [.ppm], choice.previousTracker == nil,
+                  choice.highlighted == nil, coordinator.editTask == nil, await reads.sent == priorReads,
+                  overlay.cancelTrackerChoice() else { return ["a legacy or unrelated tracker authorized a saved number"] }
+        }
+        coordinator.handleInput(.paste("SAND-77"))
+        await coordinator.editTask?.value
+        guard await reads.sent == priorReads + [.issue(tracker: .ppm, key: "SAND-77")],
+              overlay.selectedLine?.key == "SAND-77" else { return ["a saved tracker blocked an explicit key"] }
+        print("Reopened manual and hover tickets asked before changing trackers and preserved confirmed routing")
+        print("Project arrows and suggestions asked before switching the same ticket to a new tracker")
         print("Unrelated project guesses waited for Return and a transposition applied after 320 ms")
         print("Project preview refresh: 8 changed or missing routes, zero automatic reads, stable 320 ms pause")
         return []
@@ -1715,8 +1955,67 @@ enum LookupSourceLifecyclePolicy {
         card.pin()
         defer { card.hide() }
         let pin = PinnedTicketContext(project: "VIEW", number: 1)
-        pin.persist(defaults: defaults)
-        ResolutionContext.recordConfirmedTracker(.ppm, defaults: defaults)
+        pin.persist(defaults: defaults, verifiedBy: .ppm)
+        card.onInput = { [weak coordinator] in coordinator?.handleInput($0) }
+        for local in [true, false] {
+            for prefix in [false, true] {
+                coordinator.detection.toggle()
+                if prefix { coordinator.editState.rememberProject("NEXT", typedPrefix: "next") }
+                coordinator.handleInput(.digits("9"))
+                guard let timer = coordinator.editTask,
+                      card.debugInput == (prefix ? "NEXT-9" : "VIEW-9"),
+                      card.debugEditingKey(51), card.debugEditingKey(51, release: true),
+                      card.debugInput == nil, !card.acceptsEntrySpace(), coordinator.editTask == nil,
+                      coordinator.previewedNumber == nil, timer.isCancelled else {
+                    return ["last digit did not clear the visible draft and cancel its pause"]
+                }
+                if local {
+                    guard card.debugEditingKey(53) else { return ["card missed Escape"] }
+                } else { coordinator.escapeInspection() }
+                await timer.value
+                guard !coordinator.detection.enabled, !coordinator.editState.hasInput,
+                      coordinator.editState.appliedProject == nil, !coordinator.editState.canContinueWithHyphen,
+                      card.isSticky, card.isVisible, card.selectedLine == first, card.debugInput == nil,
+                      PinnedTicketContext.load(defaults: defaults) == pin else {
+                    return ["an erased number retained an interrupted project or disturbed the pin"]
+                }
+            }
+        }
+        coordinator.detection.toggle()
+        coordinator.handleInput(.digits("93"))
+        coordinator.handleInput(.backspace)
+        guard card.debugInput == "VIEW-9", card.debugEditingKey(53), card.debugEditingKey(53, repeated: true),
+              coordinator.detection.enabled, card.debugInput == nil, coordinator.editTask == nil else {
+            return ["Escape after a partial deletion did not clear just the draft"]
+        }
+        coordinator.escapeInspection()
+        guard !coordinator.detection.enabled else { return ["second Escape did not stop detection"] }
+        for miss in [true, false] {
+            coordinator.detection.toggle()
+            if miss {
+                card.showPinnedStatus("No verified match for OTHER-44",
+                                      miss: .init(project: "OTHER", number: 44, tracker: .pma))
+                coordinator.handleInput(.digits("9"))
+                guard card.debugInput == "OTHER-9" else { return ["missing correctable miss"] }
+            } else {
+                card.replacePinnedResults([first])
+                coordinator.resolveDirect(project: "NEXT", number: 7, explicitTracker: .pma, directory: directory)
+                coordinator.editState.rememberProject("NEXT", typedPrefix: "nex")
+                guard let pending = coordinator.editTask else { return ["missing project continuation"] }
+                coordinator.handleInput(.text("."))
+                guard pending.isCancelled else { return ["separator did not interrupt the project"] }
+            }
+            coordinator.handleInput(.backspace)
+            coordinator.escapeInspection()
+            coordinator.handleInput(.digits("7"))
+            guard !coordinator.detection.enabled, card.missedIssue == nil, card.debugInput == "VIEW-7",
+                  coordinator.previewedNumber?.project == "VIEW", !coordinator.editState.canContinueWithHyphen,
+                  PinnedTicketContext.load(defaults: defaults) == pin else {
+                return [miss ? "erased digit retained a miss" : "erased separator retained a project"]
+            }
+            coordinator.escapeInspection()
+        }
+        print("One Escape stopped detection after the final digit was erased and preserved the pin")
         for number in [1, 2] {
             coordinator.detection.toggle()
             coordinator.resolveDirect(project: "NEXT", number: number, explicitTracker: .pma, directory: directory)
@@ -2087,7 +2386,17 @@ enum LookupSourceLifecyclePolicy {
         coordinator.handleInput(.backspace)
         coordinator.leaveInput()
         guard coordinator.editState.appliedProject == nil else { return ["empty number retained a project on blur"] }
+        // Escape on an empty temporary card closes it. Reopen the same
+        // verified result for the subsequent shared-project input.
+        guard let last = overlay.selectedLine, last.key == "OTHER-50", !overlay.isSticky,
+              !coordinator.detection.enabled else { return ["missing temporary card after blur"] }
+        coordinator.detection.toggle()
         coordinator.handleInput(.escape)
+        guard !overlay.isVisible, !coordinator.detection.enabled, coordinator.editTask == nil,
+              !coordinator.editState.hasInput, await requests.sent == expected else {
+            return ["Escape after erasing all digits did not close the temporary card"]
+        }
+        overlay.showExploration([last], status: nil, near: center)
         coordinator.handleInput(.letters("shared"))
         coordinator.commitEditing(automatic: true)
         guard overlay.isChoosingTracker else { return ["shared prefix did not prompt"] }
@@ -2247,20 +2556,17 @@ enum LookupSourceLifecyclePolicy {
 
     func escapeInspection() {
         if overlay.cancelLookupReview() || overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
-        if editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft {
-            directGeneration += 1; resetEditing(); overlay.setInput(nil)
-        } else {
-            // A submitted ticket has no typing buffer. Stopping detection
-            // keeps a pin open, so retire the pending read explicitly.
-            if previewedNumber != nil, editTask != nil {
-                directGeneration += 1
-                resetEditing()
-                overlay.setInput(nil)
-            } else {
-                overlay.dismissMiss()
-            }
-            stopDetection()
-        }
+        let clearOnly = editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft
+        // An erased draft can still retain a project for corrections.
+        // Retire that destination even when the pin stays open, but keep a
+        // verified ticket's header unless there's a draft or pending read.
+        let pendingTicket = previewedNumber != nil && editTask != nil
+        directGeneration += 1
+        resetEditing()
+        if clearOnly || pendingTicket { overlay.setInput(nil) }
+        guard !clearOnly else { return }
+        overlay.dismissMiss()
+        stopDetection()
     }
 
     private func publishDetectionState(found: Bool = false, activity: String) {
@@ -2579,12 +2885,14 @@ enum LookupSourceLifecyclePolicy {
         guard let number = context.number else {
             showGuidance(.number); return
         }
-        let projects = ProjectDescriptor.selectable
+        let projects = ProjectDescriptor.known
         let tracker = overlay.selectedLine.flatMap { Tracker(rawValue: $0.source) } ?? overlay.missedIssue?.tracker
         guard let next = ProjectMatcher.cycle(direction, projects: projects, current: context.project, tracker: tracker) else {
             showGuidance(.noProjects); return
         }
-        resolveDirect(project: next.key, number: number)
+        // If the list wraps to the visible key after a change of owner,
+        // ask before sending that same ticket to the new tracker.
+        resolveDirect(project: next.key, number: number, cyclingProject: true)
     }
 
     private var inGitHubContext: Bool {
@@ -2610,7 +2918,8 @@ enum LookupSourceLifecyclePolicy {
 
     private func syncSelectionContext() {
         guard let (project, number) = overlay.selectedLine.flatMap({ Self.projectAndNumber(from: $0.key) }) else { return }
-        PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults)
+        let owner = continuingTracker(for: project)
+        PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults, verifiedBy: owner)
     }
 
     // Pinning and enabling detection reuse the card. Keep an unfinished
@@ -2711,6 +3020,21 @@ enum LookupSourceLifecyclePolicy {
         return Tracker(rawValue: line.source)
     }
 
+    // Previous ownership can only require a choice. It never picks an
+    // owner for a shared project or overrides a visible ticket or miss.
+    private func priorOwner(for project: String, reusingContext: Bool) -> (tracker: Tracker?, confirm: Bool) {
+        // A miss only supersedes the pin for the project it names.
+        if let miss = overlay.missedIssue, miss.project == project {
+            return (miss.tracker, miss.tracker == nil)
+        }
+        guard reusingContext, !inGitHubContext else { return (nil, false) }
+        if overlay.selectedLine != nil { return (continuingTracker(for: project), false) }
+        guard let pin = PinnedTicketContext.load(defaults: entryDefaults),
+              pin.project == project, pin.number != nil else { return (nil, false) }
+        let owner = pin.verifiedTracker(defaults: entryDefaults)
+        return (owner, owner == nil)
+    }
+
     private func previewEditing() {
         // An interrupted pending number still owns the next correction.
         // Release it on a project search or deleting the last actual digit.
@@ -2751,10 +3075,9 @@ enum LookupSourceLifecyclePolicy {
                 let directory = TrackerDirectory.shared
                 let current = editState.appliedProject == nil ? continuingTracker(for: project) : nil
                 let revision = directory.configuration.revision
-                let miss = overlay.missedIssue
-                let previous = miss?.project == project ? miss?.tracker : nil
-                let route = directory.manualRoute(for: project, continuing: current, afterMissOn: previous,
-                                                  confirmOwner: miss?.project == project && previous == nil, requireOwner: true)
+                let prior = priorOwner(for: project, reusingContext: true)
+                let route = directory.manualRoute(for: project, continuing: current, previousTracker: prior.tracker,
+                                                  confirmOwner: prior.confirm, requireOwner: true)
                 previewedNumber = NumberPreview(project: project, revision: revision, route: route)
             }
             let draft = "\(previewedNumber?.project ?? project)-\(value)"
@@ -2938,21 +3261,19 @@ enum LookupSourceLifecyclePolicy {
                                continuingNumber: Bool = false, bareNumber: Bool = false,
                                directory: TrackerDirectory = .shared,
                                retry: Bool = false, preview: TrackerDirectory.ProjectPreview? = nil,
-                               replacingProject: String? = nil) {
+                               replacingProject: String? = nil, cyclingProject: Bool = false) {
         let draft = bareNumber ? previewedNumber : nil
         resetEditing()
         directGeneration += 1
         let generation = directGeneration
         let key = "\(project)-\(number)"
         let current = continuingNumber ? continuingTracker(for: project) : nil
-        // A miss never verifies ownership. Do not silently redirect the
-        // next number if discovery has a different destination.
-        let miss = overlay.missedIssue
-        let previous = miss?.project == project ? miss?.tracker : nil
+        let prior = priorOwner(for: project, reusingContext: cyclingProject || bareNumber || preview != nil)
+        let previous = prior.tracker
         let revision = directory.configuration.revision
-        let confirmOwner = replacingProject != nil || (miss?.project == project && previous == nil)
+        let confirmOwner = replacingProject != nil || prior.confirm
         let route = explicitTracker.map(TrackerDirectory.ManualRoute.direct)
-            ?? directory.manualRoute(for: project, continuing: current, afterMissOn: previous,
+            ?? directory.manualRoute(for: project, continuing: current, previousTracker: previous,
                                      confirmOwner: confirmOwner, requireOwner: bareNumber)
         if let draft, replacingProject == nil, draft.revision != revision || draft.route != route {
             // Use the existing unselected confirmation, including its checks
@@ -2979,7 +3300,7 @@ enum LookupSourceLifecyclePolicy {
                 }
                 guard generation == directGeneration else { return }
                 guard options.contains(tracker), revision == directory.configuration.revision,
-                      directory.manualRoute(for: project, afterMissOn: previous, confirmOwner: confirmOwner,
+                      directory.manualRoute(for: project, previousTracker: previous, confirmOwner: confirmOwner,
                                             requireOwner: bareNumber) == route else {
                     invalidateDestination(project: project, number: number)
                     return
@@ -3045,8 +3366,7 @@ enum LookupSourceLifecyclePolicy {
                 if !retry { overlay.setInput(key) } // Retain the key without the pending cue.
                 if let line {
                     overlay.replacePinnedResults([line], selecting: line.key)
-                    PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults)
-                    ResolutionContext.recordConfirmedTracker(tracker, defaults: entryDefaults)
+                    PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults, verifiedBy: tracker)
                     activity.selected(line)
                 } else {
                     let target = "\(key) on \(tracker.rawValue)"
