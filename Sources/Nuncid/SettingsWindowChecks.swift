@@ -139,11 +139,50 @@ import SwiftUI
               linkRemoval.confirmation.action == "Remove Link", linkRemoval.confirmation.destructive,
               profileRemoval.confirmation.action == "Remove from Nuncid", profileRemoval.confirmation.destructive,
               SettingsConfirmation.resetDetection.action == "Restore Defaults" else { return false }
-        for request in [linkRemoval.confirmation, profileRemoval.confirmation, .resetDetection] {
+        for request in [linkRemoval.confirmation, profileRemoval.confirmation, .resetDetection,
+                        ScreenRecordingPermissionFlow.removalConfirmation] {
             guard await exercise(request, in: window) else { return false }
         }
         print("Settings profile removal and detection reset confirmation checks passed")
+        guard await checkApprovalPanels() else { return false }
+        window.makeKey()
+        print("Approval confirmation cancelled or accepted on Settings, helper and setup card")
         return directory.connections == [link]
+    }
+
+    /// Use the real panel windows, but only a counter as the sheet action.
+    /// Never follow System Settings or ask the OS for permission.
+    private static func checkApprovalPanels() async -> Bool {
+        func hasButton(_ view: NSView) -> Bool {
+            if let button = view as? NSButton, button.title == "Remove old approval…" {
+                return button.isEnabled && !button.isHiddenOrHasHiddenAncestor && button.window != nil
+            }
+            return view.subviews.contains(where: hasButton)
+        }
+        let flow = ScreenRecordingPermissionFlow(granted: true, appURL: nil)
+        flow.record(preflightGranted: true, access: .stale)
+        let request = ScreenRecordingPermissionFlow.removalConfirmation
+        let helper = PermissionHelperController(flow: flow)
+        guard let panel = helper.window, let content = panel.contentView else { return false }
+        NuncidWindowPlacement.center(panel)
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        guard await waitForWindow({ hasButton(content) }), await exercise(request, in: panel) else {
+            print("Approval helper confirmation failed")
+            return false
+        }
+        panel.orderOut(nil)
+        let card = OverlayController()
+        card.configurePermissionGuide(flow)
+        guard let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main else { return false }
+        card.showExploration([], status: nil, near: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
+        defer { card.hide() }
+        guard card.debugOnProbeDisplay, let window = card.debugPermissionWindow, let guide = window.contentView,
+              await waitForWindow({ hasButton(guide) }), await exercise(request, in: window) else {
+            print("Approval setup confirmation failed")
+            return false
+        }
+        return !flow.removingApproval && flow.access == .stale
     }
 
     private static func exercise(_ request: SettingsConfirmation, in window: NSWindow) async -> Bool {

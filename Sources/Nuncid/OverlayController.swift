@@ -1822,6 +1822,7 @@ private struct OverlayRootView: View {
     var debugTrackerFrame: CGRect { panel.frame }
     var debugVisibleStatus: String? { viewState.visibleStatus }
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
+    var debugPermissionWindow: NSWindow? { debugPermissionGuideVisible ? panel : nil }
     /// Exercise the real panel transitions with a private event source.
     func checkGlobalScroll(near point: CGPoint) -> [String] {
         guard windowDefaults !== UserDefaults.standard, !isVisible, removeGlobalScroll == nil,
@@ -2670,6 +2671,7 @@ private struct OverlayRootView: View {
         hide()
     }
     func hide() {
+        viewState.permissionFlow?.cancelRemoval(on: panel)
         hasGitHubEntry = false
         manualDefaults = nil
         heldSubmitKeys.removeAll()
@@ -2786,7 +2788,10 @@ private struct OverlayRootView: View {
             return event
         }
         if requiresPermissionGuide {
-            if event.window === panel, event.type == .keyDown, event.keyCode == 53 { onClose?(); return nil }
+            if event.window === panel, event.type == .keyDown, event.keyCode == 53 {
+                SettingsConfirmation.handleEscape(in: panel) { onClose?() }
+                return nil
+            }
             return event
         }
         if event.type == .scrollWheel {

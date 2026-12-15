@@ -127,8 +127,78 @@ import Darwin
         return []
     }
 
+    static func checkRemoval() -> [String] {
+        let session = ScreenSession(probe: { true })
+        final class Evidence {
+            var verdict = ScreenRecordingAccess.stale
+            var checks = 0
+
+            func windows() -> [ScreenCaptureWindowRecord] {
+                guard verdict != .unconfirmed else { return [] }
+                return [.init(ownerPID: 1, layer: 0, name: verdict == .ready ? .titled : .absent)]
+            }
+        }
+        let evidence = Evidence()
+        func staleFlow() -> ScreenRecordingPermissionFlow {
+            evidence.verdict = .stale
+            let flow = ScreenRecordingPermissionFlow(granted: true, appURL: nil)
+            flow.record(preflightGranted: true, access: .stale)
+            return flow
+        }
+        func request(_ flow: ScreenRecordingPermissionFlow) -> (() -> Bool)? {
+            flow.prepareRemoval(read: session.read, preflight: {
+                evidence.checks += 1
+                return evidence.verdict != .missing
+            }, windows: evidence.windows)
+        }
+        let read = session.read
+        func mayStart() -> Bool {
+            ScreenRecordingApprovalReset.stillStale(read: read,
+                preflight: { evidence.verdict != .missing }, windows: evidence.windows)
+        }
+        guard mayStart() else { return ["stale approval did not pass the final check"] }
+        for state in [ScreenRecordingAccess.ready, .unconfirmed, .missing] {
+            let before = staleFlow()
+            evidence.verdict = state
+            guard !mayStart(), request(before) == nil, !before.removingApproval, before.access == state else {
+                return ["outdated approval action reached the confirmation"]
+            }
+            let during = staleFlow()
+            guard let confirm = request(during), !during.removingApproval else { return ["removal skipped confirmation"] }
+            evidence.verdict = state
+            guard !confirm(), !during.removingApproval, during.access == state else {
+                return ["changed approval survived confirmation"]
+            }
+        }
+        for blocker in [ScreenSession.Blocker.locked, .asleep, .inactive] {
+            let flow = staleFlow()
+            guard let confirm = request(flow) else { return ["missing removal request"] }
+            let original = evidence.checks
+            session.set(blocker, active: true)
+            guard request(flow) == nil else { return ["unavailable desktop offered removal"] }
+            session.set(blocker, active: false)
+            guard !mayStart(), !confirm(), evidence.checks == original, !flow.removingApproval else {
+                return ["removal crossed a screen session"]
+            }
+        }
+        let flow = staleFlow()
+        guard !ScreenRecordingApprovalReset.stillStale(read: session.read, preflight: { true }, windows: {
+            session.set(.locked, active: true)
+            session.set(.locked, active: false)
+            return evidence.windows()
+        }) else { return ["a session change during the last sample allowed removal"] }
+        guard let old = request(flow) else { return ["missing approval request"] }
+        flow.record(preflightGranted: true, access: .ready)
+        flow.record(preflightGranted: true, access: .stale)
+        guard !old(), let prior = request(flow), let latest = request(flow), !prior(),
+              !flow.removingApproval, latest(), flow.removingApproval, !latest(), request(flow) == nil else {
+            return ["removal must require one current decision for one stale grant"]
+        }
+        return []
+    }
+
     static func run() -> [String] {
-        var failures = checkSession() + checkIdleAccess()
+        var failures = checkSession() + checkIdleAccess() + checkRemoval()
         func check(_ value: Bool, _ name: String) { if !value { failures.append(name) } }
         let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
         check(flow.needsGuidance, "denied permission gates detection")
@@ -235,7 +305,7 @@ import Darwin
         explicit.record(preflightGranted: true, access: .ready)
         explicit.applyLiveVerdict(.stale, preflightGranted: true, confirmStaleImmediately: true)
         check(explicit.access == .stale, "verify access commits one stale sample")
-        check(ScreenRecordingApprovalReset.arguments(bundleIdentifier: AppIdentity.bundleIdentifier) == ["reset", "ScreenCapture", AppIdentity.bundleIdentifier],
+        check(ScreenRecordingApprovalReset.arguments == ["reset", "ScreenCapture", AppIdentity.bundleIdentifier],
               "approval reset targets only this app's screen recording entry")
 #if DEBUG
         let point = NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation

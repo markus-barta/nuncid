@@ -68,18 +68,31 @@ enum ScreenRecordingApprovalReset {
     enum Outcome: Equatable, Sendable {
         case removed
         case failed
+        case cancelled
     }
 
-    static func arguments(bundleIdentifier: String) -> [String] {
-        ["reset", "ScreenCapture", bundleIdentifier]
+    static let arguments = ["reset", "ScreenCapture", AppIdentity.bundleIdentifier]
+
+    /// The detached worker may start after the evidence that authorized it
+    /// has changed. Check once more immediately before launching the process.
+    static func stillStale(read: ScreenSession.Read, preflight: () -> Bool,
+                           windows: () -> [ScreenCaptureWindowRecord]) -> Bool {
+        guard read.sample(preflight) == true, read.current else { return false }
+        let verdict = ScreenCaptureAccessPolicy.verdict(
+            preflightGranted: true, windows: windows(), ownPID: ProcessInfo.processInfo.processIdentifier)
+        return verdict == .stale && read.current
     }
 
-    static func run(bundleIdentifier: String) -> Outcome {
+    static func run(read: ScreenSession.Read) -> Outcome {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        process.arguments = arguments(bundleIdentifier: bundleIdentifier)
+        process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        guard AppRelaunch.bundleURL() != nil,
+              stillStale(read: read, preflight: CGPreflightScreenCaptureAccess,
+                         windows: ScreenCaptureAccessProbe.currentWindows) else { return .cancelled }
         do {
             try process.run()
             process.waitUntilExit()

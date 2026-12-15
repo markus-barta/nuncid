@@ -108,6 +108,11 @@ Motion is enabled. The app remains paused until permission is available after
 restart; settings and the installed app identity are preserved. A failed restart
 preparation leaves the current app open with an explanation.
 
+If macOS still lists Nuncid after an update but access no longer works, choose
+**Verify access** with another app’s window visible. **Remove old approval…**
+asks for confirmation and rechecks access before removing only Nuncid’s entry.
+You can then add the app again and restart it.
+
 <p align="center">
   <img src="docs/screenshots/permission-guide-261215070856.0.0.png" alt="Three steps to enable Screen Recording: open settings, drag Nuncid, restart" width="65%">
   <img src="docs/screenshots/permission-helper-261215070856.0.0.png" alt="Compact Nuncid app drag source beside System Settings" width="33%">
