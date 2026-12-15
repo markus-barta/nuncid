@@ -1659,7 +1659,7 @@ struct SettingsView: View {
                     .accessibilityValue("\(state.explorationPreferences.hoverMilliseconds) milliseconds")
                 }
                 Divider()
-                settingsRow("Parallel lookups", detail: "How many requests can run at once across your trackers.") {
+                settingsRow("Parallel lookups", detail: "Tickets, pull requests and runs share this limit.") {
                     Stepper(value: $state.explorationPreferences.parallelLookups, in: 1...5) {
                         Text("\(state.explorationPreferences.parallelLookups)").monospacedDigit()
                     }
