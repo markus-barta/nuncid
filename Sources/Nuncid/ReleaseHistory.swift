@@ -25,7 +25,7 @@ enum ReleaseHistory {
             version: "261215160013.0.0",
             isoDate: "2026-12-15",
             date: "15 December 2026",
-            theme: "Lookup privacy",
+            theme: "Privacy",
             headline: "Check where your lookup goes.",
             intro: "A custom GitHub CLI host could receive details from a github.com lookup. Nuncid now targets github.com and asks you to confirm an unclear destination.",
             items: [
