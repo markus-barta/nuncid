@@ -60,7 +60,7 @@ Markers ignore mouse input, do not animate, and remain excluded from screen capt
 
 ## Your shortcuts. Your card.
 
-**Already know the ticket key?** With detection off, right-click the menu icon and choose **Look Up a Ticket…**. Type a key such as `SAMPLE-42` and press Return, or paste a ticket link. Opening the card requires no Screen Recording access, starts no scan and leaves your clipboard alone. An existing pinned card keeps its contents. Turning on detection still requires Screen Recording.
+**Already know the ticket key?** With detection off, choose **Look Up a Ticket…** in Settings or right-click the menu icon and choose the same command. Type a key such as `SAMPLE-42` and press Return, or paste a ticket link. Opening the card requires no Screen Recording access, starts no scan and leaves your clipboard alone. An existing pinned card keeps its contents. Turning on detection still requires Screen Recording.
 
 **Can’t see the menu icon?** If Nuncid is running, open it again from Spotlight or Finder to bring Settings forward. The first launch stays quiet.
 
@@ -218,7 +218,7 @@ Default commands:
 | Command | Shortcut | Behavior |
 | --- | --- | --- |
 | Detection | `⌥Space` | Toggle detection ON/OFF; OFF preserves a pinned window. |
-| Pin / direct open | `⇧⌥Space` | Open pinned, pin the inspection window, focus it, or unpin it. |
+| Pin / direct open | `⇧⌥Space` | Pin, focus or unpin the card. Opening a new card this way starts detection or offers Screen Recording setup. |
 
 Both shortcuts are fully configurable. F1 through F20 work without modifiers; regular keys require a safe global modifier. The native recorder reports unsafe choices and conflicts directly in Settings.
 

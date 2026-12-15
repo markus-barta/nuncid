@@ -392,7 +392,9 @@ enum AutomatedWindowProbe {
     func debugPinFooterProbe(near: CGPoint) -> String { coordinator.debugPinFooterProbe(near: near) }
 #endif
 
-    func performManualLookup() {
+    static let manualLookupTitle = "Look Up a Ticket…"
+
+    @objc func performManualLookup() {
         coordinator.performManualLookup()
     }
 
@@ -1082,6 +1084,29 @@ private final class ShortcutRecorderButton: NSButton {
     }
 }
 
+private struct ManualLookupButton: NSViewRepresentable {
+    let state: AppState
+
+    // Route the accessibility press through the same AppKit target as a click.
+    final class Control: NSButton {
+        override func accessibilityPerformPress() -> Bool {
+            guard isEnabled, !isHiddenOrHasHiddenAncestor, let action, let target else { return false }
+            return sendAction(action, to: target)
+        }
+    }
+
+    func makeNSView(context: Context) -> Control {
+        let button = Control(title: AppState.manualLookupTitle, target: state, action: #selector(AppState.performManualLookup))
+        button.bezelStyle = .rounded
+        button.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.toolTip = "Type a key or paste a link without scanning your screen."
+        return button
+    }
+
+    func updateNSView(_ button: Control, context: Context) { button.target = state }
+}
+
 private struct ShortcutRecorder: NSViewRepresentable {
     @Binding var hotKey: HotKey?
     let forbiddenHotKey: HotKey?
@@ -1238,6 +1263,11 @@ struct SettingsView: View {
             .padding(.horizontal, 10)
 
             Spacer()
+            if !state.hoverScanningEnabled {
+                ManualLookupButton(state: state)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12)
+            }
             let installed = state.updater.installedRelease
             Button { state.openVersionHistory() } label: {
                 Label {
@@ -1370,7 +1400,9 @@ struct SettingsView: View {
     private var pinnedPage: some View {
         SettingsPage(title: "Pinned Card", subtitle: "Keep a result on screen and navigate without leaving your work.") {
             SettingsCard(padding: 0) {
-                shortcutRow(icon: "pin.fill", title: "Pin inspection", subtitle: "Open, focus, or unpin the inspection window.", hotKey: $state.pinHotKey, forbidden: state.inspectHotKey)
+                shortcutRow(icon: "pin.fill", title: "Pin inspection",
+                            subtitle: "Pin, focus or unpin. With no card open, this starts detection or opens Screen Recording setup.",
+                            hotKey: $state.pinHotKey, forbidden: state.inspectHotKey)
             }
             settingsFeedback
             SettingsCard {

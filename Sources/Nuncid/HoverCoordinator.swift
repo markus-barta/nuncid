@@ -1674,6 +1674,8 @@ enum LookupSourceLifecyclePolicy {
         snapshot["detectionEnabled"] = detection.enabled
         snapshot["waitingForTarget"] = menuTargetSelection != nil
         snapshot["pinned"] = overlay.isSticky
+        snapshot["manualLookupFocused"] = overlay.isSticky && overlay.isActive &&
+            !overlay.debugPermissionGuideVisible && overlay.debugOnProbeDisplay
         return snapshot
     }
 #endif

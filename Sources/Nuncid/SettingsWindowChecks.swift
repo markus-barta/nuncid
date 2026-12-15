@@ -22,6 +22,42 @@ import SwiftUI
             fputs("self-test failed: repeated reopen replaced Settings\n", stderr)
             Darwin.exit(1)
         }
+        // Press the native control in this window only, without system events
+        // or depending on macOS to expose a SwiftUI accessibility tree.
+        let restore = state.popupInteractionPreferences.restorePinned
+        guard let content = reopened.contentView,
+              await waitForWindow({ lookupButton(in: content) != nil }),
+              let lookup = lookupButton(in: content), !lookup.isHiddenOrHasHiddenAncestor,
+              lookup.title == "Look Up a Ticket…", lookup.isEnabled else {
+            fputs("self-test failed: Settings lookup button missing or disabled\n", stderr)
+            Darwin.exit(1)
+        }
+        guard lookup.accessibilityPerformPress() else {
+            fputs("self-test failed: Settings lookup did not accept a press\n", stderr)
+            Darwin.exit(1)
+        }
+        guard await waitForWindow({ state.explorationDebugSnapshot()["manualLookupFocused"] as? Bool == true }) else {
+            fputs("self-test failed: Settings did not focus the manual card\n", stderr)
+            Darwin.exit(1)
+        }
+        let report = state.explorationDebugSnapshot()
+        guard report["detectionEnabled"] as? Bool == false, report["active"] as? Bool == false,
+              report["workers"] as? Int == 0, report["remainingTiles"] as? Int == 0,
+              state.popupInteractionPreferences.restorePinned == restore, reopened.isVisible else {
+            fputs("self-test failed: manual lookup from Settings changed detection, a pin or Settings\n", stderr)
+            Darwin.exit(1)
+        }
+        state.checkProbeIsolation()
+        state.finishManualProbe()
+        lookup.performClick(nil)
+        guard await waitForWindow({ state.explorationDebugSnapshot()["manualLookupFocused"] as? Bool == true }),
+              !state.hoverScanningEnabled, state.popupInteractionPreferences.restorePinned == restore else {
+            fputs("self-test failed: clicking the Settings lookup button did not reopen manual entry\n", stderr)
+            Darwin.exit(1)
+        }
+        state.checkProbeIsolation()
+        state.finishManualProbe()
+        print("Settings manual lookup accessibility press and click passed")
         // A local probe must not animate a window to another display's Dock.
         if NuncidWindowPlacement.probeScreen == nil {
             reopened.miniaturize(nil)
@@ -63,6 +99,14 @@ import SwiftUI
         window.close()
         print("Nuncid settings startup and reopen checks passed")
         Darwin.exit(0)
+    }
+
+    private static func lookupButton(in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.action == #selector(AppState.performManualLookup) { return button }
+        for child in view.subviews {
+            if let button = lookupButton(in: child) { return button }
+        }
+        return nil
     }
 
     private static func settingsWindows() -> [NSWindow] {
