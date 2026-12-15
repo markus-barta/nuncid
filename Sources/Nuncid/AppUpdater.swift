@@ -323,13 +323,50 @@ enum SignedUpdatePolicy {
         developTimer?.invalidate()
         developTimer = nil
         guard developerMode, cadence == .developing, automaticallyDownloads, updater != nil else { return }
-        let timer = Timer(timeInterval: cadence.interval, repeats: true) { [weak self] _ in
-            DispatchQueue.main.async { self?.updater?.checkForUpdatesInBackground() }
+        startDevelopmentTimer { $0.updater?.checkForUpdatesInBackground() }
+        if checkNow { updater?.checkForUpdatesInBackground() }
+    }
+
+    private func startDevelopmentTimer(_ check: @escaping @MainActor (AppUpdater) -> Void) {
+        let timer = Timer(timeInterval: cadence.interval, repeats: true) { [weak self] fired in
+            DispatchQueue.main.async {
+                // Invalidation cannot recall work already on the main queue.
+                // Re-enabling checks creates a different timer.
+                guard let self, self.developTimer === fired, fired.isValid else { return }
+                check(self)
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         developTimer = timer
-        if checkNow { updater?.checkForUpdatesInBackground() }
     }
+
+#if DEBUG
+    static func checkDevelopmentTimer() async -> [String] {
+        let suite = "Nuncid.TimerChecks.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let driver = AppUpdater(startingUpdater: false, defaults: defaults)
+        driver.developerMode = true
+        driver.cadence = .developing
+        var checks: [String] = []
+        func fire(_ name: String) {
+            driver.startDevelopmentTimer { _ in checks.append(name) }
+            driver.developTimer?.fire()
+        }
+        defer { driver.developTimer?.invalidate() }
+        fire("disabled")
+        driver.automaticallyDownloads = false
+        driver.automaticallyDownloads = true
+        fire("rescheduled")
+        driver.cadence = .weekly
+        driver.cadence = .developing
+        fire("current")
+        await withCheckedContinuation { wait in DispatchQueue.main.async { wait.resume() } }
+        guard checks == ["current"] else { return ["stale or missing development update check"] }
+        print("Only the current development timer requested a check after disable and reschedule")
+        return []
+    }
+#endif
 
     /// The command comes from the rendered control. Never upgrade a check
     /// into a restart if staging finishes while a menu is open.
