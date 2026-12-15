@@ -1920,7 +1920,9 @@ struct SettingsView: View {
 enum SettingsInstruction {
     static func color(dark: Bool, increasedContrast: Bool) -> NSColor {
         if increasedContrast { return .labelColor }
-        return dark ? .secondaryLabelColor : NSColor.labelColor.withAlphaComponent(0.62)
+        // Applying alpha to labelColor would freeze the ambient AppKit
+        // appearance, which can differ from SwiftUI's requested scheme.
+        return dark ? .secondaryLabelColor : NSColor.black.withAlphaComponent(0.62)
     }
 }
 

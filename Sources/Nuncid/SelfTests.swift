@@ -631,9 +631,12 @@ private actor ResolverConcurrencyProbe {
             appearance.performAsCurrentDrawingAppearance {
                 let stronger = SettingsInstruction.color(dark: dark, increasedContrast: true)
                 let regular = SettingsInstruction.color(dark: dark, increasedContrast: false)
-                guard stronger == NSColor.labelColor,
-                      dark ? regular == NSColor.secondaryLabelColor :
-                        regular.alphaComponent >= 0.6 && regular.alphaComponent < stronger.alphaComponent else {
+                // Request light text even when the drawing appearance is dark.
+                let light = SettingsInstruction.color(dark: false, increasedContrast: false)
+                guard let rgb = light.usingColorSpace(.sRGB),
+                      rgb.redComponent < 0.01, rgb.greenComponent < 0.01, rgb.blueComponent < 0.01,
+                      rgb.alphaComponent >= 0.6, rgb.alphaComponent < stronger.alphaComponent,
+                      stronger == NSColor.labelColor, regular == (dark ? NSColor.secondaryLabelColor : light) else {
                     fputs("self-test failed: adaptive Settings instructions\n", stderr); exit(1)
                 }
             }
