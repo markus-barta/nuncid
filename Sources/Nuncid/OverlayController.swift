@@ -791,6 +791,7 @@ private struct TrackerChoiceView: View {
     private struct Reveal: Equatable, PreferenceKey {
         let index: Int
         let requested: Bool
+        let viewport: CGSize
 
         static var defaultValue: Reveal? { nil }
         static func reduce(value: inout Reveal?, nextValue: () -> Reveal?) {
@@ -902,17 +903,20 @@ private struct TrackerChoiceView: View {
                     }
                 }
                 .measureForCardProbe("choiceList")
-                // A key can arrive before the list first appears. Publish
-                // the selection only once the viewport has a usable size.
+                // Up can arrive before the list settles. Reveal for the
+                // actual viewport size, never for a change in scroll offset.
                 .background {
                     GeometryReader { viewport in
                         if let index = choice.highlighted, viewport.size.width > 0, viewport.size.height > 0 {
-                            Color.clear.preference(key: Reveal.self, value: Reveal(index: index, requested: choice.reveal))
+                            let target = Reveal(index: index, requested: choice.reveal, viewport: viewport.size)
+                            Color.clear.preference(key: Reveal.self, value: target)
                         }
                     }
                 }
                 .onPreferenceChange(Reveal.self) { target in
-                    guard let target, !choice.selection.isVisible(target.index) else { return }
+                    // AppKit can still report visibility for the previous
+                    // frame here. Check it at Return, after layout.
+                    guard let target else { return }
                     reader.scrollTo(target.index)
                 }
             }
@@ -2387,6 +2391,27 @@ private struct OverlayRootView: View {
             return ["a replaced tracker choice answered the wrong row"]
         }
         print("Early Up revealed the last tracker and a replacement confirmed only its own visible row")
+        // A first layout can fit the whole list. Shrinking it after Up
+        // changes neither the chosen index nor the Return request.
+        replies.removeAll()
+        guard debugOnProbeDisplay, let screen = NuncidWindowPlacement.probeScreen ?? panel.screen else {
+            return ["missing tracker display"]
+        }
+        func resize(_ height: CGFloat) -> Bool {
+            let size = CGSize(width: 300, height: height)
+            let origin = PanelPlacement.clamped(origin: panel.frame.origin, size: size, visibleFrame: screen.visibleFrame)
+            let frame = CGRect(origin: origin, size: size)
+            guard screen.visibleFrame.contains(frame) else { return false }
+            panel.setFrame(frame, display: true)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            return debugOnProbeDisplay && panel.frame.size == size
+        }
+        guard resize(198), present(), debugChoiceKey(126), let resized = debugChoice,
+              await visible(resized, 2) else { return ["missing last tracker before resizing"] }
+        guard resize(131), await visible(resized, 2) else { return ["shrinking the list hid the last tracker"] }
+        guard resize(130), await visible(resized, 2) else { return ["one-point change clipped the last tracker"] }
+        guard cancelTrackerChoice(), replies.isEmpty else { return ["resize confirmed a tracker"] }
+        print("Tracker selection stayed fully visible through compact and one-point resizes")
         return []
     }
 
