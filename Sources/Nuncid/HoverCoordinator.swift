@@ -15,7 +15,7 @@ struct LookupSourceSnapshot: Equatable {
 #if DEBUG
         captureCount += 1
 #endif
-        guard let application = NSWorkspace.shared.frontmostApplication else { return nil }
+        guard ScreenSession.shared.available, let application = NSWorkspace.shared.frontmostApplication else { return nil }
         let processIdentifier = application.processIdentifier
         let window = windowInfo(for: processIdentifier)
         return LookupSourceSnapshot(
@@ -69,9 +69,9 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
-    func updatePointer(detection: DetectionMode, pinned: Bool, anchors: Bool, fading: Bool,
+    func updatePointer(detection: DetectionMode, pinned: Bool, anchors: Bool, fading: Bool, paused: Bool = false,
                        tick: @escaping @MainActor () -> Void) {
-        guard detection.enabled || (pinned && (anchors || fading)) else {
+        guard !paused, detection.enabled || (pinned && (anchors || fading)) else {
             pointer?.invalidate()
             pointer = nil
             return
@@ -140,6 +140,9 @@ enum LookupSourceLifecyclePolicy {
     private var detection = DetectionMode()
     private var detectionOrigin = NSEvent.mouseLocation
     private let timers = InspectionTimers()
+    private var screenObserver: ScreenSessionObserver?
+    private var screenPaused = false
+    private var needsLaunchRefresh = true
     private let entryDefaults: UserDefaults
     private let activity: InspectionActivity
     private var editState = PinnedEditState()
@@ -166,7 +169,7 @@ enum LookupSourceLifecyclePolicy {
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
         overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         connectNavigation()
-        exploration.onPauseRequested = { [weak self] in self?.publishDetectionState(activity: "Detection paused · Waiting for capture access/display") }
+        exploration.onPauseRequested = { [weak self] reason in self?.pauseScreen(reason) }
         overlay.onTogglePin = { [weak self] in self?.togglePinFromOverlay() }
         overlay.onScrollActivityChange = { [weak self] in self?.updatePointerTimer() }
         overlay.onPinStateChange = { [weak self] pinned in
@@ -223,7 +226,10 @@ enum LookupSourceLifecyclePolicy {
         // Do not start profile discovery, permission polling, or pin restoration.
         guard !AutomatedWindowProbe.active else { return }
 #endif
-        Task { await TrackerDiscovery.shared.refresh() }
+        screenObserver = ScreenSessionObserver(session: .shared) { [weak self] pause in
+            if pause { self?.pauseScreen() } else { self?.checkPermission() }
+        }
+        checkPermission()
         timers.startPermissionChecks { [weak self] in self?.checkPermission() }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -1456,6 +1462,17 @@ enum LookupSourceLifecyclePolicy {
         update(pinned: false)
         guard pointer === timers.pointer else { return ["unpinning while detecting should keep the existing timer"] }
         pointer.fire()
+        timers.updatePointer(detection: detection, pinned: true, anchors: true, fading: true, paused: true) { ticks += 1 }
+        checks = 0
+        for step in 1...1200 {
+            timers.pointer?.fire()
+            if step.isMultiple(of: 20) { permission.fire() }
+        }
+        guard !pointer.isValid, timers.pointer == nil, ticks == 2, checks == 60, detection.enabled else {
+            return ["paused desktop retried pointer work or forgot detection intent"]
+        }
+        update(pinned: false)
+        guard timers.pointer != nil else { return ["an unlocked desktop must resume armed detection"] }
         detection.stop()
         update(pinned: false)
         guard !pointer.isValid, timers.pointer == nil, permission.isValid else { return ["idle pointer timer still running"] }
@@ -1564,8 +1581,7 @@ enum LookupSourceLifecyclePolicy {
         directGeneration += 1
         resetEditing()
         if !overlay.isVisible { overlay.showExploration([], status: "Detection on · Point at an ID", near: point) }
-        publishDetectionState(activity: "Detection on · Point at an ID")
-        if waitForTarget || !eligibleDetectionTarget(point) { armDetectionTarget() }
+        if screenPaused || waitForTarget || !eligibleDetectionTarget(point) { armDetectionTarget() }
         else { resumeDetectionIfAvailable() }
         if appState?.canDetect != true { appState?.requestScreenRecording() }
     }
@@ -1575,6 +1591,9 @@ enum LookupSourceLifecyclePolicy {
         menuTargetGeneration += 1
         let generation = menuTargetGeneration
         menuTargetSelection = MenuBarTargetSelection(now: Date(), expires: false)
+        // This is also the recovery path if the original display went away.
+        publishDetectionState(activity: screenPaused ? ExplorationSession.Pause.desktop.rawValue :
+            (appState?.permissionFlow.targetActivity ?? "Detection on · Point at an ID"))
         // Mouse-only, passive observation: never swallow a target-app click or
         // request keyboard monitoring. Dwell works even without this monitor.
         menuTargetClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
@@ -1603,22 +1622,27 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func resumeDetectionIfAvailable() {
-        guard detection.enabled, !exploration.automaticEnabled, menuTargetSelection == nil else { return }
+        guard detection.enabled, !screenPaused, !exploration.automaticEnabled, menuTargetSelection == nil else { return }
         guard appState?.canDetect == true else {
             publishDetectionState(activity: appState?.permissionFlow.pausedActivity(detectionEnabled: true)
                 ?? "Detection paused · Screen Recording required")
             return
         }
-        if !NSScreen.screens.contains(where: { $0.frame.contains(detectionOrigin) }) {
-            detectionOrigin = NSEvent.mouseLocation
-            if !eligibleDetectionTarget(detectionOrigin) { armDetectionTarget(); return }
+        let visible = NSScreen.screens.contains { $0.frame.contains(detectionOrigin) && ExplorationSession.displayIsAwake($0) }
+        guard let target = MenuBarTargetSelection.resumeTarget(origin: detectionOrigin, visible: visible,
+            pointer: NSEvent.mouseLocation, eligible: eligibleDetectionTarget) else {
+            armDetectionTarget()
+            return
         }
-        exploration.start(at: detectionOrigin)
-        if !exploration.automaticEnabled { publishDetectionState(activity: "Detection paused · Display unavailable") }
+        detectionOrigin = target
+        exploration.start(at: target)
+        if !exploration.automaticEnabled, !screenPaused {
+            publishDetectionState(activity: ExplorationSession.Pause.display.rawValue)
+        }
     }
 
     private func advanceMenuTargetSelection(at position: CGPoint, clicked: Bool = false) -> Bool {
-        guard var selection = menuTargetSelection else { return false }
+        guard !screenPaused, var selection = menuTargetSelection else { return false }
         let decision = selection.update(position: position, eligible: eligibleDetectionTarget(position),
                                         now: Date(), clicked: clicked,
                                         permissionGranted: appState?.canDetect == true)
@@ -1674,11 +1698,40 @@ enum LookupSourceLifecyclePolicy {
         if !detection.enabled { performInspectCommand() }
     }
 
+    private func pauseScreen(_ reason: ExplorationSession.Pause = .desktop) {
+        guard !screenPaused else { return }
+        screenPaused = true
+        // Never credit time spent locked toward a pending target.
+        menuTargetSelection?.resetDwell()
+        if exploration.automaticEnabled || exploration.hasSourceAnchors {
+            exploration.suspend(clearAnchors: true)
+        }
+        updatePointerTimer()
+        if detection.enabled { publishDetectionState(activity: reason.rawValue) }
+    }
+
     private func checkPermission() {
+        guard ScreenSession.shared.available else { pauseScreen(); return }
+        let resuming = screenPaused
+        screenPaused = false
+        if needsLaunchRefresh {
+            needsLaunchRefresh = false
+            Task {
+                guard ScreenSession.shared.available else { return }
+                _ = await TrackerDiscovery.shared.refresh()
+            }
+        }
         let couldDetect = appState?.canDetect == true
         appState?.refreshScreenRecordingAccess()
-        if couldDetect, appState?.canDetect != true {
-            exploration.suspend(clearAnchors: true)
+        if resuming { updatePointerTimer() }
+        let canDetect = appState?.canDetect == true
+        guard resuming || couldDetect != canDetect else { return }
+        if couldDetect && !canDetect { exploration.suspend(clearAnchors: true) }
+        if detection.enabled, menuTargetSelection != nil, let flow = appState?.permissionFlow {
+            publishDetectionState(activity: flow.targetActivity)
+        } else if canDetect {
+            resumeDetectionIfAvailable()
+        } else if detection.enabled {
             publishDetectionState(activity: appState?.permissionFlow.pausedActivity(detectionEnabled: detection.enabled)
                 ?? "Detection paused · Screen Recording required")
         }
@@ -1686,12 +1739,13 @@ enum LookupSourceLifecyclePolicy {
 
     private func updatePointerTimer(pinned: Bool? = nil) {
         timers.updatePointer(detection: detection, pinned: pinned ?? overlay.isSticky,
-                             anchors: exploration.hasSourceAnchors, fading: overlay.hasScrollDeadline) { [weak self] in
+                             anchors: exploration.hasSourceAnchors, fading: overlay.hasScrollDeadline, paused: screenPaused) { [weak self] in
             self?.tick()
         }
     }
 
     private func tick() {
+        guard !screenPaused else { return }
         overlay.updatePointerPresentation()
         if !detection.enabled {
             // An external event may have retired the last source marker.

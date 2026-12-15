@@ -156,14 +156,15 @@ actor TicketResolver {
     }
 
     /// Return the original expiry with the exact result, even on a shared or persisted hit.
-    func resolveWithExpiry(_ spec: CandidateSpec) async -> (line: TicketLine, expiresAt: Date)? {
+    func resolveWithExpiry(_ spec: CandidateSpec, screenRead: ScreenSession.Read? = nil) async -> (line: TicketLine, expiresAt: Date)? {
         applyPendingClear()
-        guard let entry = await resolveEntry(spec, generation: cacheGeneration),
+        guard screenRead?.current != false,
+              let entry = await resolveEntry(spec, generation: cacheGeneration, screenRead: screenRead),
               let line = entry.line else { return nil }
         return (line, entry.expiresAt(key: spec.cacheKey))
     }
 
-    private func resolveEntry(_ spec: CandidateSpec, generation: Int) async -> CacheEntry? {
+    private func resolveEntry(_ spec: CandidateSpec, generation: Int, screenRead: ScreenSession.Read? = nil) async -> CacheEntry? {
         guard generation == cacheGeneration, !Task.isCancelled else { return nil }
         if lookupForTesting == nil, case let .issue(tracker, _) = spec,
            !TrackerDirectory.shared.connections.contains(where: { $0.tracker == tracker }) { return nil }
@@ -183,7 +184,7 @@ actor TicketResolver {
         await TrackerReadBudget.shared.configure(ExplorationPreferences.load().parallelLookups)
         guard await TrackerReadBudget.shared.acquire() else { return nil }
         defer { Task { await TrackerReadBudget.shared.release() } }
-        guard generation == cacheGeneration, !Task.isCancelled else { return nil }
+        guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false else { return nil }
         let line: TicketLine?
         if let lookupForTesting { line = await lookupForTesting(spec) }
         else {
@@ -200,7 +201,7 @@ actor TicketResolver {
             }
         }
         // Cancellation is not a negative lookup and must never poison the miss cache.
-        guard generation == cacheGeneration, !Task.isCancelled else { return nil }
+        guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false else { return nil }
         remember(line, for: key)
         return cache[key]
     }
@@ -522,7 +523,39 @@ actor TicketResolver {
         return result == fresh && cache[spec.cacheKey]?.line == fresh
     }
 
+    static func checkScreenPause() async -> [String] {
+        actor Fixture {
+            private(set) var count = 0
+            func lookup(_ screen: ScreenSession) -> TicketLine {
+                count += 1
+                if count == 1 {
+                    screen.set(.locked, active: true)
+                    screen.set(.locked, active: false)
+                }
+                return TicketLine(key: "TEST-42", state: "open", title: "Synthetic", source: "ppm")
+            }
+        }
+        let calls = Fixture()
+        let screen = ScreenSession(probe: { true })
+        let resolver = TicketResolver(lookupForTesting: { _ in await calls.lookup(screen) })
+        let spec = CandidateSpec.issue(tracker: .ppm, key: "TEST-42")
+        screen.set(.locked, active: true)
+        guard await resolver.resolveWithExpiry(spec, screenRead: screen.read) == nil,
+              await calls.count == 0 else { return ["a locked session sent a screen lookup"] }
+        screen.set(.locked, active: false)
+        guard await resolver.resolveWithExpiry(spec, screenRead: screen.read) == nil,
+              await calls.count == 1, await resolver.cache.isEmpty else { return ["a stale reply escaped a lock cycle"] }
+        guard await resolver.resolveWithExpiry(spec, screenRead: screen.read) != nil,
+              await calls.count == 2 else { return ["fresh screen requests did not resume"] }
+        screen.set(.inactive, active: true)
+        guard await resolver.resolveWithExpiry(spec, screenRead: screen.read) == nil,
+              await resolver.resolve(spec) != nil else { return ["session pause changed the independent manual path"] }
+        return []
+    }
+
     static func checkCachePersistence() async -> [String] {
+        let sessionFailures = await checkScreenPause()
+        guard sessionFailures.isEmpty else { return sessionFailures }
         let suite = "NuncidSelfTests.Cache.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { return ["isolated cache unavailable"] }
         defer { defaults.removePersistentDomain(forName: suite) }

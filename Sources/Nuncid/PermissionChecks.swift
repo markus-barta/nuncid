@@ -3,8 +3,66 @@ import Combine
 import Darwin
 
 @MainActor enum PermissionChecks {
+    static func checkSession() -> [String] {
+        let console = kCGSessionOnConsoleKey as String, login = kCGSessionLoginDoneKey as String
+        let locked = "CGSSessionScreenIsLocked"
+        let active = [console: true, login: true]
+        guard !ScreenSession.permits(nil), !ScreenSession.permits([:]),
+              !ScreenSession.permits([console: true]), !ScreenSession.permits([login: true]),
+              !ScreenSession.permits([console: false, login: true]),
+              !ScreenSession.permits([console: true, login: false]),
+              !ScreenSession.permits([console: true, login: true, locked: "false"]),
+              !ScreenSession.permits([console: true, login: true, locked: true]),
+              ScreenSession.permits(active), ScreenSession.permits([console: true, login: true, locked: false])
+        else { return ["desktop availability cannot be inferred from login alone"] }
+        let session = ScreenSession(probe: { true })
+        let before = session.read
+        session.set(.locked, active: true)
+        session.set(.asleep, active: true)
+        session.set(.inactive, active: true)
+        let during = session.read
+        var captures = 0, titles = 0
+        for pause in [ScreenSession.Blocker.asleep, .inactive, .locked] {
+            for _ in 0..<400 {
+                _ = session.read.sample { captures += 1; return true }
+                _ = session.read.sample { titles += 1; return true }
+            }
+            session.set(pause, active: false)
+        }
+        let unavailable = ScreenSession(probe: { false })
+        unavailable.set(.locked, active: false)
+        guard captures == 0, titles == 0, !before.current, !during.current,
+              session.available, !unavailable.available else {
+            return ["a notification alone unlocked capture, title sampling or an old read"]
+        }
+        let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
+        guard flow.targetActivity == "Detection paused · Screen Recording required" else {
+            return ["armed detection lost the reason for the pause after unlock"]
+        }
+        flow.record(preflightGranted: true, access: .ready)
+        let detached = CGPoint(x: -100, y: 200)
+        let pointer = CGPoint(x: 50, y: 100)
+        guard MenuBarTargetSelection.resumeTarget(origin: detached, visible: false,
+                                                 pointer: pointer, eligible: { _ in false }) == nil,
+              flow.targetActivity == "Detection on · Point at an ID",
+              MenuBarTargetSelection.resumeTarget(origin: detached, visible: false,
+                                                 pointer: pointer, eligible: { _ in true }) == pointer,
+              MenuBarTargetSelection.resumeTarget(origin: detached, visible: true,
+                                                 pointer: pointer, eligible: { _ in false }) == detached
+        else { return ["resuming after a display change missed the armed state or chose an invalid target"] }
+        let now = Date()
+        var waiting = MenuBarTargetSelection(now: now, expires: false)
+        _ = waiting.update(position: .zero, eligible: true, now: now)
+        waiting.resetDwell()
+        guard flow.targetActivity == "Detection on · Point at an ID",
+              waiting.update(position: .zero, eligible: true, now: now.addingTimeInterval(60)) == .waiting,
+              waiting.update(position: .zero, eligible: true, now: now.addingTimeInterval(61)) == .scan(.zero)
+        else { return ["armed detection stayed paused or used a pre-lock dwell after unlock"] }
+        return []
+    }
+
     static func run() -> [String] {
-        var failures: [String] = []
+        var failures = checkSession()
         func check(_ value: Bool, _ name: String) { if !value { failures.append(name) } }
         let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
         check(flow.needsGuidance, "denied permission gates detection")

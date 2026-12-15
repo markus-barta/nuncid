@@ -111,12 +111,18 @@ private final class ExplorationMarkerView: NSView {
 /// Owns one explicit exploration session. Geometry and lookup lifetimes are
 /// separate: scrolling discards screen coordinates, not useful resolver work.
 @MainActor final class ExplorationSession {
+    private let screen: ScreenSession
     private let ocr: ScreenOCR
     private let resolver: TicketResolver
     private let planner: TicketEvidencePlanner
     private let overlay: OverlayController
     var onStateChange: ((Bool, Bool, String) -> Void)?
-    var onPauseRequested: (() -> Void)?
+    enum Pause: String {
+        case desktop = "Detection paused · Waiting for desktop access"
+        case capture = "Detection paused · Waiting for capture access"
+        case display = "Detection paused · Display unavailable"
+    }
+    var onPauseRequested: ((Pause) -> Void)?
     var onSelectionClaimed: (() -> Void)?
     private(set) var isActive = false
     private(set) var automaticEnabled = false
@@ -162,14 +168,28 @@ private final class ExplorationMarkerView: NSView {
     private var markerAppearanceObserver: NSObjectProtocol?
     private var markerSurfaces: [UInt32: ExplorationMarkerSurface] = [:]
 
-    init(ocr: ScreenOCR, resolver: TicketResolver, planner: TicketEvidencePlanner, overlay: OverlayController) {
+    init(ocr: ScreenOCR, resolver: TicketResolver, planner: TicketEvidencePlanner, overlay: OverlayController,
+         screen: ScreenSession = .shared) {
+        self.screen = screen
         self.ocr = ocr; self.resolver = resolver; self.planner = planner; self.overlay = overlay
     }
 
+    private func mayContinue(_ read: ScreenSession.Read) -> Bool {
+        guard read.current else {
+            suspend(clearAnchors: true)
+            // An obsolete completion after unlock must not pause a fresh desktop.
+            if !screen.available { onPauseRequested?(.desktop) }
+            return false
+        }
+        return true
+    }
+
     func start(at point: CGPoint) {
-        Task { await TrackerDiscovery.shared.refresh() }
+        guard mayContinue(screen.read) else { return }
         let current = Self.currentDisplays()
-        guard CGPreflightScreenCaptureAccess(), let first = ExplorationPolicy.orderedDisplays(current, around: point).first else { return }
+        guard CGPreflightScreenCaptureAccess(), let first = ExplorationPolicy.orderedDisplays(current, around: point).first else {
+            suspend(clearAnchors: true); onPauseRequested?(current.isEmpty ? .display : .capture); return
+        }
         let point = current.contains(where: { $0.frame.contains(point) }) ? point : CGPoint(x: first.content.midX, y: first.content.midY)
         focus = point
         lastHoverPoint = point
@@ -259,7 +279,10 @@ private final class ExplorationMarkerView: NSView {
 #endif
         let currentDisplays = Self.currentDisplays()
         guard CGPreflightScreenCaptureAccess(), !currentDisplays.isEmpty else {
-            if automaticEnabled || !occurrences.isEmpty { suspend(clearAnchors: true); onPauseRequested?() }
+            if automaticEnabled || !occurrences.isEmpty {
+                suspend(clearAnchors: true)
+                onPauseRequested?(currentDisplays.isEmpty ? .display : .capture)
+            }
             return
         }
         if currentDisplays != displays {
@@ -445,6 +468,7 @@ private final class ExplorationMarkerView: NSView {
             guard let job = jobs[id] else { continue }
             jobs[id]?.outcome = .resolving
             let generation = sessionGeneration
+            let read = screen.read
             workers[id] = Task { [weak self] in
                 guard let self else { return }
                 var lines: [TicketLine] = []
@@ -454,7 +478,7 @@ private final class ExplorationMarkerView: NSView {
                 // still serves any fresh siblings without launching another read.
                 for spec in job.matches.isEmpty ? job.specs : job.matches {
                     guard !Task.isCancelled else { return }
-                    if let result = await resolver.resolveWithExpiry(spec) {
+                    if let result = await resolver.resolveWithExpiry(spec, screenRead: read) {
                         let line = result.line
                         matches.append(spec)
                         expiry = min(expiry ?? .distantFuture, result.expiresAt)
@@ -463,7 +487,7 @@ private final class ExplorationMarkerView: NSView {
                             detail: line.detail, destination: line.destination, identity: line.id))
                     }
                 }
-                guard !Task.isCancelled, isActive, generation == sessionGeneration else { return }
+                guard !Task.isCancelled, isActive, generation == sessionGeneration, mayContinue(read) else { return }
                 jobs[id]?.lines = lines
                 // A temporary failure on one verified route must not remove it
                 // from future revisits. A full miss allows explicit retry of all.
@@ -521,7 +545,7 @@ private final class ExplorationMarkerView: NSView {
 
     private func retrySlowRead() {
         guard CGPreflightScreenCaptureAccess() else {
-            suspend(clearAnchors: true); onPauseRequested?(); return
+            suspend(clearAnchors: true); onPauseRequested?(.capture); return
         }
         if let point = scanPointer() { focus = point }
         refresh(useCurrentPointer: false, retried: true)
@@ -531,7 +555,7 @@ private final class ExplorationMarkerView: NSView {
         guard isActive, automaticEnabled else { return }
         displays = Self.currentDisplays()
         guard !displays.isEmpty else {
-            suspend(clearAnchors: true); onPauseRequested?(); return
+            suspend(clearAnchors: true); onPauseRequested?(.display); return
         }
         cancelDiscovery()
         if !occurrences.isEmpty { previousNavigationIDs = visibleJobIDs() }
@@ -547,9 +571,10 @@ private final class ExplorationMarkerView: NSView {
         rememberSource(preferences: .load())
         tiles.reset(displays: displays, focus: focus, pointer: useCurrentPointer ? scanPointer() : nil)
         let generation = geometryGeneration
+        let read = screen.read
         onStateChange?(true, selected.flatMap { jobs[$0]?.outcome } == .matched, "Exploring outward from pointer…")
         discovery = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, generation == geometryGeneration, mayContinue(read) else { return }
             var contextReads = Set<String>()
             // At most one mixed tile can wait on catalog I/O while we scan
             // ahead. Keep the existing single OCR pass per tile.
@@ -569,19 +594,22 @@ private final class ExplorationMarkerView: NSView {
                     do { try await Task.sleep(until: nextStart, clock: .continuous) } catch { return }
                 }
                 guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
+                guard mayContinue(read) else { return }
                 guard let tile = tiles.next(near: scanPointer()) else { break }
                 guard let capture = tile.display.capturePlan(for: tile.bounds) else { continue }
                 readStarted = .now
                 let observation = DeveloperObservation()
                 let windows = ScreenContextGeometry.windows(for: capture)
-                let (started, recognized) = await ocr.recognizeFragments(plan: capture)
-                guard acceptRead(generation: generation, retried: retried, retry: retrySlowRead) else { return }
+                let (started, recognized) = await ocr.recognizeFragments(plan: capture, read: read)
+                guard !Task.isCancelled, generation == geometryGeneration, mayContinue(read),
+                      acceptRead(generation: generation, retried: retried, retry: retrySlowRead) else { return }
                 let captureBounds = capture.appKitRect(forQuartz: capture.rect)
                 let (fragments, input) = ScreenContextGeometry.visibleText(
                     recognized, in: captureBounds, windows: windows, blockers: ownWindowFrames)
                 let references = await planner.classifyScreen(input)
-                guard !Task.isCancelled, generation == geometryGeneration else { return }
+                guard !Task.isCancelled, generation == geometryGeneration, mayContinue(read) else { return }
                 deferred = await scheduleReferences(references, input: input, generation: generation, previous: deferred) { [self] ready, phase in
+                    guard self.mayContinue(read) else { return }
                     self.publish(ready, phase: phase, observation: observation, fragments: fragments, tile: tile, windows: windows,
                                  captureBounds: captureBounds, contextReads: &contextReads)
                 }
@@ -606,7 +634,11 @@ private final class ExplorationMarkerView: NSView {
                                     catalog: TrackerDiscovery = .shared) -> Task<Void, Never>? {
         guard !directory.connections.isEmpty else { return nil }
         let needsRoutes = directory.projects.isEmpty
-        let refresh = Task { _ = await catalog.refresh() }
+        let read = screen.read
+        let refresh = Task {
+            guard !Task.isCancelled, read.current else { return }
+            _ = await catalog.refresh()
+        }
         return needsRoutes ? refresh : nil
     }
 
@@ -618,6 +650,7 @@ private final class ExplorationMarkerView: NSView {
                                     generation: Int, previous: Task<Void, Never>?,
                                     catalog: TrackerDiscovery = .shared,
                                     publish: @escaping @MainActor ([ClassifiedScreenReference], TilePhase) -> Void) async -> Task<Void, Never>? {
+        let read = screen.read
         let batch = ExplorationReferenceBatch(references)
         guard previous != nil || !batch.projects.isEmpty else {
             publish(references, .complete)
@@ -635,7 +668,7 @@ private final class ExplorationMarkerView: NSView {
             return nil
         }
         return Task {
-            guard !Task.isCancelled, generation == geometryGeneration else { return }
+            guard !Task.isCancelled, generation == geometryGeneration, mayContinue(read) else { return }
             await catalog.refreshUnknownProjects(batch.projects)
             guard !Task.isCancelled, isActive, generation == geometryGeneration else { return }
             let refreshed = await planner.classifyScreen(input)
@@ -803,8 +836,16 @@ private final class ExplorationMarkerView: NSView {
                 return outcome == .failed ? nil : Data(#"[{"key":"LATER"}]"#.utf8)
             }
             let session = ExplorationSession(ocr: ScreenOCR(), resolver: TicketResolver(lookupForTesting: { _ in nil }),
-                                             planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false))
+                                             planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false),
+                                             screen: ScreenSession(probe: { true }))
             session.isActive = true; session.automaticEnabled = true
+            session.screen.set(.locked, active: true)
+            let paused = TrackerDiscovery(directory: isolated) { tracker in
+                count.yield(tracker)
+                return nil
+            }
+            await session.initialCatalogLoad(directory: isolated, catalog: paused)?.value
+            session.screen.set(.locked, active: false)
             let generation = session.geometryGeneration
             let initial = session.initialCatalogLoad(directory: isolated, catalog: catalog)
             let load = Task {
@@ -861,7 +902,8 @@ private final class ExplorationMarkerView: NSView {
                 return nil
             }
             let session = ExplorationSession(ocr: ScreenOCR(), resolver: TicketResolver(lookupForTesting: { _ in nil }),
-                                             planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false))
+                                             planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false),
+                                             screen: ScreenSession(probe: { true }))
             session.isActive = true
             session.automaticEnabled = true
             if cancel { session.holdPresentation() }
@@ -1065,7 +1107,8 @@ private final class ExplorationMarkerView: NSView {
         let overlay = OverlayController(allowsCapture: true)
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
-        let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay)
+        let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay,
+                                         screen: ScreenSession(probe: { true }))
         // The coordinator stops intent, cancels target selection, then calls
         // end(). The callback drives both the menu and Escape registration.
         var stops = 0
@@ -1078,12 +1121,14 @@ private final class ExplorationMarkerView: NSView {
         }
         failures += checkReadPacing()
         failures += session.checkVisibleOrder()
-        let dispatch = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay)
+        let dispatch = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay,
+                                         screen: ScreenSession(probe: { true }))
         failures += dispatch.checkDispatchChanges()
         session.isActive = true; session.automaticEnabled = true
         let frame = NuncidWindowPlacement.probeScreen?.frame ?? NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1000, height: 800)
         let center = CGPoint(x: frame.midX, y: frame.midY)
-        let slow = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay)
+        let slow = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay,
+                                         screen: ScreenSession(probe: { true }))
         failures += slow.checkSlowReads(near: center)
         for kind in [ScreenReferenceCategory.pullRequest, .workflowRun, .issue] {
             for state in [ExplorationOutcome.queued, .resolving, .missed] {
@@ -1338,9 +1383,6 @@ private final class ExplorationMarkerView: NSView {
                 Task { @MainActor in self?.invalidateGeometry() }
             })
         }
-        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.suspend(clearAnchors: true); self?.onPauseRequested?() }
-        })
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.invalidateGeometry() }
         }
