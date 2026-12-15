@@ -49,6 +49,34 @@ enum ScreenReferenceChecks {
         return []
     }
 
+    private static func checkExcerpts(_ preview: (String) -> TicketLine?) -> [String] {
+        let prefix = String(repeating: "a", count: 278)
+        let emoji = "🧑🏽‍💻"
+        let accent = "e\u{301}"
+        let exact = prefix + emoji + accent
+        // Both readers must preserve the same graphemes and whitespace at
+        // the cut, including an isolated mark joining a folded separator.
+        for (body, expected) in [
+            ("", ""), ("  \t\n", ""), ("  a\r\n\tb\u{a0}c ", "a b c"),
+            (exact + "\t  ", exact), (exact + "!", prefix + emoji + "…"),
+            (prefix + "  \r\nabc", prefix + "…"),
+            (prefix + "\t\u{301}z", prefix + " \u{301}z"),
+            (String(repeating: "b", count: 65536), String(repeating: "b", count: 279) + "…")
+        ] {
+            let fields = ["issue_key": "TEST-42", "status": "open", "title": "Synthetic", "description": body]
+            guard let bytes = try? JSONSerialization.data(withJSONObject: fields) else {
+                return ["synthetic issue encoding"]
+            }
+            let issue = TicketResolver.issueLine(data: bytes, tracker: .ppm, key: "TEST-42")
+            let pr = preview(body)
+            guard issue?.detail.utf8.elementsEqual(expected.utf8) == true,
+                  pr?.detail.utf8.elementsEqual(expected.utf8) == true else {
+                return ["issue and pull request excerpt boundaries"]
+            }
+        }
+        return []
+    }
+
     static func run() -> [String] {
         var failures: [String] = []
         func check(_ condition: Bool, _ name: String) { if !condition { failures.append(name) } }
@@ -436,17 +464,20 @@ enum ScreenReferenceChecks {
         check(GitHubRunPreview.cacheLifetime(for: .workflowRun(id: 42, repo: "example/project"), line: running) == 30, "active run freshness")
 
         let pullURL = "https://github.com/Example/Project/pull/42"
-        func preview(_ url: String?, number: Int = 42, repo: String = "example/project") -> TicketLine? {
+        func preview(_ url: String?, number: Int = 42, repo: String = "example/project", body: String? = nil) -> TicketLine? {
             var fields: [String: Any] = ["number": number, "state": "OPEN", "isDraft": true,
                                          "title": "Synthetic", "author": ["login": "dev"], "reviewDecision": "REVIEW_REQUIRED"]
             fields["url"] = url
+            fields["body"] = body
             guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return nil }
             return TicketResolver.pullRequestLine(data: data, number: 42, repo: repo)
         }
         check(preview("https://github.com/Key/demo/pull/42", repo: "key/demo") == nil &&
               GitHubRunPreview.canonicalURL("https://github.com/Key/demo/actions/runs/42", id: 42, repo: "key/demo") == nil,
               "repository look-alikes cannot supply a matching response")
+        failures += checkExcerpts { preview(pullURL, body: $0) }
         let pull = preview(pullURL, repo: "Example/Project.git")
+        check(pull?.detail == "", "missing pull request body")
         check(pull?.key == "#42" && pull?.state == "draft" && pull?.title == "Synthetic" &&
               pull?.id == "pr:example/project:42" && pull?.metadata == "example/project · @dev · review required" &&
               pull?.destinationURL?.absoluteString == pullURL.lowercased(), "canonical pull identity and summary")

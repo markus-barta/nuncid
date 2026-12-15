@@ -789,9 +789,32 @@ actor TicketResolver {
 
     private static func excerpt(_ raw: String?, limit: Int = 280) -> String {
         guard let raw else { return "" }
-        let condensed = raw.split(whereSeparator: \Character.isWhitespace).joined(separator: " ")
-        guard condensed.count > limit else { return condensed }
-        return String(condensed.prefix(limit - 1)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        var text = ""
+        text.reserveCapacity(min(limit + 1, raw.utf8.count))
+        var space = false
+        var appended = 0
+        for character in raw {
+            if character.isWhitespace {
+                space = !text.isEmpty
+                continue
+            }
+            if space {
+                text.append(" ")
+                appended += 1
+                space = false
+            }
+            text.append(character)
+            appended += 1
+            // Folding whitespace can join a combining mark to the new space.
+            // Count actual graphemes only when the prefix might be full.
+            if appended > limit {
+                appended = text.count
+                if appended > limit {
+                    return String(text.prefix(limit - 1)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+                }
+            }
+        }
+        return text
     }
 
     static func checkPipeCompletion() -> Bool {
