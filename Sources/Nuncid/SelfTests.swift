@@ -194,6 +194,67 @@ private actor ResolverConcurrencyProbe {
         }
     }
 
+    /// Exercise the exact classification and owner expansion used by screen
+    /// exploration. A proposal from remembered history cannot authorize a read.
+    static func checkScreenRouting() -> [String] {
+        var failures: [String] = []
+        func check(_ input: String, _ expected: [CandidateSpec]) {
+            let actual = ScreenReferenceClassifier.classify(.init(lines: [input])).flatMap(\.lookupSpecs)
+            if actual != expected { failures.append("unexpected destinations for " + input) }
+        }
+        for (project, tracker) in [("GLINT", Tracker.ppm), ("NUNCID", .ppm), ("HAUSV", .ppm),
+                                   ("PHAROS", .ppm), ("START", .pma)] {
+            let key = project + "-203"
+            check(key, [.issue(tracker: tracker, key: key)])
+        }
+        check("START 203", [.issue(tracker: .pma, key: "START-203")])
+        check("START ticket 203", [.issue(tracker: .pma, key: "START-203")])
+        check("PHAROS #203", [.issue(tracker: .ppm, key: "PHAROS-203")])
+        check("markus-barta/nuncid PR #20", [.pullRequest(number: 20, repo: "markus-barta/nuncid")])
+        check("https://github.com/example/custom/pull/42", [.pullRequest(number: 42, repo: "example/custom")])
+        for unsafe in ["203", "300", "#300", "ticket 203", "inspire 203", "Pharos issue 203",
+                       "START PHAROS ticket 203",
+                       "PHAROS START issue 203", "Sources/Nuncid #42", "2026/08/29 #42", "and/or #42"] {
+            check(unsafe, [])
+        }
+
+        // A bare number above an explicit reference cannot borrow its route.
+        let duplicate = ScreenReferenceClassifier.classify(.init(lines: ["24", "GLINT-24"]))
+        let anchored = duplicate.filter { !$0.lookupSpecs.isEmpty }
+        if anchored.count != 1 || anchored.first?.token.fragmentIndex != 1 ||
+            anchored.first?.lookupSpecs != [.issue(tracker: .ppm, key: "GLINT-24")] {
+            failures.append("a bare number stole the explicit anchor")
+        }
+        let repeated = OCRContextInput(lines: ["NUNCID-24 NUNCID-24"])
+        let refs = ScreenReferenceClassifier.classify(repeated)
+        if refs.map(\.token.characterOffset) != [0, 10] ||
+            Set(refs.flatMap(\.lookupSpecs)) != [.issue(tracker: .ppm, key: "NUNCID-24")] ||
+            refs != ScreenReferenceClassifier.classify(repeated) {
+            failures.append("repeated references changed destination, anchor or order")
+        }
+
+        // Fragments arrive by pointer distance. Only the key on the visual
+        // row of the label can supply a project, regardless of input order.
+        let label = OCRContextFragment(text: "ticket 314", lineIndex: 0, order: 0, confidence: 0.98,
+                                       region: .init(x: 0.51, y: 0.47, width: 0.16, height: 0.065))
+        let other = OCRContextFragment(text: "PAI", lineIndex: 0, order: 1, confidence: 0.99,
+                                       region: .init(x: 0.43, y: 0.76, width: 0.08, height: 0.06))
+        let near = OCRContextFragment(text: "NUNCID", lineIndex: 2, order: 2, confidence: 0.99,
+                                      region: .init(x: 0.36, y: 0.475, width: 0.12, height: 0.06))
+        let separate = OCRContextFragment(text: near.text, lineIndex: 2, order: 2, confidence: 0.99,
+                                          region: near.region, contextGroup: 1)
+        for row in [[label, other, near], [near, other, label], [label, near, near], [label, other], [label, separate]] {
+            let result = ScreenReferenceClassifier.classify(.init(fragments: row)).flatMap(\.lookupSpecs)
+            let expected: [CandidateSpec] = row.contains(near) ? [.issue(tracker: .ppm, key: "NUNCID-314")] : []
+            if result != expected { failures.append("visual row borrowed a distant or duplicate project") }
+        }
+        let cropped = OCRContextFragment(text: "GLINT-203", lineIndex: 0, order: 0, endClipped: true)
+        if !ScreenReferenceClassifier.classify(.init(fragments: [cropped])).flatMap(\.lookupSpecs).isEmpty {
+            failures.append("an incomplete key authorized a lookup")
+        }
+        return failures
+    }
+
     private static func verifyResolverConcurrency() {
         let originalConnections = TrackerDirectory.shared.connections
         let originalProjects = TrackerDirectory.shared.projects
@@ -665,12 +726,6 @@ private actor ResolverConcurrencyProbe {
         }
 
         let context = ResolutionContext(lastSeenTracker: .pma, ppmProject: "PHAROS", pmaProject: "START")
-        guard CandidatePlanner.tracker(for: "HAUSV", context: context) == .ppm,
-              CandidatePlanner.tracker(for: "NUNCID", context: context) == .ppm,
-              CandidatePlanner.tracker(for: "START", context: context) == .pma else {
-            fputs("self-test failed: tracker routing\n", stderr)
-            exit(1)
-        }
         let emittedHoverStates = [
             (false, false),
             (false, true),
@@ -900,15 +955,6 @@ private actor ResolverConcurrencyProbe {
                   note.items.allSatisfy { !$0.label.isEmpty && !$0.detail.isEmpty }
               }) else {
             fputs("self-test failed: positive version history catalogue\n", stderr)
-            exit(1)
-        }
-        let bare = NearbyToken(raw: "203", kind: .bareNumber(203), sourceOrder: 0)
-        guard CandidatePlanner.candidates(for: bare, context: context) == [
-            .issue(tracker: .pma, key: "START-203"),
-            .issue(tracker: .ppm, key: "PHAROS-203"),
-            .pullRequest(number: 203, repo: "augmentoring-team/start-agm-com"),
-        ] else {
-            fputs("self-test failed: collision ordering\n", stderr)
             exit(1)
         }
         guard CandidatePlanner.repo(for: "NUNCID") == "markus-barta/nuncid",
@@ -1493,16 +1539,6 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: token-anchored scan feedback\n", stderr)
             exit(1)
         }
-        let collapsedLineRelationship = OCRVisualLayout.relationship(
-            firstRegion: .init(x: 0.1, y: 0.8, width: 0.2, height: 0.05),
-            firstLine: 4,
-            secondRegion: .init(x: 0.1, y: 0.4, width: 0.2, height: 0.05),
-            secondLine: 4
-        )
-        guard !collapsedLineRelationship.isSameVisualLine,
-              collapsedLineRelationship.lineGap == 1 else {
-            fputs("self-test failed: collapsed OCR line relationship\n", stderr); exit(1)
-        }
         let denseInput = OCRContextInput(lines: [
             "Release 0.3.0 build 2026 08 29 GLINT-19 #184 PAI-843 999 1000"
         ])
@@ -1530,9 +1566,9 @@ private actor ResolverConcurrencyProbe {
               defaults.object(forKey: "pinnedNumber") == nil else {
             fputs("self-test failed: learned context clear\n", stderr); exit(1)
         }
-        let resolverFailures = ResolverDeterministicChecks.run()
+        let resolverFailures = checkScreenRouting()
         guard resolverFailures.isEmpty else {
-            fputs("self-test failed: evidence resolver: \(resolverFailures.joined(separator: ", "))\n", stderr)
+            fputs("self-test failed: screen routing: \(resolverFailures.joined(separator: ", "))\n", stderr)
             exit(1)
         }
         let processFinished = DispatchSemaphore(value: 0)
