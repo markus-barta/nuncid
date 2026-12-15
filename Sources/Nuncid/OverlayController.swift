@@ -793,6 +793,7 @@ enum LiteralKeyHint: Equatable {
         var text: String?
         var preview: String?
         var hint: LiteralKeyHint?
+        var gitHub = false
         var active: Bool { text != nil || preview != nil }
     }
 
@@ -1601,7 +1602,12 @@ private struct OverlayRootView: View {
     // Replacing that status retires the attempted destination with it.
     private(set) var missedIssue: MissedIssue?
     private var manualMiss = false
-    private var statusText: String? { didSet { missedIssue = nil; manualMiss = false } }
+    // A pending lookup belongs to its draft. Cancelling it restores the
+    // underlying result, including any previous GitHub miss.
+    var hasGitHubDraft: Bool { viewState.entry.draft.gitHub }
+    var showingGitHubGuidance: Bool { viewState.guidance == .gitHub }
+    private(set) var hasGitHubEntry = false
+    private var statusText: String? { didSet { missedIssue = nil; manualMiss = false; hasGitHubEntry = false } }
     private var eventMonitor: Any?
     private var heldSubmitKeys = Set<UInt16>()
     private var globalScrollMonitor: Any?
@@ -2179,7 +2185,7 @@ private struct OverlayRootView: View {
     }
 
     func showExploration(_ lines: [TicketLine], selecting id: String? = nil, status: String?, near point: CGPoint,
-                         refreshing: Bool = false) {
+                         refreshing: Bool = false, gitHub: Bool = false) {
         let visible = Array(lines.prefix(HoverResultPolicy.maximumResults))
         let index = id.flatMap { selected in visible.firstIndex { $0.id == selected } } ?? 0
         if refreshing {
@@ -2187,7 +2193,7 @@ private struct OverlayRootView: View {
             // Compare complete lines so a state, link or neighbor change renders.
             guard isVisible, viewState.trackerChoice == nil, viewState.guidance == nil,
                   !viewState.entry.draft.active else { return }
-            if index == selectedIndex, status == statusText, visible == displayedLines { return }
+            if index == selectedIndex, status == statusText, visible == displayedLines, gitHub == hasGitHubEntry { return }
         }
         resetResultInteraction()
         cancelTrackerChoice()
@@ -2195,7 +2201,7 @@ private struct OverlayRootView: View {
         if !isVisible { anchorMouse = point }
         displayedLines = visible
         selectedIndex = index
-        statusText = status; viewState.updateEntry()
+        statusText = status; hasGitHubEntry = gitHub; viewState.updateEntry()
         if previousID != selectedLine?.id { navigationGeneration = TicketTitleSettlePolicy.nextGeneration(after: navigationGeneration) }
         if isSticky { renderPinned(useSavedPosition: false) } else { renderTemporary() }
         if !refreshing { panel.orderFrontRegardless() }
@@ -2337,19 +2343,22 @@ private struct OverlayRootView: View {
         if draft.text != selectedLine?.key || draft.preview != nil || draft.hint != nil { setInput(nil) }
     }
 
-    func setInput(_ value: String?, projectPreview: String? = nil, keyHint: LiteralKeyHint? = nil) {
+    func setInput(_ value: String?, projectPreview: String? = nil, keyHint: LiteralKeyHint? = nil,
+                  gitHub: Bool = false) {
         // An older queued arrow must not clear a newer draft or pending key.
         if value != nil { resetResultInteraction() } else { dismissGuidance() }
         cancelTrackerChoice()
-        viewState.updateEntry(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint))
+        viewState.updateEntry(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint,
+                                    gitHub: value != nil && gitHub))
     }
 
-    func showPinnedStatus(_ status: String, miss: MissedIssue? = nil) {
+    func showPinnedStatus(_ status: String, miss: MissedIssue? = nil, gitHub: Bool = false) {
         guard isVisible else { return }
         resetResultInteraction()
         displayedLines = []; selectedIndex = 0
         statusText = status
         missedIssue = miss
+        hasGitHubEntry = gitHub
         renderPinned(useSavedPosition: false)
     }
 
@@ -2401,6 +2410,7 @@ private struct OverlayRootView: View {
         hide()
     }
     func hide() {
+        hasGitHubEntry = false
         manualLookup = false
         heldSubmitKeys.removeAll()
         cancelTrackerChoice()

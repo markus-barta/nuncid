@@ -20,6 +20,7 @@ private struct ExplorationJob {
     let literal: String
     let specs: [CandidateSpec]
     let contextReason: String
+    var category: ScreenReferenceCategory = .unknown
     var outcome: ExplorationOutcome = .queued
     var lines: [TicketLine] = []
     var matches: [CandidateSpec] = []
@@ -403,7 +404,10 @@ private final class ExplorationMarkerView: NSView {
                 lines = (0..<count).map { matches[(index - count / 2 + $0 + matches.count) % matches.count] }
             }
         }
-        overlay.showExploration(lines, selecting: job.lines.first?.id, status: status, near: point, refreshing: refreshing)
+        // An unresolved GitHub mention can have no request specs at all.
+        let pendingGitHub = lines.isEmpty && (job.category == .pullRequest || job.category == .workflowRun)
+        overlay.showExploration(lines, selecting: job.lines.first?.id, status: status, near: point,
+                                refreshing: refreshing, gitHub: pendingGitHub)
         onStateChange?(true, job.outcome == .matched, status ?? job.lines.first?.title ?? "Exploring")
     }
 
@@ -678,7 +682,8 @@ private final class ExplorationMarkerView: NSView {
             let id = reference.spec?.cacheKey ?? "unresolved:\(reference.category.rawValue):\(anchor.id)"
             if jobs[id] == nil {
                 guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
-                jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs, contextReason: reference.reason)
+                jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs,
+                                          contextReason: reference.reason, category: reference.category)
                 notes?.record(token: token.raw, reason: reference.reason, used: reference.spec != nil)
             }
             let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0)
@@ -1080,6 +1085,15 @@ private final class ExplorationMarkerView: NSView {
         let center = CGPoint(x: frame.midX, y: frame.midY)
         let slow = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay)
         failures += slow.checkSlowReads(near: center)
+        for kind in [ScreenReferenceCategory.pullRequest, .workflowRun, .issue] {
+            for state in [ExplorationOutcome.queued, .resolving, .missed] {
+                let job = ExplorationJob(id: "fixture", literal: "42", specs: [], contextReason: "Fixture",
+                                         category: kind, outcome: state)
+                slow.present(job, near: center)
+                if overlay.hasGitHubEntry != (kind != .issue) { failures.append("missing screen reference scope") }
+            }
+        }
+        overlay.hide()
         failures += overlay.checkBackgroundRefresh(near: center)
         let suite = "NuncidSelfTests.CardInput.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { return failures + ["missing card input fixture"] }

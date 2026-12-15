@@ -462,6 +462,8 @@ enum LookupSourceLifecyclePolicy {
         guard notes.errors.count == 1 else { return ["fresh errors unavailable after profile edit"] }
         guard await coordinator.clearCache(defaults: defaults, notes: notes).value else { return ["Forget failed"] }
         guard notes.errors.isEmpty, notes.batch(for: afterEdit) == nil else { return ["Forget retained notes"] }
+        let gitHubFailures = await checkGitHubInput(near: center)
+        guard gitHubFailures.isEmpty else { return gitHubFailures }
         let manualFailures = await checkManualLookup()
         guard manualFailures.isEmpty else { return manualFailures }
         let refreshFailures = await checkProjectRefresh(near: center)
@@ -471,6 +473,161 @@ enum LookupSourceLifecyclePolicy {
         let pasteFailures = await checkPaste(near: center, defaults: defaults)
         guard pasteFailures.isEmpty else { return pasteFailures }
         return await checkManualRetry(near: center, defaults: defaults)
+    }
+
+    private static func checkGitHubInput(near center: CGPoint) async -> [String] {
+        let suite = "NuncidSelfTests.GitHubInput.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["missing GitHub input fixture"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = TrackerDirectory.shared
+        let saved = (directory.connections, directory.projects)
+        defer { directory.replace(connections: saved.0, projects: saved.1, persist: false) }
+        directory.replace(connections: TrackerConnection.defaults, projects: [
+            ProjectDescriptor(key: "PIN", name: "Previous", aliases: [], tracker: .pma),
+            ProjectDescriptor(key: "SAMPLE", name: "Synthetic", aliases: [], tracker: .ppm)
+        ], persist: false)
+        actor Reads {
+            var sent: [CandidateSpec] = []
+            func read(_ spec: CandidateSpec) -> TicketLine? {
+                sent.append(spec)
+                switch spec {
+                case let .issue(tracker, key):
+                    return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
+                case let .pullRequest(number, repo):
+                    return TicketLine(key: "#\(number)", state: "open", title: "Pull", source: "gh",
+                                      metadata: repo, identity: spec.cacheKey)
+                case .workflowRun: return nil
+                }
+            }
+        }
+        let reads = Reads()
+        let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await reads.read($0) }),
+                                            defaults: defaults)
+        let overlay = coordinator.overlay
+        defer { overlay.hide() }
+        let pin = PinnedTicketContext(project: "PIN", number: 77)
+        pin.persist(defaults: defaults)
+        let previous = TicketLine(key: "PIN-77", state: "open", title: "Previous", source: "pma")
+        overlay.showExploration([previous], status: nil, near: center)
+        let runLink = "https://github.com/example/demo/actions/runs/43"
+        coordinator.handleInput(.paste(runLink))
+        guard let pending = coordinator.editTask else { return ["missing pending run"] }
+        coordinator.handleInput(.paste("#51"))
+        await pending.value
+        guard pending.isCancelled, overlay.debugGuidance == .gitHub, await reads.sent.isEmpty else {
+            return ["a number interrupted a GitHub read with a request for the previous pin"]
+        }
+        guard coordinator.currentContext == pin else { return ["cancelled paste left GitHub scope behind"] }
+        coordinator.handleInput(.paste("78"))
+        await coordinator.editTask?.value
+        var expected: [CandidateSpec] = [.issue(tracker: .pma, key: "PIN-78")]
+        guard await reads.sent == expected, overlay.selectedLine?.key == "PIN-78" else {
+            return ["a second paste could not continue the verified card"]
+        }
+        overlay.showExploration([previous], status: nil, near: center)
+        coordinator.handleInput(.paste(runLink))
+        coordinator.handleInput(.digits("5"))
+        coordinator.handleInput(.digits("1"))
+        guard coordinator.editTask == nil, overlay.debugGuidance == .gitHub,
+              coordinator.currentContext == pin, await reads.sent == expected else {
+            return ["trailing digits of an interruption reached the previous pin"]
+        }
+        coordinator.handleInput(.backspace)
+        coordinator.handleInput(.digits("79"))
+        coordinator.handleInput(.submit)
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .pma, key: "PIN-79"))
+        overlay.showExploration([previous], status: nil, near: center)
+        coordinator.handleInput(.paste(runLink))
+        coordinator.cycleProject(1)
+        guard coordinator.editTask == nil, overlay.debugGuidance == .gitHub,
+              coordinator.currentContext == pin else { return ["project arrow left GitHub scope behind"] }
+        coordinator.cycleProject(1)
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .ppm, key: "SAMPLE-77"))
+        guard await reads.sent == expected else { return ["verified project cycling did not resume"] }
+        overlay.showExploration([previous], status: nil, near: center)
+        coordinator.handleInput(.paste(runLink))
+        coordinator.handleInput(.paste("UNKNOWN-81"))
+        guard overlay.cancelTrackerChoice(), coordinator.currentContext == pin else {
+            return ["cancelled tracker choice left GitHub scope behind"]
+        }
+        overlay.showExploration([], status: "Ready for a ticket number", near: center)
+        coordinator.handleInput(.paste(runLink))
+        coordinator.handleInput(.paste("80"))
+        guard coordinator.editTask == nil, coordinator.currentContext == pin else {
+            return ["fresh card lost its saved pin after cancellation"]
+        }
+        coordinator.handleInput(.paste("80"))
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .pma, key: "PIN-80"))
+        guard await reads.sent == expected else { return ["fresh card did not resume after cancellation"] }
+        overlay.showExploration([previous], status: nil, near: center)
+        coordinator.handleInput(.paste(runLink))
+        coordinator.handleInput(.letters("sample"))
+        coordinator.commitEditing(automatic: true)
+        guard coordinator.editTask == nil, coordinator.editState.appliedProject == "SAMPLE",
+              PinnedTicketContext.load(defaults: defaults) == pin, await reads.sent == expected else {
+            return ["a project interrupting a pending lookup reused the saved number"]
+        }
+        coordinator.resetEditing()
+        func checkBlocked(_ label: String) async -> [String] {
+            let frame = overlay.debugTrackerFrame
+            for event in [PinnedInputEvent.digits("51"), .paste("52"), .paste("#53")] {
+                coordinator.handleInput(event)
+                guard overlay.debugGuidance == .gitHub, coordinator.editTask == nil, !overlay.isChoosingTracker else {
+                    return ["\(label) accepted a number without a project"]
+                }
+            }
+            coordinator.cycleProject(1)
+            guard coordinator.editTask == nil, overlay.debugGuidance == .gitHub, !overlay.isChoosingTracker,
+                  overlay.debugTrackerFrame == frame, overlay.debugOnProbeDisplay,
+                  PinnedTicketContext.load(defaults: defaults) == pin, await reads.sent == expected else {
+                return ["\(label) navigation used a hidden number or changed the saved pin"]
+            }
+            return []
+        }
+        coordinator.handleInput(.paste(runLink))
+        await coordinator.editTask?.value
+        expected.append(.workflowRun(id: 43, repo: "example/demo"))
+        guard overlay.debugRetry != nil else { return ["expected a missed GitHub run"] }
+        var failures = await checkBlocked("failed run")
+        coordinator.handleInput(.paste(runLink))
+        coordinator.handleInput(.paste("52"))
+        guard coordinator.currentContext == nil, coordinator.editTask == nil else {
+            return ["cancelling another draft lost the underlying GitHub miss"]
+        }
+        let run = TicketLine(key: "Run 44", state: "open", title: "Run", source: "gh",
+                             metadata: "example/demo", identity: "run:example/demo:44")
+        overlay.showExploration([run], status: nil, near: center)
+        failures += await checkBlocked("run")
+        coordinator.handleInput(.paste("https://github.com/example/demo/pull/42"))
+        await coordinator.editTask?.value
+        expected.append(.pullRequest(number: 42, repo: "example/demo"))
+        guard overlay.selectedLine?.key == "#42" else { return ["explicit PR link blocked"] }
+        failures += await checkBlocked("pull request")
+        guard failures.isEmpty else { return failures }
+        coordinator.handleInput(.letters("sample"))
+        coordinator.commitEditing(automatic: true)
+        guard coordinator.editTask == nil, coordinator.editState.appliedProject == "SAMPLE",
+              PinnedTicketContext.load(defaults: defaults) == pin, await reads.sent == expected else {
+            return ["a project pause looked up a hidden number or replaced the pin"]
+        }
+        coordinator.handleInput(.digits("54"))
+        coordinator.handleInput(.submit)
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .ppm, key: "SAMPLE-54"))
+        overlay.showExploration([run], status: nil, near: center)
+        coordinator.handleInput(.paste("SAMPLE-55"))
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .ppm, key: "SAMPLE-55"))
+        coordinator.handleInput(.paste("56"))
+        await coordinator.editTask?.value
+        expected.append(.issue(tracker: .ppm, key: "SAMPLE-56"))
+        guard await reads.sent == expected, overlay.selectedLine?.key == "SAMPLE-56" else {
+            return ["explicit key, deliberate project or visible ticket continuation changed"]
+        }
+        return []
     }
 
     private static func checkManualLookup() async -> [String] {
@@ -1256,7 +1413,7 @@ enum LookupSourceLifecyclePolicy {
         }
         coordinator.cycleProject(1)
         await interrupted.value
-        guard interrupted.isCancelled, overlay.debugGuidance == .workflow, menu.text == run.title,
+        guard interrupted.isCancelled, overlay.debugGuidance == .gitHub, menu.text == run.title,
               overlay.selectedLine == run, await requests.sent == expected else {
             return ["navigation guidance must retire the interrupted lookup and keep the run"]
         }
@@ -1570,24 +1727,25 @@ enum LookupSourceLifecyclePolicy {
         // Match the disabled header arrows and scroll handling in the panel.
         guard !overlay.isChoosingTracker else { return }
         exploration.holdPresentation()
+        let context = currentContext
         directGeneration += 1; resetEditing()
-        if overlay.selectedLine?.id.hasPrefix("run:") == true {
-            showGuidance(.workflow)
-            return
-        }
+        guard let context else { showGuidance(.gitHub); return }
         syncSelectionContext()
-        guard let number = currentNumber else {
+        guard let number = context.number else {
             showGuidance(.number); return
         }
         let projects = ProjectDescriptor.selectable
         let tracker = overlay.selectedLine.flatMap { Tracker(rawValue: $0.source) } ?? overlay.missedIssue?.tracker
-        guard let next = ProjectMatcher.cycle(direction, projects: projects, current: currentProject, tracker: tracker) else {
+        guard let next = ProjectMatcher.cycle(direction, projects: projects, current: context.project, tracker: tracker) else {
             showGuidance(.noProjects); return
         }
         resolveDirect(project: next.key, number: number)
     }
 
-    private var currentContext: PinnedTicketContext {
+    private var currentContext: PinnedTicketContext? {
+        // A GitHub card has neither a ticket project nor a ticket number.
+        // Never fill either half from an unrelated, previously saved pin.
+        if overlay.isVisible && (overlay.hasGitHubDraft || overlay.hasGitHubEntry || overlay.selectedLine?.source == "gh") { return nil }
         if let (project, number) = overlay.selectedLine.flatMap({ Self.projectAndNumber(from: $0.key) }) {
             return PinnedTicketContext(project: project, number: number)
         }
@@ -1596,9 +1754,6 @@ enum LookupSourceLifecyclePolicy {
         }
         return PinnedTicketContext.load(defaults: entryDefaults, fallback: .load(defaults: entryDefaults))
     }
-
-    private var currentProject: String { currentContext.project }
-    private var currentNumber: Int? { currentContext.number }
 
     private func syncSelectionContext() {
         guard let (project, number) = overlay.selectedLine.flatMap({ Self.projectAndNumber(from: $0.key) }) else { return }
@@ -1671,17 +1826,26 @@ enum LookupSourceLifecyclePolicy {
             // never send half a key or fall back to the previous project.
             overlay.setInput(literal, keyHint: editState.completeKey == nil ? .incomplete : .submit)
         } else if !editState.projectQuery.isEmpty {
-            let match = TrackerDirectory.shared.preview(for: editState.projectQuery, current: currentProject)
+            let context = currentContext
+            let match = TrackerDirectory.shared.preview(for: editState.projectQuery, current: context?.project ?? "")
             previewedProject = match
             if let match {
                 overlay.setInput(editState.projectQuery, projectPreview: match.key,
-                                 keyHint: match.canApplyAutomatically ? nil : .reviewProject)
+                                 keyHint: match.canApplyAutomatically ? nil : .reviewProject, gitHub: context == nil)
                 if match.canApplyAutomatically { scheduleResolve(after: 0.32) }
             } else {
-                overlay.setInput(editState.projectQuery, keyHint: .incomplete)
+                overlay.setInput(editState.projectQuery, keyHint: .incomplete, gitHub: context == nil)
             }
         } else if let value = editState.numberBuffer, !value.isEmpty {
-            overlay.setInput("\(editState.appliedProject ?? currentProject)-\(value)")
+            // The first digit may cancel a GitHub read. Don't route the
+            // remaining digits of the same entry to the card underneath.
+            guard !overlay.showingGitHubGuidance,
+                  let project = editState.appliedProject ?? currentContext?.project else {
+                resetEditing()
+                showGuidance(.gitHub)
+                return
+            }
+            overlay.setInput("\(project)-\(value)")
             scheduleResolve(after: 0.25)
         } else {
             overlay.setInput(nil)
@@ -1715,37 +1879,43 @@ enum LookupSourceLifecyclePolicy {
             let previous = previewedProject
             guard !automatic || previous?.canApplyAutomatically == true else { return }
             let context = currentContext
-            previewedProject = TrackerDirectory.shared.preview(for: query, current: context.project)
+            previewedProject = TrackerDirectory.shared.preview(for: query, current: context?.project ?? "")
             guard let match = previewedProject else {
                 // Leave the actual typed prefix available for a literal key.
-                overlay.setInput(query, keyHint: .incomplete)
+                overlay.setInput(query, keyHint: .incomplete, gitHub: context == nil)
                 return
             }
             let changed = match != previous
-            if changed, context.number == nil {
+            if changed, context?.number == nil {
                 let label: String
                 if let previous, previous.key != match.key { label = "\(previous.key) → \(match.key)" }
                 else if match.owners.count == 1, let owner = match.owners.first { label = "\(match.key) · \(owner.rawValue)" }
                 else { label = match.key }
-                overlay.setInput(label, keyHint: .confirmProject)
+                overlay.setInput(label, keyHint: .confirmProject, gitHub: context == nil)
                 return
             }
             previewedProject = nil
             editState.clear()
-            if let number = context.number {
+            if let number = context?.number {
                 resolveDirect(project: match.key, number: number, preview: match,
                               replacingProject: changed ? previous?.key ?? match.key : nil)
             } else {
                 // A project chosen without a ticket number is useful on its own.
-                PinnedTicketContext(project: match.key, number: nil).persist(defaults: entryDefaults)
-                overlay.setInput(match.key)
+                // Over GitHub this is only a local prefix. Keep the saved
+                // ticket until a complete Paimos lookup succeeds.
+                if context != nil { PinnedTicketContext(project: match.key, number: nil).persist(defaults: entryDefaults) }
+                overlay.setInput(match.key, gitHub: context == nil)
                 activity.selected(overlay.selectedLine)
             }
             editState.rememberProject(match.key, typedPrefix: automatic && query.utf8.count <= 12 ? query : "")
             return
         }
         guard let numberBuffer = editState.numberBuffer, let number = Int(numberBuffer), number > 0 else { return }
-        let project = editState.appliedProject ?? currentProject
+        guard let project = editState.appliedProject ?? currentContext?.project else {
+            resetEditing()
+            showGuidance(.gitHub)
+            return
+        }
         resolveDirect(project: project, number: number, continuingNumber: editState.appliedProject == nil)
     }
 
@@ -1756,6 +1926,7 @@ enum LookupSourceLifecyclePolicy {
         let pendingProject = confirming ?? editState.appliedProject
         let replacing = overlay.replacingProject ?? confirming
         let reviewing = overlay.isReviewingProject
+        let interruptedGitHub = overlay.hasGitHubDraft
         resetEditing()
         switch ScreenReferenceClassifier.paste(raw) {
         case let .rejected(guidance):
@@ -1767,7 +1938,11 @@ enum LookupSourceLifecyclePolicy {
                 showGuidance(.project)
                 return
             }
-            resolveDirect(project: project ?? pendingProject ?? currentProject, number: number, explicitTracker: tracker,
+            guard let destination = project ?? pendingProject ?? (interruptedGitHub ? nil : currentContext?.project) else {
+                showGuidance(.gitHub)
+                return
+            }
+            resolveDirect(project: destination, number: number, explicitTracker: tracker,
                           continuingNumber: project == nil && pendingProject == nil,
                           replacingProject: project == nil ? replacing : nil)
         case let .github(spec):
@@ -1784,7 +1959,7 @@ enum LookupSourceLifecyclePolicy {
         }
         let generation = directGeneration
         let checking = "Checking \(label)…"
-        overlay.setInput(checking)
+        overlay.setInput(checking, gitHub: true)
         if retry { overlay.retryStarted(label) }
         activity.entry(checking)
         editTask = Task { [weak self] in
@@ -1796,7 +1971,7 @@ enum LookupSourceLifecyclePolicy {
                 overlay.replacePinnedResults([line], selecting: line.key)
                 activity.selected(line)
             } else {
-                overlay.showPinnedStatus("No verified match for \(label) in \(repository)")
+                overlay.showPinnedStatus("No verified match for \(label) in \(repository)", gitHub: true)
                 activity.status("No match")
                 overlay.offerRetry("\(label) in \(repository)") { [weak self] in
                     guard let self, generation == directGeneration else { return }
@@ -1918,6 +2093,7 @@ enum LookupSourceLifecyclePolicy {
         overlay.clearRetry()
         overlay.cancelTrackerChoice()
         editTask?.cancel(); editTask = nil; editState.clear()
+        if overlay.hasGitHubDraft { overlay.setInput(nil) }
         activity.cancelEntry(returningTo: overlay.selectedLine)
     }
 
