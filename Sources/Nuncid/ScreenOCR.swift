@@ -62,7 +62,7 @@ struct RecognizedTextSpan: Hashable, Sendable {
 
 /// A Vision result with its confidence and geometry preserved after the
 /// request finishes. `spans` contains exact boxes for identifier-like pieces,
-/// while `screenBounds(for:)` falls back to the full observation when needed.
+/// with a line fallback only when a single identifier has no box.
 struct RecognizedTextFragment: Hashable, Sendable {
     let text: String
     let confidence: Float
@@ -70,28 +70,37 @@ struct RecognizedTextFragment: Hashable, Sendable {
     let screenBounds: CGRect
     let spans: [RecognizedTextSpan]
 
-    func screenBounds(for literal: String, occurrence: Int = 0) -> CGRect? {
-        guard occurrence >= 0 else { return nil }
-        let matching = spans.filter { $0.literal.caseInsensitiveCompare(literal) == .orderedSame }
-        if matching.indices.contains(occurrence) { return matching[occurrence].screenBounds }
-
-        // Vision occasionally inserts or removes surrounding punctuation. A
-        // contained span is still more truthful than highlighting the line.
-        if let contained = spans.first(where: {
-            $0.literal.range(of: literal, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-        }) {
-            return contained.screenBounds
-        }
-        return text.range(of: literal, options: [.caseInsensitive, .diacriticInsensitive]) == nil ? nil : screenBounds
-    }
-
     func screenBounds(forUTF16Range range: NSRange, literal: String) -> CGRect? {
-        if let exact = spans.first(where: {
-            $0.utf16Range == range && $0.literal.caseInsensitiveCompare(literal) == .orderedSame
-        }) {
-            return exact.screenBounds
+        let line = text as NSString
+        guard range.location >= 0, range.length > 0, range.length <= line.length,
+              range.location <= line.length - range.length,
+              line.substring(with: range) == literal else { return nil }
+
+        // Attached labels classify the digits of "PR #42". Vision's
+        // identifier span includes the hash. Never search another position.
+        var expected = range
+        if range.location > 0, line.character(at: range.location - 1) == UInt16(UInt8(ascii: "#")),
+           literal.utf8.allSatisfy({ (48...57).contains($0) }) {
+            expected = NSRange(location: range.location - 1, length: range.length + 1)
         }
-        return screenBounds(for: literal)
+        if spans.isEmpty {
+            // A line box is useful only for a single unambiguous identifier.
+            // Stop at the second match even on a dense line without boxes.
+            let pattern = ScreenOCR.identifierRegex
+            let full = NSRange(location: 0, length: line.length)
+            guard pattern.firstMatch(in: text, range: full)?.range == expected else { return nil }
+            let end = NSMaxRange(expected)
+            let rest = NSRange(location: end, length: line.length - end)
+            return pattern.firstMatch(in: text, range: rest) == nil ? screenBounds : nil
+        }
+
+        let label = expected == range ? literal : "#" + literal
+        var found: CGRect?
+        for span in spans where span.utf16Range == expected {
+            guard found == nil, span.literal == label else { return nil }
+            found = span.screenBounds
+        }
+        return found
     }
 }
 
@@ -143,7 +152,7 @@ struct PullURLCheck {
 }
 
 actor ScreenOCR {
-    private static let identifierRegex = try! NSRegularExpression(
+    fileprivate static let identifierRegex = try! NSRegularExpression(
         pattern: #"[A-Za-z][A-Za-z0-9]{1,31}-[0-9]+|#[0-9]+|[0-9]+(?:\.[0-9]+){2,}|[0-9]+"#
     )
 
