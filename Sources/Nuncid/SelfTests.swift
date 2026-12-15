@@ -591,7 +591,7 @@ private actor ResolverConcurrencyProbe {
               !MenuBarTargetSelection.isContent(position: target, screenFrame: secondScreen, menuHeight: 33) else {
             fputs("self-test failed: menu-bar exclusion on offset/notched displays\n", stderr); exit(1)
         }
-        var selection = MenuBarTargetSelection(now: start)
+        var selection = MenuBarTargetSelection()
         func time(_ offset: TimeInterval) -> Date { start.addingTimeInterval(offset) }
         guard selection.update(position: .zero, eligible: false, now: time(0)) == .waiting,
               selection.update(position: .zero, eligible: false, now: time(2), clicked: true) == .waiting,
@@ -601,12 +601,12 @@ private actor ResolverConcurrencyProbe {
               selection.update(position: target, eligible: true, now: time(3.5), clicked: true) == .cancelled else {
             fputs("self-test failed: menu selection waits outside bars, dwells, scans exactly once\n", stderr); exit(1)
         }
-        var click = MenuBarTargetSelection(now: start)
+        var click = MenuBarTargetSelection()
         guard click.update(position: target, eligible: true, now: time(0.1), clicked: true) == .scan(target),
               click.update(position: target, eligible: true, now: time(1)) == .cancelled else {
             fputs("self-test failed: menu target click consumes one selection\n", stderr); exit(1)
         }
-        var movement = MenuBarTargetSelection(now: start)
+        var movement = MenuBarTargetSelection()
         let moved = CGPoint(x: 420, y: 300)
         guard movement.update(position: target, eligible: true, now: time(0)) == .waiting,
               movement.update(position: moved, eligible: true, now: time(0.2)) == .waiting,
@@ -616,12 +616,16 @@ private actor ResolverConcurrencyProbe {
               movement.update(position: moved, eligible: true, now: time(1)) == .scan(moved) else {
             fputs("self-test failed: movement and re-entering a menu bar reset target dwell\n", stderr); exit(1)
         }
-        var expired = MenuBarTargetSelection(now: start)
-        var revoked = MenuBarTargetSelection(now: start)
-        guard expired.update(position: target, eligible: true, now: time(15), clicked: true) == .cancelled,
-              revoked.update(position: target, eligible: true, now: time(0.1), clicked: true,
-                             permissionGranted: false) == .cancelled else {
-            fputs("self-test failed: selection timeout and permission loss cancel before scanning\n", stderr); exit(1)
+        var late = MenuBarTargetSelection()
+        var paused = MenuBarTargetSelection()
+        guard late.update(position: target, eligible: true, now: time(15), clicked: true) == .scan(target),
+              late.update(position: target, eligible: true, now: time(16)) == .cancelled,
+              paused.update(position: target, eligible: true, now: time(0)) == .waiting,
+              paused.update(position: target, eligible: true, now: time(0.4), clicked: true,
+                            permissionGranted: false) == .waiting,
+              paused.update(position: target, eligible: true, now: time(60)) == .waiting,
+              paused.update(position: target, eligible: true, now: time(60.4)) == .scan(target) else {
+            fputs("self-test failed: late click or fresh dwell after permission pause\n", stderr); exit(1)
         }
     }
 
