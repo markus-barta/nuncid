@@ -209,6 +209,32 @@ import Sparkle
                "signature rejection invalidates readiness and identifies validation failure")
         offlineDriver.fail(NSError(domain: SUSparkleErrorDomain, code: Int(SUError.validationError.rawValue)))
         expect(offlineDriver.lastFailureWasValidation, "Sparkle 2.10 validation error is recognized")
+        for code in [SUError.validationError, SUError.signatureError] {
+            let rejection = NSError(domain: SUSparkleErrorDomain, code: Int(code.rawValue),
+                                    userInfo: [NSLocalizedDescriptionKey: "Synthetic private detail"])
+            for error in [rejection, NSError(domain: "Fixture", code: 1, userInfo: [NSUnderlyingErrorKey: rejection])] {
+                offlineDriver.fail(error)
+                let row = offlineDriver.presentation
+                expect(row.menuTitle == "Update couldn’t be verified" && row.version == nil &&
+                       row.detail == "Choose Retry Update to check again, or wait for a later release." &&
+                       row.action == .retryDownload && !offlineDriver.performAction(restart),
+                       "rejection stays specific without error details, stale version or restart")
+                offlineDriver.fail(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
+                expect(offlineDriver.state == .idle && offlineDriver.presentation.detail == nil &&
+                       offlineDriver.presentation.action == .check && offlineDriver.presentation.version == nil,
+                       "a failed scheduled recheck repeated an older verification result")
+                offlineDriver.fail(error)
+                offlineDriver.showUserInitiatedUpdateCheck(cancellation: {})
+                expect(offlineDriver.presentation.status == "Checking for updates…" &&
+                       offlineDriver.presentation.detail == nil && offlineDriver.presentation.action == nil,
+                       "a new check cleared the rejection")
+                offlineDriver.fail(NSError(domain: "Fixture", code: Int(code.rawValue)))
+                expect(offlineDriver.presentation.status == "Update failed" &&
+                       offlineDriver.presentation.detail == nil && offlineDriver.presentation.action == .retryDownload,
+                       "unrelated code reused a validation error")
+            }
+        }
+        print("Update verification feedback stayed specific and retired on a fresh check")
         return failures
     }
 }

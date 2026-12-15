@@ -66,7 +66,7 @@ struct UpdatePresentation {
     var detail: String?
 
     init(_ state: DownloadUpdateState, latestVersion: String? = nil, sequence: Int? = nil, lastCheck: Date? = nil,
-         unavailableDetail: String = "") {
+         unavailableDetail: String = "", verificationFailed: Bool = false) {
         lastAttempt = lastCheck.map { "Last check attempt · " + $0.formatted(date: .abbreviated, time: .shortened) }
         switch state {
         case .idle:
@@ -92,8 +92,14 @@ struct UpdatePresentation {
             detail = "Try again later. Your installed version is unchanged."
             action = .retryCheck
         case .failed:
-            status = "Update failed"
             action = .retryDownload
+            if verificationFailed {
+                status = "Update couldn’t be verified"
+                detail = "Choose Retry Update to check again, or wait for a later release."
+                // A failed validation does not establish a release identity.
+                return
+            }
+            status = "Update failed"
         case .unavailable:
             let reason = unavailableDetail.trimmingCharacters(in: .whitespacesAndNewlines)
             status = reason.isEmpty ? "Updates unavailable" : reason
@@ -166,7 +172,7 @@ enum SignedUpdatePolicy {
 
     var presentation: UpdatePresentation {
         UpdatePresentation(state, latestVersion: displayed?.rawVersion, sequence: displayed?.sequence, lastCheck: lastCheck,
-                           unavailableDetail: unavailableDetail)
+                           unavailableDetail: unavailableDetail, verificationFailed: lastFailureWasValidation)
     }
 
     private var lastCheck: Date? {
@@ -208,8 +214,8 @@ enum SignedUpdatePolicy {
     @Published private var requestedRestart: RestartRequest?
     private var userRequestedCheck = false
     private(set) var lastFailureWasValidation = false
-    private(set) var lastFailureCodes: [String] = []
 #if DEBUG
+    private(set) var lastFailureCodes: [String] = []
     private var integrationProbe = false
     private var settingsPreview = false
 
@@ -275,6 +281,9 @@ enum SignedUpdatePolicy {
                 ReleaseIdentity(rawVersion: NuncidBrand.version, scheme: $0, sequence: NuncidBrand.releaseSequence)
             }
             stage()
+            if CommandLine.arguments.contains("--settings-rejected-update-probe") {
+                fail(NSError(domain: SUSparkleErrorDomain, code: Int(SUError.validationError.rawValue)))
+            }
             return
         }
 #endif
@@ -506,19 +515,23 @@ enum SignedUpdatePolicy {
             if state == .ready { return }
             if userRequestedCheck || state == .checking {
                 state = .checkFailed
-            } else if state == .current {
-                // A failed scheduled attempt cannot confirm the prior result.
-                // Keep it quiet and let the next check establish a new status.
+            } else if state == .current || (state == .failed && lastFailureWasValidation) {
+                // A failed scheduled check establishes neither a current
+                // version nor a verification result for the new attempt.
                 state = .idle
             }
             return
         }
         var cause: NSError? = failure
         lastFailureWasValidation = false
+#if DEBUG
         lastFailureCodes = []
+#endif
         for _ in 0..<8 {
             guard let current = cause else { break }
-            lastFailureCodes.append("\(current.domain):\(current.code)")
+#if DEBUG
+            if integrationProbe { lastFailureCodes.append("\(current.domain):\(current.code)") }
+#endif
             // Sparkle 2.10's SUSignatureVerifier reports SUValidationError;
             // older framework paths can still report SUSignatureError.
             if current.domain == SUSparkleErrorDomain &&
