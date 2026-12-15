@@ -73,14 +73,17 @@ private final class ProcessOutputBuffer: @unchecked Sendable {
     private var data = Data()
     private var finished = false
 
-    init(limit: Int = .max) { self.limit = limit }
+    init(limit: Int) { self.limit = limit }
 
     // Reading the pipe and appending the bytes must be one operation. Removing
     // a handler alone does not guarantee an already-running callback is done.
     func receive(_ handle: FileHandle) {
         lock.lock(); defer { lock.unlock() }
         guard !finished else { return }
+        // Keep reading an oversized reply until the child exits or times out.
+        // Otherwise it can block on a full pipe even after we have enough.
         let chunk = handle.availableData
+        guard data.count < limit else { return }
         data.append(chunk.prefix(limit - data.count))
     }
 
@@ -290,8 +293,8 @@ actor TicketResolver {
                 }
             }
         } catch {
-            // Refusing a launch is not a missing ticket, even if the desktop
-            // becomes available again before the resolver resumes.
+            // Neither a refused launch nor an oversized reply tells us
+            // whether the ticket exists. Leave the cache untouched.
             return nil
         }
         // Cancellation is not a negative lookup and must never poison the miss cache.
@@ -396,9 +399,9 @@ actor TicketResolver {
         }
     }
 
-    static func readPaimos(_ request: PaimosRead) async -> Data? {
+    static func readPaimos(_ request: PaimosRead) async throws -> Data? {
         guard let executable = findExecutable(named: "paimos") else { return nil }
-        return try? await run(executable, paimos: request)
+        return try await run(executable, paimos: request)
     }
 
     static func matchesIssueKey(requested: String, returned: String) -> Bool {
@@ -892,13 +895,22 @@ actor TicketResolver {
         } else { try checkedLaunch() }
     }
 
+    enum ReadFailure: Error { case oversized, interrupted }
+    static let recordByteLimit = 4 * 1024 * 1024
+    static let projectByteLimit = 16 * 1024 * 1024
+
     private static func run(_ executable: URL, _ arguments: [String] = [], screenRead: ScreenSession.Read? = nil,
                             paimos: PaimosRead? = nil, gitHub: GitHubRead.Request? = nil,
                             timeout: TimeInterval = ProcessExecutionPolicy.timeout) async throws -> Data? {
         try Task.checkCancellation()
         let process = Process()
         let stdout = Pipe()
-        let output = ProcessOutputBuffer()
+        let byteLimit: Int
+        if case .projects? = paimos { byteLimit = projectByteLimit }
+        else { byteLimit = recordByteLimit }
+        // One sentinel byte distinguishes an exact fit from a possibly valid
+        // JSON prefix. Never decode or cache a partial command response.
+        let output = ProcessOutputBuffer(limit: byteLimit + 1)
         process.executableURL = executable
         if let gitHub {
             gitHub.configure(process)
@@ -942,6 +954,11 @@ actor TicketResolver {
                                             signalled: exit.signalled, timedOut: exit.timedOut, stderr: bytes)
                 Task { @MainActor in DeveloperLog.shared.recordError(failure, observed: observation) }
             }
+        }
+        // Even a failed command can write more than the limit. Keep its
+        // existing failure classification, without remembering a miss.
+        if result.count > byteLimit {
+            throw exit.succeeded && !Task.isCancelled ? ReadFailure.oversized : .interrupted
         }
         return exit.succeeded && !Task.isCancelled ? result : nil
     }

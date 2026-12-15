@@ -1634,6 +1634,14 @@ private actor ResolverConcurrencyProbe {
             guard large == Data(repeating: 32, count: 131_072),
                   await TicketResolver.runProcessForTesting(URL(fileURLWithPath: "/usr/bin/false"), []) == nil,
                   await TicketResolver.runProcessForTesting(URL(fileURLWithPath: "/dev/null"), []) == nil else { return }
+            let limit = TicketResolver.recordByteLimit
+            // A valid JSON prefix padded to exactly the limit must not mask
+            // even one additional byte, including one in the final drain.
+            guard await TicketResolver.runProcessForTesting(printf, ["[]%\(limit - 2)s", ""])?.count == limit,
+                  await TicketResolver.runProcessForTesting(printf, ["[]%\(limit - 1)s", ""]) == nil,
+                  await TicketResolver.runProcessForTesting(printf, ["[]%\(2 * limit)s", ""]) == nil,
+                  await TicketResolver.runProcessForTesting(printf, ["ok"]) == Data("ok".utf8) else { return }
+            print("Exact command output accepted, oversized replies rejected and next read succeeded")
             let start = ContinuousClock.now
             let timedOut = await TicketResolver.runProcessForTesting(URL(fileURLWithPath: "/bin/sleep"), ["5"], timeout: 0.1)
             processResult.set(timedOut == nil && start.duration(to: .now) < .seconds(2))
