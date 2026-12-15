@@ -2380,17 +2380,44 @@ private struct OverlayRootView: View {
          "zoom": zoom.percent, "baseline": NSStringFromSize(sizing.content.size), "overflow": false]
     }
 
-    func captureProbe(to url: URL) {
-        guard let view = panel.contentView else { return }
-        view.layoutSubtreeIfNeeded()
-        guard let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: representation)
-        guard let data = representation.representation(using: .png, properties: [:]) else { return }
-        if CardLayoutProbe.enabled {
-            let metrics = url.deletingPathExtension().appendingPathExtension("json")
-            try? JSONEncoder().encode(CardLayoutProbe.frames(in: view)).write(to: metrics, options: .atomic)
+    private struct ProbeImage: Equatable {
+        let png: Data
+        let frames: [String: [CGFloat]]?
+
+        func save(to url: URL) {
+            if let frames {
+                let metrics = url.deletingPathExtension().appendingPathExtension("json")
+                try? JSONEncoder().encode(frames).write(to: metrics, options: .atomic)
+            }
+            try? png.write(to: url, options: .atomic)
         }
-        try? data.write(to: url, options: .atomic)
+    }
+
+    private func probeImage() -> ProbeImage? {
+        guard let view = panel.contentView else { return nil }
+        view.layoutSubtreeIfNeeded()
+        guard let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: representation)
+        guard let data = representation.representation(using: .png, properties: [:]) else { return nil }
+        return ProbeImage(png: data, frames: CardLayoutProbe.enabled ? CardLayoutProbe.frames(in: view) : nil)
+    }
+
+    func captureProbe(to url: URL) { probeImage()?.save(to: url) }
+
+    /// Only static layout fixtures may finish early. Preserve the normal
+    /// capture deadline if focus, pixels or measured frames are unsettled.
+    func captureStaticLayout(to url: URL, deadline: DispatchTime) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
+            let first = panel.isKeyWindow ? probeImage() : nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
+                if let first, let frames = first.frames, !frames.isEmpty, frames["working"] == nil,
+                   panel.isKeyWindow, first == probeImage() {
+                    first.save(to: url)
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: deadline) { self.captureProbe(to: url) }
+                }
+            }
+        }
     }
 
     func advanceCaptureProbe() {
