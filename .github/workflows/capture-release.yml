@@ -282,9 +282,9 @@ jobs:
                                   raise SystemExit(f"Wrong retry destination action in {name}")
                               if x < 10 or x + w > (290 if zoom == "30" else 410) or h < (26 if inline else 13):
                                   raise SystemExit(f"Retry address clipped in {name}")
-                              base_x, base_y, base_w, _ = before_retry["retry"]
+                              base_x, base_y, base_w, base_h = before_retry["retry"]
                               if (width < (44 if inline else 110) or abs(top - base_y) > 0.5
-                                      or abs(left + width/2 - base_x - base_w/2) > 0.5):
+                                      or abs(height - base_h) > 0.5 or abs(left + width/2 - base_x - base_w/2) > 0.5):
                                   raise SystemExit(f"Retry button moved in {name}")
                           elif state == "retry":
                               if "inlineAddress" not in sample:

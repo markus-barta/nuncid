@@ -1231,6 +1231,8 @@ private struct OverlayContent: View {
             .frame(width: constrainedSize.width, height: height * scale)
             Button(action: inline ? action.submit : action.review) {
                 Label(label, systemImage: inline ? action.kind.image : "magnifyingglass")
+                    // Match the taller retry symbol when the label changes to Review Target.
+                    .frame(minHeight: action.confirmation == nil ? 18 : nil)
             }
             .id(action.id).id(inline)
             .help("\(label) · \(action.target)")
@@ -1261,7 +1263,7 @@ private struct OverlayContent: View {
             .overlay(alignment: .top) { Divider() }
         } else if let retry, retry.pending {
             Button(action: retry.submit) {
-                Label(retry.kind.label, systemImage: retry.kind.image)
+                Label(retry.kind.label, systemImage: retry.kind.image).frame(minHeight: 18)
             }
             .disabled(true)
             .help(retry.description)
