@@ -862,12 +862,54 @@ enum LookupSourceLifecyclePolicy {
             }
             await pending.value
             coordinator.performManualLookup()
-            guard overlay.debugNavigation == .all, overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
+            guard overlay.debugNavigation == .projects, overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
                   defaults.string(forKey: "lastSeenTracker") == "ppm", defaults.object(forKey: "lastPPMProject") == nil,
                   await reads.sent == [.issue(tracker: .ppm, key: "SHARED-42")], pinWrites == 0, pasteReads == 0,
                   LookupSourceSnapshot.captureCount == captures, !coordinator.exploration.automaticEnabled else {
                 return ["manual result or lookup scope changed"]
             }
+            // The first manual hit is a single result. Project arrows are
+            // still live, so count those callbacks without moving the card.
+            let realProjectStep = overlay.onCycleProject
+            var arrowSteps = 0
+            overlay.onCycleProject = { _ in arrowSteps += 1 }
+            coordinator.handleInput(.letters("sample"))
+            coordinator.handleInput(.hyphen)
+            coordinator.handleInput(.digits("61"))
+            guard let shown = overlay.selectedLine, overlay.debugNavigationInputs(), overlay.debugInput == "SAMPLE-61",
+                  coordinator.editState.completeKey?.number == 61, arrowSteps == 2 else {
+                return ["result navigation discarded a draft on the only manual result"]
+            }
+            coordinator.handleInput(.paste("SAMPLE-62"))
+            guard let nextRead = coordinator.editTask, overlay.debugNavigationInputs(), !nextRead.isCancelled,
+                  overlay.debugInput == "SAMPLE-62", arrowSteps == 4 else {
+                return ["result navigation cancelled a request on the only manual result"]
+            }
+            overlay.onCycleProject = realProjectStep
+            let another = TicketLine(key: "SAMPLE-63", state: "open", title: "Another", source: "ppm")
+            overlay.replacePinnedResults([shown, another])
+            overlay.advanceCaptureProbe()
+            overlay.finishNavigationProbe()
+            await nextRead.value
+            guard nextRead.isCancelled, overlay.debugNavigation == .all, overlay.selectedLine == another,
+                  await reads.sent.count == 1 else { return ["a second manual result did not restore navigation"] }
+            overlay.retreatCaptureProbe()
+            overlay.finishNavigationProbe()
+            overlay.replacePinnedResults([shown])
+            guard overlay.debugNavigation == .projects, overlay.selectedLine == shown,
+                  overlay.debugVisibleStatus == nil, !coordinator.exploration.isActive else {
+                return ["a manual result showed an empty-card hint or lost project navigation"]
+            }
+            // A suspended scan can offer additional stops even when this
+            // panel displays one line. Honor the coordinator's navigation.
+            let manualState = overlay.manualEntryState
+            overlay.manualEntryState = { (.all, "SHARED") }
+            overlay.refreshManualEntry()
+            guard overlay.debugNavigation == .all, overlay.debugVisibleStatus == nil else {
+                return ["manual card suppressed additional scan results"]
+            }
+            overlay.manualEntryState = manualState
+            overlay.refreshManualEntry()
             // Exercise the UI transition without invoking macOS permission or capture APIs.
             coordinator.detection.toggle()
             coordinator.publishDetectionState(activity: "Detection on")
@@ -983,6 +1025,7 @@ enum LookupSourceLifecyclePolicy {
                 }
             }
         }
+        print("One manual result kept drafts and pending requests until another result became available")
         print("Empty manual hint survived paste, both arrows and three wheel routes across all four access states")
         return []
     }
