@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [261215160013.0.0] - 2026-12-15
+
+- Fix a privacy risk in releases 42 through 45. A custom GitHub CLI host or enterprise-only sign-in could route github.com lookups to another host. Nuncid now targets github.com and asks for confirmation when the host is unclear (NUNCID-230, NUNCID-243).
+- Open Settings to look up a ticket or control detection when the menu icon is hidden. Shortcuts stay inside the recorder while editing (NUNCID-212, NUNCID-219, NUNCID-242).
+- Keep unfinished numbers on the card when switching windows. Escape cancels an ordinary ticket lookup marked with an hourglass and stops detection while preserving the pin. See the saved project, correct separators and review changed tracker choices before sending a number (NUNCID-214, NUNCID-223, NUNCID-226, NUNCID-238, NUNCID-259, NUNCID-264).
+- Keep tracker names case-sensitive on cards and show the repository for verified GitHub links. Return reveals a hidden tracker selection before confirming it. Return or Enter with Shift, Command, Control or Option leaves a draft in place (NUNCID-252, NUNCID-254, NUNCID-255, NUNCID-266).
+- Explain missing tools, timeouts, oversized replies and replies that failed validation. Retry shows the full destination or lets you review it first. Overlapping requests share more work (NUNCID-228, NUNCID-239, NUNCID-241, NUNCID-253, NUNCID-258, NUNCID-263).
+- Warn before removing a profile or browser link, flag shared addresses and preserve settings on redundant edits (NUNCID-209, NUNCID-218, NUNCID-220, NUNCID-225).
+- Stop queued screen reads when the desktop becomes unavailable, recheck tracker profiles before launching a Paimos command and clear fully expired snapshots (NUNCID-222, NUNCID-235, NUNCID-246).
+- Keep setup separate from staged updates. Hide the helper once capture works, explain rejected updates and improve Settings feedback and contrast (NUNCID-233, NUNCID-234, NUNCID-237, NUNCID-240, NUNCID-244, NUNCID-245, NUNCID-249, NUNCID-250).
+- Avoid GitHub sign-in checks until requested and disable optional GitHub CLI telemetry and update checks in Nuncid commands (NUNCID-231, NUNCID-232).
+- Reduce work on dense screens, repeated project matches, long titles and descriptions, and quiet cards. Release cancelled reads sooner and leave source artwork out of the app bundle (NUNCID-204, NUNCID-210, NUNCID-221, NUNCID-224, NUNCID-227, NUNCID-229, NUNCID-236, NUNCID-247, NUNCID-251, NUNCID-256, NUNCID-260, NUNCID-262).
+- Retire two unused debug commands that printed screen or ticket data. Packaged releases did not include these commands (NUNCID-265).
+
 ## [261215070856.0.0] - 2026-12-15
 
 - With detection off, choose **Look Up a Ticket…** from the menu. Type a key or paste a link without starting a scan (NUNCID-188).
