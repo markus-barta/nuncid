@@ -22,6 +22,19 @@ struct ReleaseNote: Identifiable, Equatable {
 enum ReleaseHistory {
     static let notes: [ReleaseNote] = [
         ReleaseNote(
+            version: "261215160013.0.0",
+            isoDate: "2026-12-15",
+            date: "15 December 2026",
+            theme: "Privacy",
+            headline: "Check where your lookup goes.",
+            intro: "A custom GitHub CLI host could receive details from a github.com lookup. Nuncid now targets github.com and asks you to confirm an unclear destination.",
+            items: [
+                ReleaseNoteItem(label: "Manual lookup", detail: "Open Settings to look up a ticket with detection off. If you switch windows mid-number, the card keeps your draft."),
+                ReleaseNoteItem(label: "Retry", detail: "See why a lookup failed and retry the same ticket or GitHub reference.")
+            ],
+            versionScheme: .calVer3
+        ),
+        ReleaseNote(
             version: "261215070856.0.0",
             isoDate: "2026-12-15",
             date: "15 December 2026",
