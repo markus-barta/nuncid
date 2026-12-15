@@ -27,8 +27,10 @@ import Combine
         let expectsFailure = Bundle.main.object(forInfoDictionaryKey: "NuncidProbeExpectsFailure") as? Bool == true
         let menu = NSMenu()
         menu.addItem(MenuBarActionTarget.updateItem(.check, driver: driver))
+        var attemptedRestart = false
         observation = driver.$state.sink { state in
             if state == .ready {
+                guard !attemptedRestart else { record("restart-did-not-resume"); Darwin.exit(1) }
                 record("ready;waiting-for-user")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     guard !expectsFailure, !NSApp.windows.contains(where: \.isVisible),
@@ -45,6 +47,7 @@ import Combine
                         record("stale-click-changed-installation"); Darwin.exit(1)
                     }
                     menu.addItem(MenuBarActionTarget.updateItem(restart, driver: driver))
+                    attemptedRestart = true
                     menu.performActionForItem(at: 1)
                 }
             } else if state == .failed || state == .checkFailed {

@@ -201,7 +201,11 @@ enum SignedUpdatePolicy {
     private var updater: SPUUpdater?
     private var developTimer: Timer?
     private var installReply: ((SPUUserUpdateChoice) -> Void)?
-    @Published private var requestedRestart: ReleaseIdentity?
+    private enum RestartRequest {
+        case requested(ReleaseIdentity)
+        case foreground(ReleaseIdentity)
+    }
+    @Published private var requestedRestart: RestartRequest?
     private var userRequestedCheck = false
     private(set) var lastFailureWasValidation = false
     private(set) var lastFailureCodes: [String] = []
@@ -321,7 +325,6 @@ enum SignedUpdatePolicy {
         }
         switch shown {
         case .restart:
-            guard let staged else { return false }
             if let reply = installReply {
                 installReply = nil
                 state = .installing
@@ -330,8 +333,10 @@ enum SignedUpdatePolicy {
             }
             // Sparkle owns the on-quit installer. Resuming its foreground
             // cycle is asynchronous, so check the target again on reply.
-            requestedRestart = staged
+            guard beginRestart(canCheck: updater?.canCheckForUpdates == true && updater?.sessionInProgress == false)
+            else { return false }
         case .check, .retryCheck, .retryDownload:
+            guard updater?.canCheckForUpdates == true else { return false }
             userRequestedCheck = true
             state = .checking
         }
@@ -339,10 +344,27 @@ enum SignedUpdatePolicy {
         return true
     }
 
+    // A click is a request to resume one check, never standing permission
+    // for a later automatic session to install the same release.
+    func beginRestart(canCheck: Bool) -> Bool {
+        guard canCheck, state == .ready, installReply == nil, requestedRestart == nil,
+              let staged, staged == candidate else { return false }
+        requestedRestart = .requested(staged)
+        return true
+    }
+
+    func notePresentation(userInitiated: Bool) {
+        guard userInitiated, case let .requested(target) = requestedRestart else {
+            requestedRestart = nil
+            return
+        }
+        requestedRestart = .foreground(target)
+    }
+
     private func consumeRestart() -> Bool {
-        guard let requestedRestart else { return false }
-        self.requestedRestart = nil
-        return requestedRestart == staged && requestedRestart == candidate
+        defer { requestedRestart = nil }
+        guard case let .foreground(target) = requestedRestart else { return false }
+        return target == staged && target == candidate
     }
 
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
@@ -384,6 +406,7 @@ enum SignedUpdatePolicy {
 
     // Always replace the target and its optional foreground reply together.
     private func stage(reply: ((SPUUserUpdateChoice) -> Void)? = nil) {
+        requestedRestart = nil
         staged = candidate
         installReply = reply
         state = .ready
@@ -412,12 +435,12 @@ enum SignedUpdatePolicy {
         // An unsuccessful scheduled check can leave the state unchanged.
         // Refresh the timestamp in an open Settings window in that case too.
         objectWillChange.send()
-        // A background cycle finishing must not erase a user's pending request
-        // to resume its staged update in a new foreground cycle.
-        if updateCheck == .updates {
-            userRequestedCheck = false
-            requestedRestart = nil
-        }
+        finishCycle(updateCheck)
+    }
+
+    func finishCycle(_ updateCheck: SPUUpdateCheck) {
+        requestedRestart = nil
+        if updateCheck == .updates { userRequestedCheck = false }
     }
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool { false }
 
@@ -428,6 +451,7 @@ enum SignedUpdatePolicy {
     func showUpdateFound(with appcastItem: SUAppcastItem, state updateState: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
         checkIdentity(appcastItem)
+        notePresentation(userInitiated: updateState.userInitiated && !appcastItem.isInformationOnlyUpdate)
         guard !appcastItem.isInformationOnlyUpdate else { reply(.dismiss); return }
         if updateState.stage == .installing {
             if consumeRestart() { state = .installing; reply(.install) }

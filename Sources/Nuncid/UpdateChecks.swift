@@ -146,6 +146,34 @@ import Sparkle
         expect(driver.performAction(restart) && installs == 1 && driver.state == .installing, "menu action installs once")
         driver.performAction(restart)
         expect(installs == 1, "double click cannot restart twice")
+        // Sparkle also stages updates for normal quit without holding an
+        // install reply. Exercise that path without starting a real updater.
+        func deferred(_ change: (AppUpdater) -> Void) -> Int {
+            let session = AppUpdater(startingUpdater: false, defaults: defaults)
+            session.noteCandidate(release)
+            var count = 0
+            session.showReady { if $0 == .install { count += 1 } }
+            session.dismissUpdateInstallation()
+            expect(!session.beginRestart(canCheck: false), "a busy updater cannot accept a restart")
+            expect(session.beginRestart(canCheck: true) && !session.beginRestart(canCheck: true),
+                   "only one foreground request can be pending")
+            change(session)
+            session.showReady { if $0 == .install { count += 1 } }
+            return count
+        }
+        expect(deferred { _ in } == 0, "an unconfirmed cycle inherited restart consent")
+        expect(deferred { $0.notePresentation(userInitiated: false) } == 0, "a scheduled cycle inherited restart consent")
+        expect(deferred { $0.notePresentation(userInitiated: true); $0.noteCandidate(changed) } == 0,
+               "a changed sequence inherited restart consent")
+        expect(deferred { $0.notePresentation(userInitiated: true); $0.noteCandidate(installed) } == 0,
+               "a changed version inherited restart consent")
+        expect(deferred { $0.notePresentation(userInitiated: true); $0.finishCycle(.updates) } == 0,
+               "a finished check left restart consent behind")
+        expect(deferred {
+            $0.notePresentation(userInitiated: true)
+            $0.fail(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
+        } == 0, "an unsuccessful check left restart consent behind")
+        expect(deferred { $0.notePresentation(userInitiated: true) } == 1, "matching foreground resume was blocked")
         var acknowledged = false
         driver.showUpdaterError(NSError(domain: "test", code: 1), acknowledgement: { acknowledged = true })
         expect(acknowledged && driver.state == .failed && !driver.canAct, "failure discards stale install callback")
