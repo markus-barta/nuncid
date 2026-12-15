@@ -157,7 +157,7 @@ for that address, including its aliases. Unrecognized or mixed links stop with
 a message. GitHub PR and run links and scoped `gh` commands use the same
 classification rules as screen references.
 Run, PR and repository cache identities are distinct.
-On a GitHub card or while a GitHub lookup is pending or unsuccessful, enter a full ticket key or paste a GitHub link. A bare number or project arrow cannot reuse a previously saved ticket. You can still choose a project first and then enter its number.
+On a GitHub card or while a GitHub lookup is pending or unsuccessful, enter a full ticket key or paste a GitHub link. A bare number or project arrow cannot reuse a previously saved ticket. You can still choose a project first and then enter its number. If typing digits cancels a pending GitHub lookup, dismiss the hint before typing a new number on the previous card.
 
 Hover over a reference again or navigate back to it to refresh an expired card.
 Active runs expire after 30 seconds, completed runs after 5 minutes, and tickets

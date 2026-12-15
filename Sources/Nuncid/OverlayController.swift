@@ -826,6 +826,7 @@ enum LiteralKeyHint: Equatable {
         var text: String?
         var preview: String?
         var hint: LiteralKeyHint?
+        var gitHub = false
         var active: Bool { text != nil || preview != nil }
     }
 
@@ -1629,6 +1630,10 @@ private struct OverlayRootView: View {
     // Replacing that status retires the attempted destination with it.
     private(set) var missedIssue: MissedIssue?
     private var manualMiss = false
+    // A pending lookup belongs to its draft. Cancelling it restores the
+    // underlying result, including any previous GitHub miss.
+    var hasGitHubDraft: Bool { viewState.entry.draft.gitHub }
+    var showingGitHubGuidance: Bool { viewState.guidance == .gitHub }
     private(set) var hasGitHubEntry = false
     private var statusText: String? { didSet { missedIssue = nil; manualMiss = false; hasGitHubEntry = false } }
     private var eventMonitor: Any?
@@ -2280,22 +2285,18 @@ private struct OverlayRootView: View {
     }
 
     func clearUnconfirmedInput() {
-        if selectedLine != nil { hasGitHubEntry = false }
         let draft = viewState.entry.draft
         guard draft.active else { return }
         if draft.text != selectedLine?.key || draft.preview != nil || draft.hint != nil { setInput(nil) }
     }
 
-    func setInput(_ value: String?, projectPreview: String? = nil, keyHint: LiteralKeyHint? = nil) {
+    func setInput(_ value: String?, projectPreview: String? = nil, keyHint: LiteralKeyHint? = nil,
+                  gitHub: Bool = false) {
         // An older queued arrow must not clear a newer draft or pending key.
         if value != nil { resetResultInteraction() } else { dismissGuidance() }
         cancelTrackerChoice()
-        viewState.updateEntry(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint))
-    }
-
-    func setGitHubInput(_ value: String) {
-        setInput(value)
-        hasGitHubEntry = true
+        viewState.updateEntry(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint,
+                                    gitHub: value != nil && gitHub))
     }
 
     func showPinnedStatus(_ status: String, miss: MissedIssue? = nil, gitHub: Bool = false) {
