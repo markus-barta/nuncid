@@ -196,8 +196,12 @@ private final class ExplorationMarkerView: NSView {
         lastHoverPoint = point
         if isActive, automaticEnabled, current == displays, refreshAfter == nil {
             tiles.follow(point)
-            promoted = occurrence(at: point)?.jobID
-            if let promoted { select(promoted, retry: false, near: point) }
+            let hit = occurrence(at: point)
+            promoted = hit?.jobID
+            if let promoted {
+                selectedBounds = hit?.anchor.bounds
+                select(promoted, retry: false, near: point)
+            }
             pump()
             return
         }
@@ -726,13 +730,17 @@ private final class ExplorationMarkerView: NSView {
                 guard replace else { continue }
                 occurrences[index] = candidate
                 guard previous.jobID != id else { continue }
-                if selected == previous.jobID, let bounds = selectedBounds,
-                   ExplorationPolicy.sameOccurrence(bounds, previous.anchor.bounds) {
+                // Navigation can precede geometry during a rescan. Do not
+                // strand a selection on the last job we are about to retire.
+                let retired = !occurrences.contains { $0.jobID == previous.jobID }
+                if selected == previous.jobID, retired || selectedBounds.map({
+                    ExplorationPolicy.sameOccurrence($0, previous.anchor.bounds)
+                }) != false {
                     selected = id
                     selectedBounds = anchor.bounds
                     refreshSelection()
                 }
-                if link, !occurrences.contains(where: { $0.jobID == previous.jobID }) {
+                if link, retired, selected != previous.jobID {
                     if promoted == previous.jobID { promoted = id }
                     previousNavigationIDs.removeAll { $0 == previous.jobID }
                     workers.removeValue(forKey: previous.jobID)?.cancel()
@@ -1264,9 +1272,12 @@ private final class ExplorationMarkerView: NSView {
             publish(key, upper)
             guard session.selected == multi, session.occurrences.filter({ $0.jobID == single }).count == 2,
                   session.jobs.count == 2 else { return ["overlapping tiles displaced an explicit URL or moved selection"] }
-            session.selectedBounds = lower
+            // Simulate navigation before geometry arrives, and a stale
+            // selection rectangle from a previous scan.
+            session.selectedBounds = linkFirst ? nil : repeatBounds
             publish(link, lower)
-            guard session.selected == single, overlay.selectedLine == nil, status.contains("SHARED-2 on ppm"),
+            guard session.selected == single, session.selectedBounds == lower,
+                  overlay.selectedLine == nil, status.contains("SHARED-2 on ppm"),
                   session.occurrences.allSatisfy({ $0.jobID == single })
             else { return ["a verified fallback overrode the selected explicit link"] }
             session.select(single, retry: true, near: point)
