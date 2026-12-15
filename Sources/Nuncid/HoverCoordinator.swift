@@ -899,6 +899,25 @@ enum LookupSourceLifecyclePolicy {
         await typo.value
         await coordinator.editTask?.value
         guard pauses == [320_000_000], overlay.selectedLine?.key == "SALT-3" else { return ["typo changed the entry delay"] }
+        refresh([sand])
+        let earlier = await reads.sent
+        let queued = await TrackerReadBudget.whileQueued {
+            coordinator.handleInput(.paste("SAND-48"))
+        } change: { refresh([moved]) }
+        await coordinator.editTask?.value
+        guard queued, let prompt = overlay.debugChoice, prompt.key == "SAND-48",
+              prompt.options == [.pma], prompt.highlighted == nil, await reads.sent == earlier else {
+            return ["a queued manual key did not wait for the new owner to be confirmed"]
+        }
+        coordinator.handleInput(.paste("49"))
+        guard let updated = overlay.debugChoice, updated.key == "SAND-49", updated.options == [.pma],
+              coordinator.editTask == nil, await reads.sent == earlier else {
+            return ["a pasted number bypassed a queued owner confirmation"]
+        }
+        updated.answer(updated.id, .pma)
+        await coordinator.editTask?.value
+        guard await reads.sent == earlier + [.issue(tracker: .pma, key: "SAND-49")],
+              overlay.selectedLine?.key == "SAND-49" else { return ["the confirmed queued key did not resolve"] }
         print("Unrelated project guesses waited for Return and a transposition applied after 320 ms")
         print("Project preview refresh: 8 changed or missing routes, zero automatic reads, stable 320 ms pause")
         return []
@@ -2070,6 +2089,7 @@ enum LookupSourceLifecyclePolicy {
         // next number if discovery has a different destination.
         let miss = overlay.missedIssue
         let previous = miss?.project == project ? miss?.tracker : nil
+        let revision = directory.configuration.revision
         let confirmOwner = replacingProject != nil || (miss?.project == project && previous == nil)
         let route = explicitTracker.map(TrackerDirectory.ManualRoute.direct)
             ?? directory.manualRoute(for: project, continuing: current, afterMissOn: previous, confirmOwner: confirmOwner)
@@ -2109,6 +2129,11 @@ enum LookupSourceLifecyclePolicy {
             // switching trackers. Re-check ownership for a new number.
             if !continuingNumber { editState.rememberProject(project) }
             let connections = directory.connections
+            let spec = CandidateSpec.issue(tracker: tracker, key: key)
+            let origin: TrackerDirectory.IssueAccess.Origin = explicitTracker != nil ? .explicit
+                : current == tracker ? .continuation : .manual
+            let access = TrackerDirectory.IssueAccess(origin, directory: directory, revision: revision,
+                                                      preview: explicitTracker == nil ? preview : nil)
             overlay.setInput(key)
             if retry { overlay.retryStarted(key) }
             activity.entry("Resolving \(key)…")
@@ -2120,8 +2145,24 @@ enum LookupSourceLifecyclePolicy {
                     invalidateDestination(project: project, number: number)
                     return
                 }
-                let line = await resolver.resolve(.issue(tracker: tracker, key: key), retryMiss: retry)
+                let line = await resolver.resolve(spec, retryMiss: retry, access: access)
                 guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
+                guard access.permits(spec) else {
+                    if explicitTracker != nil {
+                        editState.endContinuation()
+                        overlay.setInput(nil)
+                        let status = "Tracker \(tracker.rawValue) is no longer available."
+                        overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: nil))
+                        activity.status(status)
+                    } else if let preview, directory.preview(for: preview.query, current: preview.current)?.key != project {
+                        invalidateDestination(project: project, number: number)
+                    } else {
+                        // Never switch owners after a queued Return. Even one
+                        // remaining option requires a fresh confirmation.
+                        resolveDirect(project: project, number: number, directory: directory, replacingProject: project)
+                    }
+                    return
+                }
                 editState.finishedProjectLookup()
                 if let line {
                     overlay.replacePinnedResults([line], selecting: line.key)

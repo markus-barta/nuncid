@@ -337,7 +337,7 @@ private actor ResolverConcurrencyProbe {
             let explicit = ScreenReferenceClassifier.classify(.init(lines: ["https://pm.barta.cm/issues/SHARED-112"]))
                 .flatMap(\.lookupSpecs)
             guard explicit == [.issue(tracker: .ppm, key: "SHARED-112")],
-                  await parallelResolver.resolveScreen(explicit, read: screen.read).map(\.spec) == explicit else { return }
+                  await parallelResolver.resolveScreen(explicit, read: screen.read, access: .init(.explicit)).map(\.spec) == explicit else { return }
             TrackerDirectory.shared.replace(connections: [TrackerConnection.defaults[1]],
                                             projects: TrackerDirectory.shared.projects, persist: false)
             let current = ScreenReferenceClassifier.classify(.init(lines: ["SHARED-113"])).flatMap(\.lookupSpecs)

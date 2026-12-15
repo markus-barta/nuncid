@@ -141,13 +141,14 @@ actor TicketResolver {
         }
     }
 
-    func resolve(_ spec: CandidateSpec, retryMiss: Bool = false) async -> TicketLine? {
-        guard !Task.isCancelled else { return nil }
+    func resolve(_ spec: CandidateSpec, retryMiss: Bool = false,
+                 access: TrackerDirectory.IssueAccess? = nil) async -> TicketLine? {
+        guard !Task.isCancelled, access?.permits(spec) != false else { return nil }
         applyPendingClear()
         // Only a deliberate retry can retire this destination's cached miss.
         // Verified entries and any in-flight read still win.
         if retryMiss { forgetMisses(for: [spec]) }
-        return await resolveEntry(spec, generation: cacheGeneration)?.line
+        return await resolveEntry(spec, generation: cacheGeneration, access: access)?.line
     }
 
     struct ScreenMatch: Sendable {
@@ -159,12 +160,13 @@ actor TicketResolver {
     /// The caller supplies only the already verified owners of one reference.
     /// The sliding window bounds queued work for this job. TrackerReadBudget
     /// still controls actual reads across jobs, manual entry and shared hits.
-    func resolveScreen(_ specs: [CandidateSpec], read: ScreenSession.Read) async -> [ScreenMatch] {
+    func resolveScreen(_ specs: [CandidateSpec], read: ScreenSession.Read,
+                       access: TrackerDirectory.IssueAccess? = .init(.screen)) async -> [ScreenMatch] {
         guard !specs.isEmpty, !Task.isCancelled, read.current else { return [] }
         applyPendingClear()
         let generation = cacheGeneration
         if specs.count == 1 {
-            guard let match = await match(specs[0], generation: generation, read: read) else { return [] }
+            guard let match = await match(specs[0], generation: generation, read: read, access: access) else { return [] }
             return [match]
         }
         let count = min(specs.count, ExplorationPreferences.load().parallelLookups)
@@ -173,7 +175,7 @@ actor TicketResolver {
             var next = 0
             while next < count {
                 let index = next
-                group.addTask { (index, await self.match(specs[index], generation: generation, read: read)) }
+                group.addTask { (index, await self.match(specs[index], generation: generation, read: read, access: access)) }
                 next += 1
             }
             while let (index, value) = await group.next() {
@@ -184,7 +186,7 @@ actor TicketResolver {
                 results[index] = value
                 if next < specs.count {
                     let index = next
-                    group.addTask { (index, await self.match(specs[index], generation: generation, read: read)) }
+                    group.addTask { (index, await self.match(specs[index], generation: generation, read: read, access: access)) }
                     next += 1
                 }
             }
@@ -193,10 +195,12 @@ actor TicketResolver {
     }
 
     /// Return the original expiry with the exact result, even on a shared or persisted hit.
-    private func match(_ spec: CandidateSpec, generation: Int, read: ScreenSession.Read?) async -> ScreenMatch? {
+    private func match(_ spec: CandidateSpec, generation: Int, read: ScreenSession.Read?,
+                       access: TrackerDirectory.IssueAccess? = nil) async -> ScreenMatch? {
         guard read?.current != false,
-              let entry = await resolveEntry(spec, generation: generation, screenRead: read),
-              let line = entry.line, !Task.isCancelled, generation == cacheGeneration, read?.current != false else { return nil }
+              let entry = await resolveEntry(spec, generation: generation, screenRead: read, access: access),
+              let line = entry.line, !Task.isCancelled, generation == cacheGeneration, read?.current != false,
+              access?.permits(spec) != false else { return nil }
         return ScreenMatch(spec: spec, line: line, expiresAt: entry.expiresAt(key: spec.cacheKey))
     }
 
@@ -207,10 +211,11 @@ actor TicketResolver {
     }
 #endif
 
-    private func resolveEntry(_ spec: CandidateSpec, generation: Int, screenRead: ScreenSession.Read? = nil) async -> CacheEntry? {
-        guard generation == cacheGeneration, !Task.isCancelled else { return nil }
-        if lookupForTesting == nil, case let .issue(tracker, _) = spec,
-           !TrackerDirectory.shared.connections.contains(where: { $0.tracker == tracker }) { return nil }
+    private func resolveEntry(_ spec: CandidateSpec, generation: Int, screenRead: ScreenSession.Read? = nil,
+                              access: TrackerDirectory.IssueAccess?) async -> CacheEntry? {
+        guard generation == cacheGeneration, !Task.isCancelled, access?.permits(spec) != false else { return nil }
+        // Production issue lookups always carry the origin that authorized them.
+        if lookupForTesting == nil, case .issue = spec, access == nil { return nil }
         let key = spec.cacheKey
         guard key.containsOnlyASCII else { return nil }
         if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry }
@@ -218,7 +223,7 @@ actor TicketResolver {
         // the first surviving caller takes over and the rest join that lookup.
         while inFlight[key] != nil {
             await waitForLookup(key, generation: generation)
-            guard generation == cacheGeneration, !Task.isCancelled else { return nil }
+            guard generation == cacheGeneration, !Task.isCancelled, access?.permits(spec) != false else { return nil }
             if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry }
         }
         inFlight[key] = [:]
@@ -227,12 +232,15 @@ actor TicketResolver {
         await TrackerReadBudget.shared.configure(ExplorationPreferences.load().parallelLookups)
         guard await TrackerReadBudget.shared.acquire() else { return nil }
         defer { Task { await TrackerReadBudget.shared.release() } }
-        guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false else { return nil }
+        guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false,
+              access?.permits(spec) != false else { return nil }
         let line: TicketLine?
         if let lookupForTesting { line = await lookupForTesting(spec) }
         else {
             switch spec {
-            case let .issue(tracker, key): line = await resolveIssue(tracker: tracker, key: key)
+            case let .issue(tracker, key):
+                guard let access else { return nil }
+                line = await resolveIssue(tracker: tracker, key: key, access: access)
             case let .pullRequest(number, repo):
                 guard number > 0, let requestedRepo = CandidatePlanner.validatedGitHubRepo(repo) else { return nil }
                 if let data = await Self.readPullRequest(number: number, repo: requestedRepo) {
@@ -245,7 +253,9 @@ actor TicketResolver {
         }
         // Cancellation is not a negative lookup and must never poison the miss cache.
         guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false else { return nil }
-        remember(line, for: key)
+        if let access {
+            guard access.performIfAllowed(spec, { remember(line, for: key) }) else { return nil }
+        } else { remember(line, for: key) }
         return cache[key]
     }
 
@@ -302,10 +312,9 @@ actor TicketResolver {
         return removalSucceeded
     }
 
-    private func resolveIssue(tracker: Tracker, key: String) async -> TicketLine? {
+    private func resolveIssue(tracker: Tracker, key: String, access: TrackerDirectory.IssueAccess) async -> TicketLine? {
         guard TokenParser.canonicalIssueKey(key) == key,
-              TrackerDirectory.shared.connections.contains(where: { $0.tracker == tracker }),
-              let data = await Self.readPaimos(tracker, ["issue", "get", key]) else { return nil }
+              let data = await Self.readPaimos(tracker, ["issue", "get", key], issue: (access, .issue(tracker: tracker, key: key))) else { return nil }
         return Self.issueLine(data: data, tracker: tracker, key: key)
     }
 
@@ -328,9 +337,10 @@ actor TicketResolver {
         )
     }
 
-    static func readPaimos(_ tracker: Tracker, _ arguments: [String]) async -> Data? {
+    static func readPaimos(_ tracker: Tracker, _ arguments: [String],
+                           issue: (TrackerDirectory.IssueAccess, CandidateSpec)? = nil) async -> Data? {
         guard let executable = findExecutable(named: "paimos") else { return nil }
-        return await run(executable, ["--instance", tracker.rawValue, "--json"] + arguments, localPaimosAuth: true)
+        return await run(executable, ["--instance", tracker.rawValue, "--json"] + arguments, localPaimosAuth: true, issue: issue)
     }
 
     static func matchesIssueKey(requested: String, returned: String) -> Bool {
@@ -495,6 +505,74 @@ actor TicketResolver {
         persist(generation: previous)
         guard await first.value, await second.value else { return false }
         return result == fresh && cache[spec.cacheKey]?.line == fresh
+    }
+
+    @MainActor static func checkQueuedOwnership() async -> [String] {
+        let a = ProjectDescriptor(key: "SHARED", name: "Shared", aliases: [], tracker: .ppm)
+        let b = ProjectDescriptor(key: "SHARED", name: "Shared", aliases: [], tracker: .pma)
+        let spec = CandidateSpec.issue(tracker: .ppm, key: "SHARED-2")
+        let line = TicketLine(key: "SHARED-2", state: "open", title: "Test", source: "ppm")
+        let screen = ScreenSession(probe: { true })
+        let all = TrackerConnection.defaults
+        let single = [all[0]]
+        typealias Origin = TrackerDirectory.IssueAccess.Origin
+        enum Change { case move, share, remove, disable, restore, same }
+        let cases: [(Origin, Change, Bool)] = [
+            (.screen, .move, false), (.screen, .remove, false), (.screen, .restore, false),
+            (.screen, .same, true), (.manual, .move, false), (.manual, .share, false),
+            (.manual, .restore, false), (.manual, .same, true), (.explicit, .move, true),
+            (.explicit, .disable, false), (.continuation, .move, true), (.continuation, .restore, false)
+        ]
+        for (origin, change, allowed) in cases {
+            let directory = TrackerDirectory(connections: all, projects: [a], persists: false)
+            let access = TrackerDirectory.IssueAccess(origin, directory: directory)
+            let requests = OSAllocatedUnfairLock(initialState: [CandidateSpec]())
+            let resolver = TicketResolver(lookupForTesting: { requested in
+                requests.withLock { $0.append(requested) }
+                return line
+            })
+            var pending: Task<TicketLine?, Never>?
+            let queued = await TrackerReadBudget.whileQueued {
+                pending = Task {
+                    if origin == .screen || origin == .explicit {
+                        return await resolver.resolveScreen([spec], read: screen.read, access: access).first?.line
+                    }
+                    return await resolver.resolve(spec, access: access)
+                }
+            } change: {
+                switch change {
+                case .move: directory.replace(connections: all, projects: [b])
+                case .share: directory.replace(connections: all, projects: [a, b])
+                case .remove: directory.replace(connections: all, projects: [])
+                case .disable: directory.replace(connections: [all[1]], projects: [b])
+                case .restore:
+                    directory.replace(connections: single, projects: [a])
+                    directory.replace(connections: all, projects: [a])
+                case .same: directory.replace(connections: all, projects: [a])
+                }
+            }
+            let result = await pending?.value
+            guard queued, requests.withLock({ $0 }) == (allowed ? [spec] : []),
+                  result == (allowed ? line : nil), await resolver.cache.count == (allowed ? 1 : 0),
+                  await resolver.inFlight.isEmpty else { return ["stale queued lookup: \(origin) / \(change)"] }
+        }
+        let directory = TrackerDirectory(connections: single, projects: [], persists: false)
+        let fallback = TrackerDirectory.IssueAccess(.manual, directory: directory)
+        guard fallback.permits(spec) else { return ["lost sole profile fallback"] }
+        directory.replace(connections: all, projects: [a])
+        guard !fallback.permits(spec) else { return ["fallback survived a configuration change"] }
+        for hit in [true, false] {
+            let access = TrackerDirectory.IssueAccess(.screen, directory: directory)
+            let resolver = TicketResolver(lookupForTesting: { _ in
+                directory.replace(connections: all, projects: [b])
+                return hit ? line : nil
+            })
+            guard await resolver.resolveScreen([spec], read: screen.read, access: access).isEmpty,
+                  await resolver.cache.isEmpty else { return ["late response became a cached hit or miss"] }
+            directory.replace(connections: all, projects: [a])
+            guard !access.permits(spec) else { return ["refused lookup revived after ownership was restored"] }
+        }
+        return []
     }
 
     static func checkScreenPause() async -> [String] {
@@ -698,6 +776,7 @@ actor TicketResolver {
     }
 
     private static func run(_ executable: URL, _ arguments: [String], localPaimosAuth: Bool = false,
+                            issue: (TrackerDirectory.IssueAccess, CandidateSpec)? = nil,
                             timeout: TimeInterval = ProcessExecutionPolicy.timeout) async -> Data? {
         guard !Task.isCancelled else { return nil }
         let process = Process()
@@ -728,7 +807,11 @@ actor TicketResolver {
         // the waiter. Finishing a stream is idempotent and survives early exit.
         let (exit, completion) = AsyncStream<Void>.makeStream()
         process.terminationHandler = { _ in completion.finish() }
-        do { try process.run() } catch {
+        do {
+            if let (access, spec) = issue {
+                guard try access.performIfAllowed(spec, { try process.run() }) else { throw CancellationError() }
+            } else { try process.run() }
+        } catch {
             completion.finish()
             _ = output.finish(stdout.fileHandleForReading, drain: false)
             if let stderr { _ = errorOutput.finish(stderr.fileHandleForReading, drain: false) }

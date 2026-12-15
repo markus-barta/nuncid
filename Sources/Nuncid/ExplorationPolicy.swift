@@ -239,10 +239,12 @@ enum ExplorationPolicy {
     }
 
     /// One resolver cache entry per destination, one exploration job per
-    /// ordered set of destinations. A shared key is never its first URL.
-    static func jobID(specs: [CandidateSpec], category: ScreenReferenceCategory, anchor: ScanFeedbackAnchor) -> String {
+    /// ordered set and origin. A plain key follows ownership changes. An
+    /// explicit link keeps its chosen profile, even with one initial owner.
+    static func jobID(specs: [CandidateSpec], category: ScreenReferenceCategory, anchor: ScanFeedbackAnchor,
+                      explicitIssue: Bool = false) -> String {
         guard let first = specs.first else { return "unresolved:\(category.rawValue):\(anchor.id)" }
-        guard specs.count > 1 else { return first.cacheKey }
+        if specs.count == 1, category != .issue || explicitIssue { return first.cacheKey }
         // Only issue keys expand. Profile names and keys cannot contain "|".
         return "owners:" + specs.map(\.cacheKey).joined(separator: "|")
     }
@@ -358,6 +360,26 @@ actor TrackerReadBudget {
 
 #if DEBUG
 extension TrackerReadBudget {
+    /// Occupy every real slot, then change the test directory only once
+    /// the request has reached the queue. Never depend on a timer delay.
+    @MainActor static func whileQueued(start: () -> Void, change: () -> Void) async -> Bool {
+        let slots = ExplorationPreferences.load().parallelLookups
+        await shared.configure(slots)
+        for index in 0..<slots {
+            guard await shared.acquire() else {
+                for _ in 0..<index { await shared.release() }
+                return false
+            }
+        }
+        start()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await shared.queuedForTesting == 0 && ContinuousClock.now < deadline { await Task.yield() }
+        let queued = await shared.queuedForTesting == 1
+        if queued { change() }
+        for _ in 0..<slots { await shared.release() }
+        return queued
+    }
+
     /// Exercise a private budget on its actor so grants and cancellation can
     /// be sequenced deterministically without any live reads or timer sleeps.
     func checkHandoffs() async -> [String] {

@@ -21,6 +21,8 @@ private struct ExplorationJob {
     let specs: [CandidateSpec]
     let contextReason: String
     var category: ScreenReferenceCategory = .unknown
+    var explicitIssue = false
+    var revision: UInt64?
     var outcome: ExplorationOutcome = .queued
     var lines: [TicketLine] = []
     var matches: [CandidateSpec] = []
@@ -364,7 +366,7 @@ private final class ExplorationMarkerView: NSView {
     func navigate(_ direction: Int, includeMisses: Bool) -> Bool {
         guard isActive else { return false }
         let ids = navigationIDs()
-        let eligible = Set(ids.filter { jobs[$0]?.outcome.isNavigable(includeMisses: includeMisses) == true })
+        let eligible = navigationTargets(ids, includeMisses: includeMisses)
         guard let next = ExplorationPolicy.next(in: ids, selected: selected, direction: direction, eligible: eligible) else { return true }
         let generation = sessionGeneration
         let presentation = presentationGeneration
@@ -378,6 +380,24 @@ private final class ExplorationMarkerView: NSView {
             select(next, retry: includeMisses, near: focus, revisitAt: Date())
         }
         return true
+    }
+
+    // Separate authorizations can still name the same single ticket. Keep
+    // one wheel stop for it, preferring the occurrence already selected.
+    private func navigationTargets(_ ids: [String], includeMisses: Bool) -> Set<String> {
+        var seen = Set<CandidateSpec>()
+        var targets = Set<String>()
+        let selectedJob = selected.flatMap { ids.contains($0) ? jobs[$0] : nil }
+        for id in ids {
+            guard let job = jobs[id], job.outcome.isNavigable(includeMisses: includeMisses) else { continue }
+            if job.category == .issue, job.specs.count == 1 {
+                if id != selected, let current = selectedJob,
+                   current.specs == job.specs, current.outcome.isNavigable(includeMisses: includeMisses) { continue }
+                guard seen.insert(job.specs[0]).inserted else { continue }
+            }
+            targets.insert(id)
+        }
+        return targets
     }
 
     private func select(_ id: String, retry: Bool, near point: CGPoint, revisitAt now: Date? = nil) {
@@ -477,8 +497,15 @@ private final class ExplorationMarkerView: NSView {
             workers[id] = Task { [weak self] in
                 guard let self else { return }
                 // Revisit only verified owners. Direct links always have a single target.
-                let results = await resolver.resolveScreen(job.matches.isEmpty ? job.specs : job.matches, read: read)
+                let specs = job.matches.isEmpty ? job.specs : job.matches
+                let access: TrackerDirectory.IssueAccess? = job.category == .issue
+                    ? .init(job.explicitIssue ? .explicit : .screen, revision: job.revision) : nil
+                let results = await resolver.resolveScreen(specs, read: read, access: access)
                 guard !Task.isCancelled, isActive, generation == sessionGeneration, mayContinue(read) else { return }
+                if let access, !specs.allSatisfy(access.permits) {
+                    retireChangedRoute(job)
+                    return
+                }
                 let lines = results.map { result in
                     let line = result.line
                     return TicketLine(key: line.key, state: line.state, title: line.title,
@@ -496,6 +523,27 @@ private final class ExplorationMarkerView: NSView {
                 renderMarkers(); pump()
             }
         }
+    }
+
+    // A changed route is neither a miss nor an invitation to try another
+    // profile. The next scan will classify the key against the new catalog.
+    private func retireChangedRoute(_ job: ExplorationJob) {
+        let id = job.id
+        workers[id] = nil; manualRequests.remove(id)
+        jobs[id] = nil
+        occurrences.removeAll { $0.jobID == id }
+        previousNavigationIDs.removeAll { $0 == id }
+        if promoted == id { promoted = nil }
+        if selected == id {
+            selected = nil; selectedBounds = nil
+            let status: String
+            if job.explicitIssue, case let .issue(tracker, _) = job.specs.first {
+                status = "Tracker \(tracker.rawValue) is no longer available."
+            } else { status = "Trackers changed · Point at the ticket again." }
+            overlay.showExploration([], status: status, near: focus, refreshing: true)
+            onStateChange?(true, false, status)
+        }
+        renderMarkers(); pump()
     }
 
     /// Scan priority follows the pointer independently of card placement.
@@ -688,6 +736,7 @@ private final class ExplorationMarkerView: NSView {
                   ScreenContextGeometry.isCompleteIdentifier(anchor.bounds, in: captureBounds) else { continue }
             // Semantic identity, not literal equality: PR42 and run42 in
             // different repositories must never share a resolution job.
+            let revision = reference.category == .issue ? TrackerDirectory.shared.configuration.revision : nil
             let specs = reference.lookupSpecs
             if specs.isEmpty, reference.category != .unknown, contextReads.count < 8 {
                 let ownerID = ScreenContextGeometry.owner(of: anchor.bounds, windows: windows)
@@ -709,14 +758,15 @@ private final class ExplorationMarkerView: NSView {
                     }
                 }
             }
-            let id = ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor)
+            let link = reference.category == .issue && reference.hasExplicitURL && !specs.isEmpty
+            let id = ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor, explicitIssue: link)
             if jobs[id] == nil {
                 guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
                 jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs,
-                                          contextReason: reference.reason, category: reference.category)
+                                          contextReason: reference.reason, category: reference.category,
+                                          explicitIssue: link, revision: revision)
                 notes?.record(token: token.raw, reason: reference.reason, used: reference.spec != nil)
             }
-            let link = reference.category == .issue && reference.hasExplicitURL && !specs.isEmpty
             let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0,
                                                   explicitIssue: link)
             if let index = occurrences.firstIndex(where: { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }) {
@@ -973,7 +1023,7 @@ private final class ExplorationMarkerView: NSView {
             // scope ambiguous. Never dispatch KNOWN-6 (or LATER-6).
             let late = ["LATER-2", "LATER-3", "LATER-4", "LATER-7"].map { CandidateSpec.issue(tracker: .ppm, key: $0) }
             if seen != early + (cancel ? [] : late) { failures.append("reclassification lost scope, duplicated a key or used stale geometry") }
-            let laterID = late[0].cacheKey
+            let laterID = "owners:" + late[0].cacheKey
             if !cancel && session.selected != laterID { failures.append("nearest selection must include deferred IDs") }
             session.overlay.hide()
             let point = CGPoint(x: covered.midX, y: covered.midY)
@@ -1299,6 +1349,38 @@ private final class ExplorationMarkerView: NSView {
             guard calls.count == 3, calls.last == specs[0], session.jobs[single]?.outcome == .missed,
                   session.jobs[multi]?.expiresAt == expiry, session.jobs[multi]?.matches == [specs[1]],
                   overlay.selectedLine == nil else { return ["link retry changed a shared job or tried a second owner"] }
+
+            // Start with just one verified owner. A link and plain key used
+            // to share a worker here, although only the link can survive a move.
+            session.end()
+            session.isActive = true; session.automaticEnabled = true; session.presentationHeld = true
+            let catalog = directory.projects
+            defer { directory.replace(connections: directory.connections, projects: catalog, persist: false) }
+            directory.replace(connections: directory.connections, projects: [catalog[0]], persist: false)
+            let direct = "issue:ppm:SHARED-3", inferred = "owners:" + direct
+            var ids: [String] = []
+            var targets = Set<String>()
+            let queued = await TrackerReadBudget.whileQueued {
+                if linkFirst { publish("https://ppm.invalid/p/SHARED/SHARED-3", upper) }
+                publish("SHARED-3", lower)
+                if !linkFirst { publish("https://ppm.invalid/p/SHARED/SHARED-3", upper) }
+                ids = session.navigationIDs()
+                session.selected = inferred
+                targets = session.navigationTargets(ids, includeMisses: true)
+            } change: {
+                directory.replace(connections: directory.connections, projects: [catalog[1]], persist: false)
+            }
+            await drain()
+            guard queued, Set(ids) == [inferred, direct], targets == [inferred],
+                  session.jobs[inferred] == nil, session.jobs[direct]?.outcome == .missed,
+                  session.navigationIDs() == [direct], session.workers.isEmpty,
+                  await fixture.calls == calls + [.issue(tracker: .ppm, key: "SHARED-3")] else {
+                return ["a moved key blocked its explicit link or left a stale exploration job"]
+            }
+            publish("SHARED-3", lower)
+            await drain()
+            guard session.jobs["owners:issue:pma:SHARED-3"]?.lines.first?.source == "pma",
+                  await fixture.calls.count == calls.count + 2 else { return ["the next scan retained a retired route"] }
         }
         return []
     }
