@@ -305,7 +305,7 @@ enum ExplorationPolicy {
         return Array(ready.prefix(max(0, min(5, max(1, limit)) - running.count)))
     }
 
-    static func next(in ids: [String], selected: String?, direction: Int, eligible: Set<String>? = nil) -> String? {
+    static func next<ID: Hashable>(in ids: [ID], selected: ID?, direction: Int, eligible: Set<ID>? = nil) -> ID? {
         guard !ids.isEmpty else { return nil }
         let step = direction < 0 ? -1 : 1
         let index = selected.flatMap { ids.firstIndex(of: $0) } ?? (step < 0 ? 0 : -1)
