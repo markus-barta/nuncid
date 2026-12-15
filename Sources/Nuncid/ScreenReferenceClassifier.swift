@@ -172,7 +172,7 @@ enum ScreenReferenceClassifier {
             guard label.firstMatch(in: text, options: .anchored, range: fullRange(text)) != nil,
                   TokenParser.parse([text]).count == 1 else { return incomplete }
         }
-        let candidates = classify(.init(lines: [text])).filter(\.isVisibleCandidate)
+        let candidates = classify(.init(lines: [text]), pasted: true).filter(\.isVisibleCandidate)
         guard candidates.count == 1, let reference = candidates.first, reference.hasExplicitURL == isLink else {
             return isLink ? .rejected(.ambiguousLink) : incomplete
         }
@@ -194,6 +194,10 @@ enum ScreenReferenceClassifier {
     }
 
     static func classify(_ input: OCRContextInput) -> [ClassifiedScreenReference] {
+        classify(input, pasted: false)
+    }
+
+    private static func classify(_ input: OCRContextInput, pasted: Bool) -> [ClassifiedScreenReference] {
         let fragments = Array(input.fragments.prefix(maximumFragments)).map { fragment in
             guard (fragment.text as NSString).length > maximumCharactersPerFragment else { return fragment }
             return OCRContextFragment(text: "", lineIndex: fragment.lineIndex, order: fragment.order,
@@ -293,7 +297,7 @@ enum ScreenReferenceClassifier {
                       completeGitHubSegment(match.range, path: path, in: ns) else { continue }
                 let numberRange = match.range(at: 3)
                 guard let number = Int(ns.substring(with: numberRange)) else { continue }
-                let repo = CandidatePlanner.validatedGitHubRepo(ns.substring(with: match.range(at: 1)))
+                let repo = repository(ns.substring(with: match.range(at: 1)), pasted: pasted)
                 let category: ScreenReferenceCategory = ns.substring(with: match.range(at: 2)).lowercased() == "pull" ? .pullRequest : .workflowRun
                 if let repo { remember(category, number, repo) }
                 resolve(numberRange, category: category, number: number, scopes: repo.map { [$0] } ?? [], invalid: repo == nil, reason: "Explicit GitHub reference URL", hasExplicitURL: true)
@@ -433,8 +437,7 @@ enum ScreenReferenceClassifier {
                 else if word.hasPrefix("-R"), word.count > 2 { raw = String(word.dropFirst(2)) }
                 else { return false }
                 if i < parts.count, endClipped, NSMaxRange(parts[i].range) == ns.length { invalid = true }
-                if let raw, strict || !unquote(raw).hasSuffix(".."),
-                   let repo = CandidatePlanner.validatedGitHubRepo(unquote(raw)) { repos.append(repo) }
+                if let raw, let repo = repository(unquote(raw), pasted: strict) { repos.append(repo) }
                 else { invalid = true }
                 i += 1
                 return true
@@ -508,7 +511,7 @@ enum ScreenReferenceClassifier {
             for match in repoFlag.matches(in: line, range: fullRange(line)) {
                 guard complete(match.range) else { invalid = true; continue }
                 let raw = unquote(ns.substring(with: match.range(at: 1)))
-                if !raw.hasSuffix(".."), let repo = CandidatePlanner.validatedGitHubRepo(raw) { repos.append(repo); sawRepository = true }
+                if let repo = repository(raw) { repos.append(repo); sawRepository = true }
                 else { invalid = true }
             }
             for match in repoURL.matches(in: line, range: fullRange(line)) {
@@ -516,7 +519,7 @@ enum ScreenReferenceClassifier {
                       let path = screenPath(match.range, in: line, clipped: fragment.endClipped),
                       let scope = repoURL.firstMatch(in: line, options: .anchored, range: path),
                       completeGitHubSegment(scope.range, path: path, in: ns),
-                      let repo = CandidatePlanner.validatedGitHubRepo(ns.substring(with: scope.range(at: 1))) else {
+                      let repo = repository(ns.substring(with: scope.range(at: 1))) else {
                     invalid = true
                     continue
                 }
@@ -543,6 +546,13 @@ enum ScreenReferenceClassifier {
         return (repos, invalid, !sawRepository && sawProject)
     }
 
+    // A dotted name in an explicit paste is literal. In OCR, repeated
+    // dots may stand for truncated text even in the middle of a path.
+    private static func repository(_ raw: String, pasted: Bool = false) -> String? {
+        guard pasted || !raw.contains("..") else { return nil }
+        return CandidatePlanner.validatedGitHubRepo(raw)
+    }
+
     private static func clippedStart(_ range: NSRange, in line: NSString, clipped: Bool) -> Bool {
         // The first visible run could still be part of a URL or query.
         clipped && line.rangeOfCharacter(from: .whitespacesAndNewlines,
@@ -565,20 +575,27 @@ enum ScreenReferenceClassifier {
         // Allow surrounding markup, but never start in another token such as
         // an outer link's query, even when the scheme is outside the tile.
         var before = leading[...]
-        if before.hasSuffix("](") {
+        if before.hasSuffix(":\""), (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil {
+            // A complete JSON object can contain quoted URL fields without
+            // any whitespace. Never infer a field from a cut-off query.
+            before = ""
+        } else if before.hasSuffix("href=\"") || before.hasSuffix("href='") {
+            before = before.dropLast(6)
+            guard before.last?.isWhitespace != false else { return nil }
+        } else if before.hasSuffix("](") {
             guard let start = before.lastIndex(of: "[") else { return nil }
             before = before[..<start]
         }
         for c in before.reversed() {
             if c.isWhitespace { break }
-            guard "([{<\"'`“‘«*|".contains(c) else { return nil }
+            guard "([{<\"'`“‘«„‚»‹*|".contains(c) else { return nil }
         }
         guard let container = containers[0].pattern.matches(in: text, range: fullRange(text))
                 .first(where: { $0.range.location == prefix.location }),
               !clipped || NSMaxRange(container.range) != line.length
         else { return nil }
         var visible = line.substring(with: container.range)[...]
-        let punctuation = ".,;:!?`”’»*}|…"
+        let punctuation = ".,;:!?`”’»“‘«›*}|…"
         var parentheses = 0, brackets = 0, dots = 0
         if let last = visible.last, ")]".contains(last) || punctuation.contains(last) || visible.hasSuffix("’s") {
             for c in visible {

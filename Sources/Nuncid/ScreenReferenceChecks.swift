@@ -136,7 +136,8 @@ enum ScreenReferenceChecks {
                       "terminal punctuation hid a complete URL")
             }
             for (open, close) in [("`", "`."), ("“", "”"), ("", "’s"), ("**", "**"),
-                                  ("|", "|"), ("{", "}"), ("«", "»"), ("[link](", ")")] {
+                                  ("|", "|"), ("{", "}"), ("«", "»"), ("[link](", ")"),
+                                  ("„", "“"), ("‚", "‘"), ("»", "«"), ("‹", "›"), ("href=\"", "\"")] {
                 check(specs("Read " + open + link + close) == expected, "markup hid a complete URL")
             }
             check(specs(link + "?view=brief#details") == expected, "a query or fragment changed a URL")
@@ -169,6 +170,17 @@ enum ScreenReferenceChecks {
                 check(specs(damaged).isEmpty, "truncation supplied a tracker, repository or number")
             }
         }
+        for damaged in ["de..", "de...", "...", "de...mo", "de…mo"] {
+            let partial = "https://github.com/example/" + damaged
+            check(specs(partial + "/pull/12").isEmpty && specs(partial + "/actions/runs/43").isEmpty &&
+                  specs("PR #12 " + partial + "/tree/main").isEmpty, "a shortened path supplied a repository")
+        }
+        let json = "{\"state\":\"open\",\"url\":\"" + pullLink + "\"}"
+        let compact = ScreenReferenceClassifier.classify(.init(lines: [json, "gh pr checks 12"]))
+        check(compact.compactMap(\.spec) == Array(repeating: .pullRequest(number: 12, repo: "example/demo"), count: 2),
+              "a compact JSON URL did not supply its repository")
+        check(specs("other.invalid/?next=href=\"" + pullLink + "\"").isEmpty,
+              "an embedded attribute supplied a destination")
         let adjacent = ScreenReferenceClassifier.classify(.init(lines: ["Opened `" + pullLink + "`.", "gh pr checks 12"]))
         check(adjacent.compactMap(\.spec) == Array(repeating: .pullRequest(number: 12, repo: "example/demo"), count: 2),
               "quoted link no longer supplies its repository to the next line")
