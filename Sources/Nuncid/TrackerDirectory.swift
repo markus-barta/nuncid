@@ -104,6 +104,14 @@ struct TrackerConnection: Codable, Equatable, Identifiable, Sendable {
 final class TrackerDirectory: @unchecked Sendable {
     static let shared = TrackerDirectory(persists: !CommandLine.arguments.contains { $0.hasSuffix("self-test") })
     private let lock = NSLock()
+    // Launches may overlap each other. Route changes are barriers, so a
+    // profile cannot disappear between authorization and Process.run().
+    // Enter this queue before the catalog lock, never in the other order.
+    private let launches = DispatchQueue(label: "Nuncid.trackerLaunches", attributes: .concurrent)
+
+    private func changeRoutes<T>(_ change: () -> T) -> T {
+        launches.sync(flags: .barrier) { lock.withLock(change) }
+    }
     /// Rebuild only when the configuration or project list changes. Readers
     /// see owners and instance order from the same directory revision.
     private struct Catalog {
@@ -219,12 +227,24 @@ final class TrackerDirectory: @unchecked Sendable {
 
     func replace(connections: [TrackerConnection], projects: [ProjectDescriptor], persist: Bool = true) {
         let replacement = Catalog(connections: connections, projects: projects)
-        lock.lock(); defer { lock.unlock() }
-        if catalog.connections != connections { revision += 1 }
-        catalog = replacement
-        if persist && persists {
-            defaults.set(try? JSONEncoder().encode(connections), forKey: Self.connectionsKey)
-            saveProjects()
+        changeRoutes {
+            if catalog.connections != connections { revision += 1 }
+            catalog = replacement
+            if persist && persists {
+                defaults.set(try? JSONEncoder().encode(connections), forKey: Self.connectionsKey)
+                saveProjects()
+            }
+        }
+    }
+
+    /// The caller captured this revision before scheduling the refresh.
+    /// Serialize only the final check and launch with profile changes.
+    func startProjectRead(_ tracker: Tracker, revision expected: UInt64,
+                          _ launch: () throws -> Void) rethrows -> Bool {
+        try launches.sync {
+            guard lock.withLock({ revision == expected && catalog.enabled.contains(tracker) }) else { return false }
+            try launch()
+            return true
         }
     }
 
@@ -248,8 +268,16 @@ final class TrackerDirectory: @unchecked Sendable {
 
         func permits(_ spec: CandidateSpec) -> Bool { performIfAllowed(spec) {} }
 
-        // Serialize the final check and synchronous process launch with a
-        // directory replacement. Never hold the lock while awaiting a reply.
+        func startRead(_ spec: CandidateSpec, _ launch: () throws -> Void) rethrows -> Bool {
+            try directory.launches.sync {
+                guard permits(spec) else { return false }
+                try launch()
+                return true
+            }
+        }
+
+        // Cache updates are atomic with the route check. Process launch uses
+        // startRead so it never holds the catalog lock.
         func performIfAllowed(_ spec: CandidateSpec, _ action: () throws -> Void) rethrows -> Bool {
             guard case let .issue(tracker, key) = spec else { try action(); return true }
             // Ranking can be expensive. Compute it outside the lock, then
@@ -323,12 +351,13 @@ final class TrackerDirectory: @unchecked Sendable {
         let previous = lock.withLock { catalog }
         guard previous.connections == connections else { return false }
         let next = previous.projects == projects ? previous : Catalog(connections: connections, projects: projects)
-        lock.lock(); defer { lock.unlock() }
-        guard catalog.connections == connections, expected == nil || expected == revision else { return false }
-        // Keep any index prepared while we were comparing the incoming list.
-        if catalog.projects != next.projects { catalog = next }
-        if persists { saveProjects() }
-        return true
+        return changeRoutes {
+            guard catalog.connections == connections, expected == nil || expected == revision else { return false }
+            // Keep any index prepared while we were comparing the incoming list.
+            if catalog.projects != next.projects { catalog = next }
+            if persists { saveProjects() }
+            return true
+        }
     }
 
     /// Called under the catalog lock. Even an identical refresh must repair
@@ -371,9 +400,9 @@ final class TrackerDirectory: @unchecked Sendable {
 }
 
 actor TrackerDiscovery {
-    static let shared = TrackerDiscovery(read: { tracker in
+    static let shared = TrackerDiscovery(directory: .shared, read: { tracker, revision in
         guard !CommandLine.arguments.contains(where: { $0.hasSuffix("self-test") || $0.contains("capture-probe") }) else { return nil }
-        return await TicketResolver.readPaimos(tracker, ["project", "list", "--all"])
+        return await TicketResolver.readPaimos(.projects(tracker, directory: .shared, revision: revision))
     })
     private typealias Configuration = TrackerDirectory.Configuration
     private typealias Instant = ContinuousClock.Instant
@@ -387,15 +416,15 @@ actor TrackerDiscovery {
     private var misses: [Miss] = [] // least recently used first
     private let directory: TrackerDirectory
     private let now: @Sendable () -> Instant
-    private let read: @Sendable (Tracker) async -> Data?
+    private let read: @Sendable (Tracker, UInt64) async -> Data?
 
-    init(directory: TrackerDirectory = .shared,
-         read: @escaping @Sendable (Tracker) async -> Data? = { await TicketResolver.readPaimos($0, ["project", "list", "--all"]) }) {
-        self.init(directory: directory, now: { .now }, read: read)
+    init(directory: TrackerDirectory, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+         read: @escaping @Sendable (Tracker) async -> Data?) {
+        self.init(directory: directory, now: now, read: { tracker, _ in await read(tracker) })
     }
 
-    init(directory: TrackerDirectory, now: @escaping @Sendable () -> ContinuousClock.Instant,
-         read: @escaping @Sendable (Tracker) async -> Data?) {
+    private init(directory: TrackerDirectory, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+                 read: @escaping @Sendable (Tracker, UInt64) async -> Data?) {
         self.directory = directory
         self.now = now
         self.read = read
@@ -458,8 +487,16 @@ actor TrackerDiscovery {
         return result
     }
 
+    private func interruptedRefresh(_ config: Configuration) -> String {
+        let active = Set(directory.connections.map(\.tracker))
+        if config.connections.contains(where: { !active.contains($0.tracker) }) {
+            return "Profile removed. Refresh again to check the remaining profiles."
+        }
+        return "Instances changed; refresh again."
+    }
+
     private func performRefresh(config: Configuration) async -> String {
-        guard directory.configuration == config else { return "Instances changed; refresh again." }
+        guard directory.configuration == config else { return interruptedRefresh(config) }
         let connections = config.connections
         var projects = directory.projects
         var failures: [String] = []
@@ -468,7 +505,7 @@ actor TrackerDiscovery {
             for connection in connections {
                 group.addTask {
                     let tracker = connection.tracker
-                    return (tracker, Self.decodeProjects(await read(tracker), tracker: tracker))
+                    return (tracker, Self.decodeProjects(await read(tracker, config.revision), tracker: tracker))
                 }
             }
             var found: [Tracker: ProjectList] = [:]
@@ -488,7 +525,7 @@ actor TrackerDiscovery {
         }
         // A settings edit during a read must not resurrect removed instances.
         guard directory.commit(projects: projects, ifConnections: connections, revision: config.revision) else {
-            return "Instances changed; refresh again."
+            return interruptedRefresh(config)
         }
         NotificationCenter.default.post(name: .nuncidProjectsRefreshed, object: nil)
         let count = projects.count == 1 ? "1 project" : "\(projects.count) projects"
