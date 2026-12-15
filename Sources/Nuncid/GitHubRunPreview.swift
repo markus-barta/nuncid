@@ -36,6 +36,7 @@ struct GitHubHostConfirmation: Equatable, Sendable {
     let spec: CandidateSpec
     let target: String
     static let headline = "GitHub host not specified"
+    static let prompt = "Paste a GitHub link or command"
     var status: String { "\(Self.headline) · \(target)" }
 
     init?(_ spec: CandidateSpec) {

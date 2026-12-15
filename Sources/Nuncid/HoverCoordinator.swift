@@ -736,8 +736,16 @@ enum LookupSourceLifecyclePolicy {
             coordinator.handleInput(.paste(command))
             stale()
             guard let confirm = overlay.debugHostAction, coordinator.editTask == nil else { return ["old host button stayed live"] }
-            confirm()
-            confirm()
+            if !overlay.isSticky {
+                coordinator.togglePinFromOverlay()
+                if !overlay.isSticky || overlay.debugHostAction == nil { failures.append("pinning lost host choice") }
+            }
+            let active = overlay.debugHostAction ?? confirm
+            active()
+            active()
+            guard overlay.debugVisibleStatus?.hasPrefix("Checking ") == true, overlay.debugHostAction == nil else {
+                return failures + ["approved reference retained host prompt"]
+            }
             await coordinator.editTask?.value
             expected.append(spec)
             guard await reads.sent == expected, overlay.debugHostAction == nil,
@@ -751,7 +759,14 @@ enum LookupSourceLifecyclePolicy {
             coordinator.handleInput(.letters("S"))
             repeated()
             guard await reads.sent == expected, overlay.debugHostAction == nil else { return ["editing retained host choice"] }
+            coordinator.escapeInspection()
+            repeated()
+            guard overlay.debugVisibleStatus != GitHubHostConfirmation(spec)?.status,
+                  overlay.debugHostAction == nil, coordinator.currentContext == nil, await reads.sent == expected else {
+                return ["cancelling an edit orphaned or revived host choice"]
+            }
         }
+        guard failures.isEmpty else { return failures }
         print("Bare GitHub commands waited for one target-specific click and retired stale choices")
         return []
     }
@@ -2177,7 +2192,7 @@ enum LookupSourceLifecyclePolicy {
             activity.selected(overlay.selectedLine)
             return
         }
-        resetEditing()
+        if !overlay.hasHostChoice { resetEditing() }
         overlay.pin()
         syncSelectionContext()
         activity.status("Pinned")
@@ -2472,8 +2487,7 @@ enum LookupSourceLifecyclePolicy {
         case let .confirmGitHub(spec):
             guard let confirmation = GitHubHostConfirmation(spec) else { return }
             overlay.setInput(nil)
-            overlay.showPinnedStatus(confirmation.status, gitHub: true)
-            overlay.offerGitHub(confirmation)
+            overlay.showGitHubConfirmation(confirmation)
             activity.status(GitHubHostConfirmation.headline)
         }
     }

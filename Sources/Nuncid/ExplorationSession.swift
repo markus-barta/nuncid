@@ -461,7 +461,7 @@ private final class ExplorationMarkerView: NSView {
         }
         // An unresolved GitHub mention can have no request specs at all.
         let pendingGitHub = lines.isEmpty && (job.category == .pullRequest || job.category == .workflowRun)
-        overlay.showExploration(lines, selecting: job.lines.first?.id, status: job.confirmation?.status ?? status, near: point,
+        overlay.showExploration(lines, selecting: job.lines.first?.id, status: status, near: point,
                                 refreshing: refreshing, gitHub: pendingGitHub, confirmation: job.confirmation)
         let activity = job.confirmation == nil ? status : GitHubHostConfirmation.headline
         onStateChange?(true, job.outcome == .matched, activity ?? job.lines.first?.title ?? "Exploring")
@@ -785,8 +785,12 @@ private final class ExplorationMarkerView: NSView {
                 // A wider tile may reveal a URL around a previously plain key.
                 // Its single destination wins even over a verified fallback.
                 let previous = occurrences[index]
-                let verified = jobs[previous.jobID]?.outcome == .matched
-                let strongerScope = jobs[previous.jobID]?.specs.isEmpty == true && !specs.isEmpty
+                let prior = jobs[previous.jobID]
+                let verified = prior?.outcome == .matched
+                // A wider read can supply a repository without a host.
+                // Keep the new choice even at identical OCR confidence.
+                let strongerScope = prior?.specs.isEmpty == true &&
+                    (!specs.isEmpty || (prior?.confirmation == nil && confirmation != nil))
                 let replace = link != previous.explicitIssue ? link
                     : strongerScope || (!verified && candidate.confidence > previous.confidence)
                 guard replace else { continue }
@@ -1279,15 +1283,23 @@ private final class ExplorationMarkerView: NSView {
         for (index, kind) in ["pr", "run"].enumerated() {
             let text = "gh " + kind + " view 77 --repo example/demo"
             let bounds = CGRect(x: frame.midX, y: frame.midY + CGFloat(index) * 55, width: 120, height: 20)
-            let fragments = [RecognizedTextFragment(text: text, confidence: 1, normalizedBounds: .zero,
-                                                    screenBounds: bounds, spans: [])]
             var reads = Set<String>()
-            session.publish(ScreenReferenceClassifier.classify(.init(lines: [text])), phase: .complete,
-                            observation: nil, fragments: fragments, tile: tile, windows: [],
-                            captureBounds: frame, contextReads: &reads)
+            func publish(_ value: String) {
+                let fragments = [RecognizedTextFragment(text: value, confidence: 1, normalizedBounds: .zero,
+                                                        screenBounds: bounds, spans: [])]
+                session.publish(ScreenReferenceClassifier.classify(.init(lines: [value])), phase: .complete,
+                                observation: nil, fragments: fragments, tile: tile, windows: [],
+                                captureBounds: frame, contextReads: &reads)
+            }
+            let narrow = "gh " + kind + " view 77"
+            publish(narrow)
             guard let id = session.occurrences.first(where: { $0.anchor.bounds == bounds })?.jobID,
-                  session.jobs[id]?.specs.isEmpty == true else { return ["bare repository entered the worker queue"] }
+                  session.jobs[id]?.confirmation == nil else { return ["missing unscoped screen reference"] }
             session.select(id, retry: true, near: center)
+            publish(text)
+            publish(narrow)
+            guard let selected = session.selected, selected != id, session.jobs[selected]?.confirmation != nil,
+                  session.jobs[selected]?.specs.isEmpty == true else { return ["wider reread lost host confirmation"] }
             session.refreshSelection()
             stale?()
             guard let action = overlay.debugHostAction, approved.isEmpty, session.workers.isEmpty,

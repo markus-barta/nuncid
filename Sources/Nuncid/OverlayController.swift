@@ -878,7 +878,7 @@ private struct PinnedContext: View {
 private struct LookupAction {
     enum Kind {
         case retry(LookupFailure.Tool?)
-        case confirmHost
+        case confirmHost(GitHubHostConfirmation)
 
         var heading: String {
             switch self {
@@ -905,6 +905,10 @@ private struct LookupAction {
     let id = UUID()
     let target: String
     let kind: Kind
+    var confirmation: GitHubHostConfirmation? {
+        if case let .confirmHost(choice) = kind { return choice }
+        return nil
+    }
     var description: String { "\(kind.label) · \(target)" }
     let perform: ((UUID) -> Void)?
     var pending: Bool { perform == nil }
@@ -1550,6 +1554,8 @@ struct AppearanceCardPreview: View {
 
     private func status(for draft: OverlayEntry.Draft) -> String? {
         if let retry, retry.pending { return "Checking \(retry.target)…" }
+        if let choice = retry?.confirmation { return choice.status }
+        if draft.gitHub, let label = draft.text, label.hasPrefix("Checking ") { return label }
         if let manualProject, !draft.active, guidance == nil, trackerChoice == nil, retry == nil {
             return "Numbers use \(manualProject)"
         }
@@ -1766,7 +1772,7 @@ private struct OverlayRootView: View {
     var debugGuidance: EntryGuidance? { viewState.guidance }
     var debugChoice: TrackerChoice? { viewState.trackerChoice }
     var debugHostAction: (() -> Void)? {
-        guard let action = viewState.retry, case .confirmHost = action.kind else { return nil }
+        guard let action = viewState.retry, action.confirmation != nil else { return nil }
         return action.submit
     }
     var debugRetry: (() -> Void)? {
@@ -2311,12 +2317,14 @@ private struct OverlayRootView: View {
                          refreshing: Bool = false, gitHub: Bool = false, confirmation: GitHubHostConfirmation? = nil) {
         let visible = Array(lines.prefix(HoverResultPolicy.maximumResults))
         let index = id.flatMap { selected in visible.firstIndex { $0.id == selected } } ?? 0
+        let status = confirmation == nil ? status : GitHubHostConfirmation.prompt
         if refreshing {
             // A lookup finishing is not a request to bring the panel forward.
             // Compare complete lines so a state, link or neighbor change renders.
             guard isVisible, viewState.trackerChoice == nil, viewState.guidance == nil,
                   !viewState.entry.draft.active else { return }
-            if index == selectedIndex, status == statusText, visible == displayedLines, gitHub == hasGitHubEntry { return }
+            if index == selectedIndex, status == statusText, visible == displayedLines, gitHub == hasGitHubEntry,
+               viewState.retry?.confirmation == confirmation { return }
         }
         resetResultInteraction()
         cancelTrackerChoice()
@@ -2513,10 +2521,19 @@ private struct OverlayRootView: View {
         offerAction(.retry(missingTool), target: target, action: action)
     }
 
-    func offerGitHub(_ confirmation: GitHubHostConfirmation) {
-        guard hasGitHubEntry, statusText == confirmation.status else { return }
-        offerAction(.confirmHost, target: confirmation.target) { [weak self] in
-            guard let self, hasGitHubEntry, statusText == confirmation.status else { return }
+    var hasHostChoice: Bool { viewState.retry?.confirmation != nil }
+
+    func showGitHubConfirmation(_ confirmation: GitHubHostConfirmation) {
+        // The explanation belongs to the button. Editing retires both,
+        // leaving neutral GitHub guidance instead of an orphaned choice.
+        showPinnedStatus(GitHubHostConfirmation.prompt, gitHub: true)
+        offerGitHub(confirmation)
+    }
+
+    private func offerGitHub(_ confirmation: GitHubHostConfirmation) {
+        guard hasGitHubEntry, statusText == GitHubHostConfirmation.prompt else { return }
+        offerAction(.confirmHost(confirmation), target: confirmation.target) { [weak self] in
+            guard let self, hasGitHubEntry, statusText == GitHubHostConfirmation.prompt else { return }
             onConfirmGitHub?(confirmation.spec)
         }
     }

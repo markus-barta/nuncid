@@ -950,8 +950,7 @@ struct SettingsConfirmation {
                     }
                     overlay.replacePinnedResults([], status: message)
                     if state == "confirm-host", let choice = GitHubHostConfirmation(.pullRequest(number: 123456789, repo: "example/sample-project")) {
-                        overlay.showPinnedStatus(choice.status, gitHub: true)
-                        overlay.offerGitHub(choice)
+                        overlay.showGitHubConfirmation(choice)
                     } else if state == "retry" || missingTool != nil {
                         overlay.offerRetry(target, missingTool: missingTool) {}
                     } else if state == "retrying" {
