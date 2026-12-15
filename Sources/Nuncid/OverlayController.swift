@@ -686,6 +686,8 @@ struct TrackerChoice {
     var replacingProject: String?
     var previousTracker: Tracker?
     var highlighted: Int?
+    let selection = TrackerSelection()
+    var reveal = false
     let answer: (UUID, Tracker?) -> Void
 
     mutating func move(_ step: Int) {
@@ -694,9 +696,35 @@ struct TrackerChoice {
         highlighted = CircularNavigation.advancedIndex(current: start, direction: step, count: options.count)
     }
 
-    func submit() {
+    @MainActor func submit(reveal: () -> Void) {
         guard let highlighted, options.indices.contains(highlighted) else { return }
+        guard selection.isVisible(highlighted) else { return reveal() }
         answer(id, options[highlighted])
+    }
+}
+
+/// A highlighted row can scroll out of view without changing selection.
+/// Read its current clipping at Return, including scroll bar and VoiceOver
+/// movement. A recycled or detached row cannot authorize a lookup.
+final class TrackerSelection {
+    fileprivate weak var row: NSView?
+    fileprivate var index: Int?
+
+    @MainActor func isVisible(_ highlighted: Int) -> Bool {
+        guard index == highlighted, let row, row.window != nil, !row.isHiddenOrHasHiddenAncestor,
+              row.bounds.width > 1, row.bounds.height > 1 else { return false }
+        return row.visibleRect.contains(row.bounds.insetBy(dx: 0.5, dy: 0.5))
+    }
+}
+
+private struct TrackerSelectionMarker: NSViewRepresentable {
+    let selection: TrackerSelection
+    let index: Int
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        selection.row = view
+        selection.index = index
     }
 }
 
@@ -783,6 +811,12 @@ private struct TrackerChoiceView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
                             .accessibilityAddTraits(active ? .isSelected : [])
+                            .background {
+                                if active {
+                                    TrackerSelectionMarker(selection: choice.selection, index: index)
+                                        .allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
                             .measureForCardProbe("option\(index)")
                             .id(index)
                         }
@@ -791,6 +825,9 @@ private struct TrackerChoiceView: View {
                 .measureForCardProbe("choiceList")
                 .onChange(of: choice.highlighted) { index in
                     if let index { reader.scrollTo(index) }
+                }
+                .onChange(of: choice.reveal) { _ in
+                    if let index = choice.highlighted { reader.scrollTo(index) }
                 }
             }
         }
@@ -2160,6 +2197,39 @@ private struct OverlayRootView: View {
         return []
     }
 
+    func checkScrolledChoice(near point: CGPoint) async -> [String] {
+        guard windowDefaults !== UserDefaults.standard else { return ["tracker test requires isolated preferences"] }
+        showExploration([], status: "Ready", near: point)
+        defer { hide() }
+        var replies: [Tracker] = []
+        let options = (1...24).map { Tracker(rawValue: "demo-\($0)")! }
+        guard debugOnProbeDisplay, chooseTracker(for: "SAMPLE-42", options: options, verified: false, completion: {
+            if let tracker = $0 { replies.append(tracker) }
+        }), let choice = debugChoice else { return ["missing scrollable tracker list"] }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        guard debugChoiceKey(125) else { return ["missing tracker arrow"] }
+        func firstVisible() async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !choice.selection.isVisible(0) && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return choice.selection.isVisible(0)
+        }
+        guard await firstVisible(), let scroll = choice.selection.row?.enclosingScrollView,
+              let document = scroll.documentView else { return ["missing visible first tracker or scroller"] }
+        let clip = scroll.contentView
+        clip.scroll(to: CGPoint(x: 0, y: document.bounds.height - clip.bounds.height))
+        scroll.reflectScrolledClipView(clip)
+        guard !choice.selection.isVisible(0), debugReturn(), replies.isEmpty,
+              debugChoice?.highlighted == 0, debugChoice?.id == choice.id, await firstVisible(),
+              debugReturn(repeated: true), replies.isEmpty, debugReturn(release: true),
+              debugReturn(), replies == [options[0]], debugChoice == nil else {
+            return ["hidden tracker submitted or fresh visible confirmation lost"]
+        }
+        print("Hidden tracker revealed without a read and confirmed exactly once on fresh Return")
+        return []
+    }
+
     private func checkReferenceCopy(near point: CGPoint) -> [String] {
         let board = NSPasteboard.withUniqueName()
         let directory = TrackerDirectory.shared
@@ -2685,8 +2755,12 @@ private struct OverlayRootView: View {
             // A shortcut is never a confirmation. Keypad Enter and Fn-Return
             // can carry numericPad or function even without a shortcut.
             guard modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return true }
-            if let choice = viewState.trackerChoice { choice.submit() }
-            else { onInput?(.submit) }
+            if let choice = viewState.trackerChoice {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                choice.submit {
+                    if viewState.trackerChoice?.id == choice.id { viewState.trackerChoice?.reveal.toggle() }
+                }
+            } else { onInput?(.submit) }
             return true
         }
         guard viewState.trackerChoice != nil else { return false }
