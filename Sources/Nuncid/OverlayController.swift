@@ -622,7 +622,9 @@ private struct CardLayoutProbe: NSViewRepresentable {
 extension View {
     @ViewBuilder func measureForCardProbe(_ name: String) -> some View {
 #if DEBUG
-        if CardLayoutProbe.enabled || (name == "sampleSource" && CommandLine.arguments.contains("--settings-window-self-test")) {
+        if CardLayoutProbe.enabled
+            || (name == "sampleSource" && CommandLine.arguments.contains("--settings-window-self-test"))
+            || (name == "navigation" && CommandLine.arguments.contains("--inspection-state-self-test")) {
             background(CardLayoutProbe(name: name).allowsHitTesting(false))
         } else { self }
 #else
@@ -1179,6 +1181,7 @@ private struct OverlayContent: View {
             inspectionHeader
                 .frame(height: InspectionZoom.headerHeight)
                 .padding(.horizontal, 10)
+                .coordinateSpace(name: "inspectionHeader")
             if let trackerChoice {
                 fittedChoice(trackerChoice)
             } else if let selectedLine {
@@ -1193,7 +1196,6 @@ private struct OverlayContent: View {
         }
         .onAppear { wasSummary = needsSummary }
         .onChange(of: needsSummary) { wasSummary = $0 }
-        .overlay(alignment: .top) { windowGrip }
         .frame(width: constrainedSize.width, height: constrainedSize.height, alignment: .top)
         .background { surface }
         .overlay(alignment: .bottom) {
@@ -1484,21 +1486,24 @@ private struct OverlayContent: View {
         .help(index.map { SourceCaption(lines[$0]).record + " · " + lines[$0].title } ?? "")
     }
 
+    // The existing blank header area owns dragging. Only draw the grip
+    // when it fits there without intruding into the navigation controls.
     private var windowGrip: some View {
-        ZStack {
-            Capsule()
-                .fill(Color.primary.opacity(0.38))
-                .frame(width: 36, height: 5)
-            if chromeVisible {
-                InspectionWindowDragArea()
-                    .frame(width: 36, height: 12)
+        GeometryReader { proxy in
+            let free = proxy.frame(in: .named("inspectionHeader"))
+            let center = constrainedSize.width / 2
+            let width: CGFloat = 36
+            if center - width / 2 >= free.minX, center + width / 2 <= free.maxX {
+                Capsule()
+                    .fill(Color.primary.opacity(0.38))
+                    .frame(width: width, height: 5)
+                    .position(x: center - free.minX, y: 12 - free.minY)
             }
         }
-        .padding(.top, 6)
         .opacity(chromeVisible ? 1 : 0)
-        .allowsHitTesting(chromeVisible)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: chromeVisible)
-        .accessibilityLabel("Move window")
     }
 
     private func resultBody(_ line: TicketLine) -> some View {
@@ -1544,7 +1549,10 @@ private struct OverlayContent: View {
                 .layoutPriority(1)
                 .overlay(InspectionWindowDragArea(toolTip: "\(status) · Drag to move the inspection window"))
                 .accessibilityElement(children: .ignore).accessibilityLabel(status)
-                InspectionWindowDragArea().frame(minWidth: 8, maxWidth: .infinity, minHeight: 24)
+                InspectionWindowDragArea()
+                    .frame(minWidth: 8, maxWidth: .infinity, minHeight: 24)
+                    .overlay { windowGrip }
+                    .accessibilityLabel("Move window")
                 PinnedNavigationButtons(navigation: navigation, onCycleResult: onCycleResult, onCycleProject: onCycleProject)
                     .disabled(trackerChoice != nil).opacity(trackerChoice == nil ? 1 : 0.4)
                     .measureForCardProbe("navigation")
@@ -2548,6 +2556,26 @@ private struct OverlayRootView: View {
         func dragViews(in view: NSView) -> [NSView] {
             (view is InspectionWindowDragArea.DragView ? [view] : []) + view.subviews.flatMap { dragViews(in: $0) }
         }
+        for width: CGFloat in [300, 420] {
+            let size = CGSize(width: width, height: 130)
+            let card = OverlayContent(
+                lines: [], selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1,
+                sticky: true, shortcutLabel: nil, statusText: nil, entry: nil, preferences: .defaults,
+                constrainedSize: size, scrollModifier: .option, onClose: {}, onTogglePin: {},
+                onCycleResult: { _ in }, onCycleProject: { _ in }
+            )
+            let host = NSHostingView(rootView: card)
+            host.frame = CGRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            guard let navigation = CardLayoutProbe.frames(in: host)["navigation"], navigation[2] > 0 else {
+                return ["Missing header navigation at width \(width)"]
+            }
+            let areas = dragViews(in: host).map { $0.convert($0.bounds, to: host) }
+            guard areas.allSatisfy({ $0.maxX <= navigation[0] }),
+                  areas.contains(where: { $0.contains(CGPoint(x: width / 2, y: host.isFlipped ? 12 : size.height - 12)) })
+            else { return ["Header drag missed the center or covered navigation at width \(width)"] }
+        }
+        print("Header drag kept the center clear of navigation at minimum and standard widths")
         let views = dragViews(in: content)
         guard !views.isEmpty else { return ["Inspection header has no native drag surface"] }
         for view in views {
