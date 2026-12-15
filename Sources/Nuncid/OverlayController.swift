@@ -531,7 +531,7 @@ private struct TicketKeyLabel: View {
         case .primary:
             Text(line.key)
                 .font(.system(size: 15 * preferences.textSize.scale, weight: .bold, design: .monospaced))
-                .foregroundStyle(.tint)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .layoutPriority(1)
@@ -723,7 +723,7 @@ struct AlternativeResultRow: View {
                 primaryTitleSettled: true
             )
             Spacer(minLength: 4)
-            SourceBadge(caption: caption).foregroundStyle(.secondary)
+            SourceBadge(caption: caption)
                 .measureForCardProbe("neighborSource\(position)")
             StatusPill(state: line.state)
                 .layoutPriority(1)
@@ -985,7 +985,7 @@ private struct PinnedContext: View {
                 } else if let inputText, !inputText.isEmpty {
                     Text(inputText)
                         .font(.caption.monospaced().weight(.semibold))
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(keyHint == nil ? 1 : 0.75)
                         .truncationMode(keyHint == .confirmProject ? .head : keyHint == nil ? .tail : .middle)
@@ -1420,7 +1420,7 @@ private struct OverlayContent: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     Text(line.key).font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.tint).lineLimit(1).minimumScaleFactor(0.80).layoutPriority(2)
+                        .foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.80).layoutPriority(2)
                         .measureForCardProbe("resultKey")
                         .help(full)
                     StatusPill(state: line.state, compact: true)
@@ -1441,6 +1441,13 @@ private struct OverlayContent: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .overlay {
+                // Keep the full card's selection cue in the existing margin.
+                Capsule().fill(Color.accentColor).frame(width: 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 2).padding(.horizontal, -7)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
             .measureForCardProbe("primary")
             summaryNeighbor(indices.next.first, previous: false)
             if height >= 150 { pinnedFooter.frame(height: 20) }
@@ -1453,7 +1460,7 @@ private struct OverlayContent: View {
 
     @ViewBuilder private func duplicateSource(_ line: TicketLine) -> some View {
         if lines.contains(where: { $0.key == line.key && $0.id != line.id }) {
-            SourceBadge(caption: SourceCaption(line)).foregroundStyle(.secondary)
+            SourceBadge(caption: SourceCaption(line))
                 .layoutPriority(1)
         }
     }
@@ -1466,7 +1473,7 @@ private struct OverlayContent: View {
                     .font(.system(size: 9, weight: .medium))
                     .accessibilityLabel(previous ? "Previous" : "Next")
                 Text(item.key).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .fixedSize().layoutPriority(1)
+                    .foregroundStyle(.primary).fixedSize().layoutPriority(1)
                 duplicateSource(item)
                 Text(item.title).font(.caption2).lineLimit(1)
             }
