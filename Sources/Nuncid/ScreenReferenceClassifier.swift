@@ -69,6 +69,9 @@ enum ScreenReferenceClassifier {
     private static let runCommands: Set<String> = ["view"]
     private static let startsNumber = regex(#"^\s*#?[0-9]+\b"#)
     private static let repoFlag = regex(#"(?<!\S)(?:(?:--|[—–−]-?)repo(?:=|\s+)|-R\s*)([^\s;&|]+)"#)
+    // Detect a hint even when truncation hides the entire repository or
+    // part of its owner. Such hints must veto scope inherited from elsewhere.
+    private static let repoStart = regex(#"(?i)https?://github\.com(?=[/?#\s…]|\.\.|$)"#)
     private static let repoURL = regex(#"(?i)https?://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)"#)
     private static let slug = regex(#"(?<![\w./-])([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)(?![\w./-])"#)
 
@@ -514,11 +517,11 @@ enum ScreenReferenceClassifier {
                 if let repo = repository(raw) { repos.append(repo); sawRepository = true }
                 else { invalid = true }
             }
-            for match in repoURL.matches(in: line, range: fullRange(line)) {
+            for match in repoStart.matches(in: line, range: fullRange(line)) {
                 guard complete(match.range),
                       let path = screenPath(match.range, in: line, clipped: fragment.endClipped),
                       let scope = repoURL.firstMatch(in: line, options: .anchored, range: path),
-                      completeGitHubSegment(scope.range, path: path, in: ns),
+                      complete(scope.range), completeGitHubSegment(scope.range, path: path, in: ns),
                       let repo = repository(ns.substring(with: scope.range(at: 1))) else {
                     invalid = true
                     continue

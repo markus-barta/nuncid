@@ -461,6 +461,16 @@ enum ScreenReferenceChecks {
         let croppedURL = OCRContextFragment(text: "PR #722 https://github.com/inspr-at/pai", lineIndex: 5, order: 5, confidence: 0.99,
             region: OCRNormalizedRegion(x: 0.1, y: 0.20, width: 0.7, height: 0.04), contextGroup: 1, endClipped: true)
         withheld(.init(fragments: [url, croppedURL]), "cropped repository URL")
+        for tail in ["inspr-at/…", "inspr-at/...", "insp…", "insp...", "…/paimos/pull/722",
+                     ".../paimos/pull/722", "inspr-at/", "inspr-at", ""] {
+            let partial = "https://github.com/" + tail
+            withheld(.init(fragments: [url, fragment("PR #722 " + partial, 1, 0.1, 0.20, 0.7)]),
+                     "incomplete owner or repository")
+            check(pulls(.init(lines: ["PAI PR #722 " + partial])).isEmpty,
+                  "incomplete owner borrowed a project")
+            check(pulls(.init(lines: ["PAI", "gh pr checks 722", partial])).isEmpty,
+                  "incomplete repository routed a command")
+        }
         withheld(.init(fragments: [
             fragment("https://github.com/markus-barta/nixcfg/pull/722", 0, 0.1, 0.90, 0.7),
             fragment("PR #722 inspr-at/paimos PHAROS", 1, 0.1, 0.20, 0.55),
