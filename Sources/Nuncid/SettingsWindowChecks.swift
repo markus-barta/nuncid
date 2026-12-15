@@ -59,6 +59,11 @@ import SwiftUI
         state.checkProbeIsolation()
         state.finishManualProbe()
         print("Settings manual lookup accessibility press and click passed")
+        guard await checkDetection(state, in: content) else {
+            fputs("self-test failed: Settings detection command or access boundary\n", stderr)
+            Darwin.exit(1)
+        }
+        print("Settings detection waited for content, preserved pin and stopped while paused without a shortcut")
         guard await checkConfirmations(in: reopened) else {
             fputs("self-test failed: Settings confirmation sheets\n", stderr)
             Darwin.exit(1)
@@ -330,6 +335,53 @@ import SwiftUI
         button.beginRecording()
         press(51)
         return !button.recording && writes == [function, nil] && latest?.severity == .success
+    }
+
+    // Only the isolated Settings fixture. Capture, registration, permission
+    // polling and the global target monitor stay off throughout this test.
+    private static func checkDetection(_ state: AppState, in content: NSView) async -> Bool {
+        func button(_ command: AppState.DetectionCommand, in view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.action == #selector(AppState.performDetectionCommand(_:)),
+               button.title == command.rawValue, !button.isHiddenOrHasHiddenAncestor { return button }
+            for child in view.subviews {
+                if let found = button(command, in: child) { return found }
+            }
+            return nil
+        }
+        func waiting(_ enabled: Bool, pinned: Bool = false) -> Bool {
+            let snapshot = state.explorationDebugSnapshot()
+            state.checkProbeIsolation()
+            return snapshot["detectionEnabled"] as? Bool == enabled && state.hoverScanningEnabled == enabled &&
+                snapshot["waitingForTarget"] as? Bool == enabled && snapshot["active"] as? Bool == false &&
+                snapshot["pinned"] as? Bool == pinned && snapshot["workers"] as? Int == 0 &&
+                snapshot["remainingTiles"] as? Int == 0
+        }
+        let flow = state.permissionFlow
+        guard AutomatedWindowProbe.active, state.inspectHotKey == nil, waiting(false),
+              let review = button(.review, in: content), review.accessibilityPerformPress(),
+              state.returnFromAccessReview(), waiting(false) else { return false }
+        flow.record(preflightGranted: true, access: .ready)
+        guard await waitForWindow({ button(.start, in: content) != nil }),
+              let first = button(.start, in: content) else { return false }
+        flow.record(preflightGranted: false, access: .missing)
+        state.performDetectionCommand(first)
+        guard waiting(false), await waitForWindow({ button(.review, in: content) != nil }) else { return false }
+        for pinned in [false, true] {
+            flow.record(preflightGranted: true, access: .ready)
+            if pinned { state.performManualLookup() }
+            guard await waitForWindow({ button(.start, in: content) != nil }),
+                  let start = button(.start, in: content), waiting(false, pinned: pinned),
+                  start.accessibilityPerformPress(), waiting(true, pinned: pinned) else { return false }
+            state.performDetectionCommand(start)
+            guard waiting(true, pinned: pinned), await waitForWindow({ button(.stop, in: content) != nil }),
+                  let stop = button(.stop, in: content) else { return false }
+            if pinned { flow.record(preflightGranted: false, access: .missing) }
+            stop.performClick(nil)
+            state.performDetectionCommand(stop)
+            guard waiting(false, pinned: pinned), state.inspectHotKey == nil else { return false }
+            if pinned { state.finishManualProbe() }
+        }
+        return waiting(false) && !flow.restartRequired
     }
 
     private static func lookupButton(in view: NSView) -> NSButton? {

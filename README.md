@@ -62,7 +62,7 @@ Markers ignore mouse input, do not animate, and remain excluded from screen capt
 
 **Already know the ticket key?** With detection off, choose **Look Up a Ticket…** in Settings or right-click the menu icon and choose the same command. Type a key such as `SAMPLE-42` and press Return, or paste a ticket link. Opening the card requires no Screen Recording access, starts no scan and leaves your clipboard alone. An existing pinned card keeps its contents. Turning on detection still requires Screen Recording.
 
-**Can’t see the menu icon?** If Nuncid is running, open it again from Spotlight or Finder to bring Settings forward. The first launch stays quiet.
+**Can’t see the menu icon?** If Nuncid is running, open it again from Spotlight or Finder to bring Settings forward. The first launch stays quiet. In **Settings → Detection**, choose **Start Detection** and pause over the window you want to scan. If you see **Review Access…**, check Screen Recording in Privacy first. **Stop Detection** also works while detection is paused and keeps a pinned card open.
 
 Left-click the menu icon to **turn detection ON**. The window appears immediately. Scanning starts when you leave the menu bar and pause over content for 0.35 seconds or click it. Menu-bar numbers never become the target, and the wait does not expire. A second left-click turns detection OFF. Right-click still opens the menu without changing detection. A click or partial hover from before a permission or desktop pause cannot select a target after the pause. Target clicks pass through, so hover over links you do not want to activate. The shortcut uses the same toggle and starts at the pointer when it is over eligible content.
 

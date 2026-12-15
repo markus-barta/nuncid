@@ -229,6 +229,13 @@ enum AutomatedWindowProbe {
 #endif
         presentationPreferences = presentation
         inspectHotKey = preferences.inspectHotKey
+#if DEBUG
+        if AutomatedWindowProbe.active, defaults === UserDefaults.standard,
+           CommandLine.arguments.contains("--settings-window-self-test") ||
+            CommandLine.arguments.contains("--settings-no-shortcut-probe") {
+            inspectHotKey = nil
+        }
+#endif
         pinHotKey = preferences.pinHotKey
         hotKeyMonitor = GlobalHotKeyMonitor()
         permissionFlow = ScreenRecordingPermissionFlow(updater: updater)
@@ -271,6 +278,7 @@ enum AutomatedWindowProbe {
                 } else if args.contains("--permission-unconfirmed-probe") || args.contains("--permission-ready-probe") {
                     permissionFlow.record(preflightGranted: true, access: args.contains("--permission-ready-probe") ? .ready : .unconfirmed)
                 }
+                if args.contains("--settings-detecting-probe") { hoverScanningEnabled = true }
                 if args.contains("--permission-restart-probe") { permissionFlow.settingsOpened() }
                 if args.contains("--permission-verified-probe") { permissionFlow.noteVerification() }
                 if args.contains("--permission-error-probe") {
@@ -413,6 +421,12 @@ enum AutomatedWindowProbe {
         print("Nuncid migrated Detection and pinned reset checks passed")
     }
 
+    func returnFromAccessReview() -> Bool {
+        guard settingsNavigation.selection == .privacy else { return false }
+        settingsNavigation.selection = .scanning
+        return true
+    }
+
     func checkUnscopedNumber() { coordinator.checkUnscopedNumber() }
 
     func finishManualProbe(capture url: URL? = nil) {
@@ -433,6 +447,32 @@ enum AutomatedWindowProbe {
     func performExplorationProbe(at point: CGPoint) { coordinator.performInspectCommand(at: point) }
     func debugPinFooterProbe(near: CGPoint) -> String { coordinator.debugPinFooterProbe(near: near) }
 #endif
+
+    enum DetectionCommand: String {
+        case start = "Start Detection"
+        case stop = "Stop Detection"
+        case review = "Review Access…"
+    }
+
+    var detectionCommand: DetectionCommand {
+        if hoverScanningEnabled { return .stop }
+        return canDetect ? .start : .review
+    }
+
+    @objc func performDetectionCommand(_ button: NSButton) {
+        guard button.isEnabled, !button.isHiddenOrHasHiddenAncestor,
+              let window = button.window, window === settingsWindow, window.isVisible, !window.isMiniaturized,
+              window.attachedSheet == nil, settingsNavigation.selection == .scanning,
+              let shown = (button as? SettingsActionButton)?.detectionCommand,
+              shown == detectionCommand else { return }
+        switch shown {
+        case .review: settingsNavigation.selection = .privacy
+        case .start, .stop:
+            let center = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+            let point = window.convertPoint(toScreen: button.convert(center, to: nil))
+            coordinator.setDetectionFromSettings(enabled: shown == .start, near: point)
+        }
+    }
 
     static let manualLookupTitle = "Look Up a Ticket…"
 
@@ -1257,19 +1297,46 @@ final class ShortcutRecorderButton: NSButton {
     }
 }
 
+// Route the accessibility press through the same AppKit target as a click.
+private final class SettingsActionButton: NSButton {
+    private(set) var detectionCommand: AppState.DetectionCommand?
+
+    convenience init(command: AppState.DetectionCommand, state: AppState) {
+        self.init(title: command.rawValue, target: state, action: #selector(AppState.performDetectionCommand(_:)))
+        detectionCommand = command
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        // The second half of a double click on Stop must not hit Start.
+        if detectionCommand != nil && event.clickCount > 1 { return }
+        super.mouseDown(with: event)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, !isHiddenOrHasHiddenAncestor, let action, let target else { return false }
+        return sendAction(action, to: target)
+    }
+}
+
+private struct DetectionButton: NSViewRepresentable {
+    let state: AppState
+    let command: AppState.DetectionCommand
+
+    func makeNSView(context: Context) -> SettingsActionButton {
+        let button = SettingsActionButton(command: command, state: state)
+        button.bezelStyle = .rounded
+        return button
+    }
+
+    // The view identity is the command. Do not repurpose an old Stop button.
+    func updateNSView(_ button: SettingsActionButton, context: Context) { button.target = state }
+}
+
 private struct ManualLookupButton: NSViewRepresentable {
     let state: AppState
 
-    // Route the accessibility press through the same AppKit target as a click.
-    final class Control: NSButton {
-        override func accessibilityPerformPress() -> Bool {
-            guard isEnabled, !isHiddenOrHasHiddenAncestor, let action, let target else { return false }
-            return sendAction(action, to: target)
-        }
-    }
-
-    func makeNSView(context: Context) -> Control {
-        let button = Control(title: AppState.manualLookupTitle, target: state, action: #selector(AppState.performManualLookup))
+    func makeNSView(context: Context) -> SettingsActionButton {
+        let button = SettingsActionButton(title: AppState.manualLookupTitle, target: state, action: #selector(AppState.performManualLookup))
         button.bezelStyle = .rounded
         button.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
         button.imagePosition = .imageLeading
@@ -1277,7 +1344,7 @@ private struct ManualLookupButton: NSViewRepresentable {
         return button
     }
 
-    func updateNSView(_ button: Control, context: Context) { button.target = state }
+    func updateNSView(_ button: SettingsActionButton, context: Context) { button.target = state }
 }
 
 private struct ShortcutRecorder: NSViewRepresentable {
@@ -1498,14 +1565,17 @@ struct SettingsView: View {
         if state.hoverScanningEnabled && permissionFlow.needsGuidance {
             return "\(permissionFlow.blockedStatus). See Privacy for help."
         }
+        if !permissionFlow.captureAllowed { return "Review Screen Recording access before starting detection." }
+        if state.hoverScanningEnabled { return "Move to another window and pause over a reference to inspect it." }
         if state.inspectHotKey == nil || state.hotKeyError != nil {
-            return "Click the menu bar icon to start or stop detection."
+            return "Start here or click the Nuncid menu bar icon."
         }
-        return "Click the menu bar icon or use your shortcut to start or stop detection."
+        return "Start here, click the menu bar icon or use your shortcut."
     }
 
     private var scanningPage: some View {
-        SettingsPage(title: "Detection", subtitle: detectionHint, status: detectionStatus) {
+        SettingsPage(title: "Detection", subtitle: detectionHint, status: detectionStatus,
+                     detectionButton: DetectionButton(state: state, command: state.detectionCommand)) {
             SettingsCard(padding: 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     shortcutRow(icon: "cursorarrow.rays", title: "Activation shortcut",
@@ -1542,7 +1612,7 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Label("After turning detection on, move from the menu bar onto the window to scan.", systemImage: "cursorarrow.motionlines")
+                Label("To begin scanning, move outside Nuncid and pause over the window you want.", systemImage: "cursorarrow.motionlines")
                 Label("Scroll through results. Hold Option while scrolling to retry missed IDs.", systemImage: "computermouse")
             }
             .font(.callout)
@@ -1841,6 +1911,7 @@ private struct SettingsPage<Content: View>: View {
     let title: String
     let subtitle: String
     var status: String? = nil
+    var detectionButton: DetectionButton? = nil
     var bottomPadding: CGFloat = 24
     @ViewBuilder let content: Content
 
@@ -1855,6 +1926,10 @@ private struct SettingsPage<Content: View>: View {
                             .padding(.horizontal, 10).padding(.vertical, 3)
                             .background(.quaternary, in: Capsule())
                             .accessibilityLabel("\(title) \(status)")
+                    }
+                    if let detectionButton {
+                        Spacer()
+                        detectionButton.id(detectionButton.command).fixedSize()
                     }
                 }
                 Text(subtitle).font(.title3).foregroundStyle(.secondary)
