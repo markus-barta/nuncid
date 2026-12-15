@@ -58,6 +58,12 @@ import SwiftUI
         state.checkProbeIsolation()
         state.finishManualProbe()
         print("Settings manual lookup accessibility press and click passed")
+        guard await checkLinkRemoval(in: reopened) else {
+            fputs("self-test failed: browser link removal sheet\n", stderr)
+            Darwin.exit(1)
+        }
+        state.checkProbeIsolation()
+        print("Settings browser link removal cancellation and confirmation passed")
         // A local probe must not animate a window to another display's Dock.
         if NuncidWindowPlacement.probeScreen == nil {
             reopened.miniaturize(nil)
@@ -99,6 +105,36 @@ import SwiftUI
         window.close()
         print("Nuncid settings startup and reopen checks passed")
         Darwin.exit(0)
+    }
+
+    /// Deliver events to the isolated sheet only. Never edit real Settings.
+    private static func checkLinkRemoval(in window: NSWindow) async -> Bool {
+        let link = TrackerConnection(tracker: .ppm, endpoints: ["https://a.example"])
+        let directory = TrackerDirectory(connections: [link], projects: [], persists: false)
+        guard let request = TrackerSetup.LinkRemoval(link, at: 0, in: directory) else { return false }
+        var confirmations = 0
+        for cancel in [true, false] {
+            guard let alert = request.present(on: window, confirm: { confirmations += 1 }),
+                  await waitForWindow({ window.attachedSheet === alert.window && alert.window.isVisible }),
+                  alert.messageText.contains(link.id), alert.informativeText == request.message,
+                  alert.buttons.count == 2, confirmations == 0,
+                  request.present(on: window, confirm: { confirmations += 1 }) == nil else { return false }
+            let remove = alert.buttons[1]
+            guard remove.title == "Remove Link", remove.hasDestructiveAction, remove.keyEquivalent.isEmpty,
+                  alert.window.defaultButtonCell !== remove.cell else { return false }
+            if cancel {
+                guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                        timestamp: 0, windowNumber: alert.window.windowNumber, context: nil,
+                        characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53),
+                      alert.buttons[0].performKeyEquivalent(with: escape) else { return false }
+            } else {
+                remove.performClick(nil)
+            }
+            guard await waitForWindow({ window.attachedSheet == nil && confirmations == (cancel ? 0 : 1) }) else {
+                return false
+            }
+        }
+        return directory.connections == [link]
     }
 
     private static func lookupButton(in view: NSView) -> NSButton? {

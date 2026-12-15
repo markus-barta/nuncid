@@ -167,6 +167,7 @@ enum TrackerDirectoryChecks {
         check(pathConnection.destination(key: "HNET-130") == "https://tickets.example:8443/team/p/HNET/HNET-130", "custom endpoint generates AEON links")
         check(pathConnection.destination(key: "A B/C-12?x#%") == "https://tickets.example:8443/team/p/A%20B%2FC/A%20B%2FC-12%3Fx%23%25", "project and canonical key are escaped as separate segments")
         check(pathConnection.destination(key: "invalid") == nil, "ticket destination needs a project in the key")
+        failures.append(contentsOf: linkRemovalChecks())
         failures.append(contentsOf: endpointPersistenceChecks())
         failures.append(contentsOf: identicalRefreshChecks())
 
@@ -215,6 +216,48 @@ enum TrackerDirectoryChecks {
         let encodedPrefix = TrackerConnection(tracker: extra, endpoints: ["https://tickets.example/team%20space/"])
         check(encodedPrefix.destination(key: "HNET-130") == "https://tickets.example/team%20space/p/HNET/HNET-130", "encoded endpoint path prefixes are not double escaped")
         return failures
+    }
+
+    private static func linkRemovalChecks() -> [String] {
+        let a = "https://a.example", b = "https://b.example/team"
+        let other = TrackerConnection(tracker: .pma, endpoints: [a])
+        for (links, index, remaining, consequence) in [
+            ([a, b], 0, [b], "open at \(b) instead"),
+            ([a, b], 1, [a], "still open at \(a)"),
+            ([a], 0, [], "no longer open in a browser")
+        ] {
+            let item = TrackerConnection(tracker: .ppm, endpoints: links)
+            let initial = [other, item]
+            let directory = TrackerDirectory(connections: initial, projects: [], persists: false)
+            var setup = TrackerSetup(connections: initial)
+            setup.endpointDrafts[item.id] = "unfinished"
+            guard let request = TrackerSetup.LinkRemoval(item, at: index, in: directory),
+                  request.message.hasPrefix(links[index] + "\n"), request.message.contains(consequence),
+                  TrackerSetup.LinkRemoval(item, at: links.count, in: directory) == nil,
+                  setup.connections == initial, directory.connections == initial else {
+                return ["link removal did not preview the selected address safely"]
+            }
+            var changed = setup
+            changed.connections[1] = item.addingEndpoint("https://c.example")!
+            let edited = changed.connections
+            guard !changed.confirm(request, in: directory), changed.connections == edited, !changed.status.isEmpty else {
+                return ["link removal overwrote a profile edit"]
+            }
+            guard setup.confirm(request, in: directory), !setup.confirm(request, in: directory),
+                  setup.connections == [other, TrackerConnection(tracker: .ppm, endpoints: remaining)],
+                  setup.endpointDrafts[item.id] == "unfinished", directory.connections == initial else {
+                return ["link confirmation removed the wrong address or changed a draft"]
+            }
+            var clears = 0
+            setup.apply(to: directory) { clears += 1 }
+            guard directory.connections == setup.connections, clears == 1 else { return ["link removal did not save once"] }
+            directory.replace(connections: initial, projects: [])
+            setup = TrackerSetup(connections: initial)
+            guard !setup.confirm(request, in: directory), setup.connections == initial else {
+                return ["an older confirmation survived removal and re-addition"]
+            }
+        }
+        return []
     }
 
     private static func identicalRefreshChecks() -> [String] {
