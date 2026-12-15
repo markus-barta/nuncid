@@ -630,6 +630,12 @@ enum TrackerDiscoveryChecks {
         _ = await discovery.refresh(force: true)
         if directory.routes(for: "HNET") != [.ppm] { failures.append("offline refresh retains known routes") }
 
+        let oversized = TrackerDiscovery(directory: directory, read: { _ in throw TicketResolver.ReadFailure.oversized })
+        let report = await oversized.refresh(force: true)
+        if !report.contains("too large") || report.contains("sign-in") || directory.routes(for: "HNET") != [.ppm] {
+            failures.append("oversized project list must explain the failure and preserve the previous catalog")
+        }
+
         let replacement = TrackerConnection(tracker: Tracker(rawValue: "extra")!, endpoints: [])
         let racingReads = DirectoryReadFixture()
         let racing = TrackerDiscovery(directory: directory, read: { await racingReads.read($0) })

@@ -417,7 +417,7 @@ final class TrackerDirectory: @unchecked Sendable {
 actor TrackerDiscovery {
     static let shared = TrackerDiscovery(directory: .shared, read: { tracker, revision in
         guard !CommandLine.arguments.contains(where: { $0.hasSuffix("self-test") || $0.contains("capture-probe") }) else { return nil }
-        return await TicketResolver.readPaimos(.projects(tracker, directory: .shared, revision: revision))
+        return try await TicketResolver.readPaimos(.projects(tracker, directory: .shared, revision: revision))
     })
     private typealias Configuration = TrackerDirectory.Configuration
     private typealias Instant = ContinuousClock.Instant
@@ -431,15 +431,15 @@ actor TrackerDiscovery {
     private var misses: [Miss] = [] // least recently used first
     private let directory: TrackerDirectory
     private let now: @Sendable () -> Instant
-    private let read: @Sendable (Tracker, UInt64) async -> Data?
+    private let read: @Sendable (Tracker, UInt64) async throws -> Data?
 
     init(directory: TrackerDirectory, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
-         read: @escaping @Sendable (Tracker) async -> Data?) {
-        self.init(directory: directory, now: now, read: { tracker, _ in await read(tracker) })
+         read: @escaping @Sendable (Tracker) async throws -> Data?) {
+        self.init(directory: directory, now: now, read: { tracker, _ in try await read(tracker) })
     }
 
     private init(directory: TrackerDirectory, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
-                 read: @escaping @Sendable (Tracker, UInt64) async -> Data?) {
+                 read: @escaping @Sendable (Tracker, UInt64) async throws -> Data?) {
         self.directory = directory
         self.now = now
         self.read = read
@@ -520,7 +520,14 @@ actor TrackerDiscovery {
             for connection in connections {
                 group.addTask {
                     let tracker = connection.tracker
-                    return (tracker, Self.decodeProjects(await read(tracker, config.revision), tracker: tracker))
+                    do {
+                        let data = try await read(tracker, config.revision)
+                        return (tracker, Self.decodeProjects(data, tracker: tracker))
+                    } catch TicketResolver.ReadFailure.oversized {
+                        return (tracker, .oversized)
+                    } catch {
+                        return (tracker, .unavailable)
+                    }
                 }
             }
             var found: [Tracker: ProjectList] = [:]
@@ -534,6 +541,7 @@ actor TrackerDiscovery {
                 projects.removeAll { $0.tracker == connection.tracker }
                 projects.append(contentsOf: found)
             case .unavailable: failures.append("Could not read \(connection.id). Check your local paimos sign-in.")
+            case .oversized: failures.append("Project list from \(connection.id) is too large (over \(TicketResolver.projectByteLimit / 1_048_576) MiB).")
             case .malformed: failures.append("Invalid project list from \(connection.id).")
             case .unsupported: failures.append("No supported project keys in \(connection.id).")
             }
@@ -561,7 +569,7 @@ actor TrackerDiscovery {
     }
 
     enum ProjectList {
-        case projects([ProjectDescriptor]), unavailable, malformed, unsupported
+        case projects([ProjectDescriptor]), unavailable, malformed, unsupported, oversized
     }
 
     static func decodeProjects(_ data: Data?, tracker: Tracker) -> ProjectList {

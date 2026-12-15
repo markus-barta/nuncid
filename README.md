@@ -208,6 +208,10 @@ gh run view <id> --repo github.com/<owner>/<repo> --json …
 gh auth status --hostname github.com --active --no-refresh
 ```
 
+Nuncid accepts up to 4 MiB of command output for one ticket, pull request or run,
+and 16 MiB for one profile’s project list. Larger replies are discarded in full.
+If a project list is too large, Trackers reports it and keeps that profile’s previous list.
+
 Those tools use your existing credentials for read-only lookups. Paimos requests project lists and can send ticket keys to configured trackers. GitHub can receive the repository name and a pull request number or workflow run ID. These identifiers can come from detection or manual entry. Nuncid never writes to either service. Scan and lookup-marker panels opt out of screen capture.
 
 Detection scans awake displays in sections and may reread a wider area for context. It compares the front window’s title for changes only when **Refresh when the source window changes** is on. This option is off by default. Nuncid checks the Screen Recording switch once a second on an unlocked, awake desktop. It also checks whether macOS exposes window titles, without keeping their text. Once access is confirmed and detection is off, the window-list checks stop unless source markers or Settings are visible. Opening the menu, starting detection, returning to the app, unlocking or changing displays or Spaces rechecks access. Manual ticket entry uses no foreground app identifier or window title.
