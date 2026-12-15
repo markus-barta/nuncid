@@ -56,8 +56,8 @@ enum LookupSourceLifecyclePolicy {
 }
 
 /// Permission changes must still reach Settings while detection is off.
-/// A quiet pin only needs pointer updates while preserving source markers
-/// or restoring opacity after a scroll outside the window.
+/// While capture is blocked, only a pin restoring its scroll opacity needs
+/// the fast timer. Normal detection can resume on grant without a new toggle.
 @MainActor private final class InspectionTimers {
     private(set) var permission: Timer?
     private(set) var pointer: Timer?
@@ -69,9 +69,10 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
-    func updatePointer(detection: DetectionMode, pinned: Bool, anchors: Bool, fading: Bool, paused: Bool = false,
-                       tick: @escaping @MainActor () -> Void) {
-        guard !paused, detection.enabled || (pinned && (anchors || fading)) else {
+    func updatePointer(detection: DetectionMode, canDetect: Bool, pinned: Bool, anchors: Bool, fading: Bool,
+                       paused: Bool = false, tick: @escaping @MainActor () -> Void) {
+        let tracking = canDetect && (detection.enabled || (pinned && anchors))
+        guard !paused, tracking || (pinned && fading) else {
             pointer?.invalidate()
             pointer = nil
             return
@@ -1537,19 +1538,23 @@ enum LookupSourceLifecyclePolicy {
         var detection = DetectionMode()
         var checks = 0, ticks = 0
         timers.startPermissionChecks { checks += 1 }
-        func update(pinned: Bool, anchors: Bool = false, fading: Bool = false) {
-            timers.updatePointer(detection: detection, pinned: pinned, anchors: anchors, fading: fading) { ticks += 1 }
+        func update(pinned: Bool, anchors: Bool = false, fading: Bool = false, canDetect: Bool = true) {
+            timers.updatePointer(detection: detection, canDetect: canDetect, pinned: pinned,
+                                 anchors: anchors, fading: fading) { ticks += 1 }
         }
         update(pinned: false)
         guard let permission = timers.permission, permission.timeInterval == 1, timers.pointer == nil else {
             return ["idle detection should schedule only the one-second permission timer"]
         }
-        update(pinned: true)
-        // Advance the scheduled callbacks for one minute without wall-clock sleeps.
-        for step in 1...1200 {
-            timers.pointer?.fire()
-            if step.isMultiple(of: 20) { permission.fire() }
+        func advanceMinute() {
+            checks = 0
+            for step in 1...1200 {
+                timers.pointer?.fire()
+                if step.isMultiple(of: 20) { permission.fire() }
+            }
         }
+        update(pinned: true)
+        advanceMinute()
         guard ticks == 0, checks == 60, timers.pointer == nil else { return ["idle pin kept polling"] }
         update(pinned: true, fading: true)
         guard let fade = timers.pointer, fade.timeInterval == 0.05 else { return ["external scroll must restart polling"] }
@@ -1562,17 +1567,25 @@ enum LookupSourceLifecyclePolicy {
         update(pinned: false)
         guard pointer === timers.pointer else { return ["unpinning while detecting should keep the existing timer"] }
         pointer.fire()
-        timers.updatePointer(detection: detection, pinned: true, anchors: true, fading: true, paused: true) { ticks += 1 }
-        checks = 0
-        for step in 1...1200 {
-            timers.pointer?.fire()
-            if step.isMultiple(of: 20) { permission.fire() }
-        }
+        timers.updatePointer(detection: detection, canDetect: true, pinned: true,
+                             anchors: true, fading: true, paused: true) { ticks += 1 }
+        advanceMinute()
         guard !pointer.isValid, timers.pointer == nil, ticks == 2, checks == 60, detection.enabled else {
             return ["paused desktop retried pointer work or forgot detection intent"]
         }
         update(pinned: false)
-        guard timers.pointer != nil else { return ["an unlocked desktop must resume armed detection"] }
+        guard let resumed = timers.pointer else { return ["an unlocked desktop must resume armed detection"] }
+        update(pinned: false, canDetect: false)
+        advanceMinute()
+        guard !resumed.isValid, timers.pointer == nil, ticks == 2, checks == 60, detection.enabled else {
+            return ["waiting for access must keep only the slow check and detection intent"]
+        }
+        update(pinned: true, fading: true, canDetect: false)
+        guard let scroll = timers.pointer else { return ["a manual pin still needs opacity feedback"] }
+        update(pinned: true, canDetect: false)
+        guard !scroll.isValid, timers.pointer == nil else { return ["permission wait polled after a scroll"] }
+        update(pinned: true)
+        guard timers.pointer != nil else { return ["access restoration must resume armed detection"] }
         detection.stop()
         update(pinned: false)
         guard !pointer.isValid, timers.pointer == nil, permission.isValid else { return ["idle pointer timer still running"] }
@@ -1584,7 +1597,22 @@ enum LookupSourceLifecyclePolicy {
         timers.pointer?.fire()
         update(pinned: true)
         guard ticks == 4, timers.pointer == nil, permission.isValid else { return ["losing anchors must retire polling"] }
-        let card = OverlayController()
+        // A permission gap can be shorter than one timer interval. It must
+        // discard elapsed dwell and queued clicks even if no tick saw the gap.
+        let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { _ in nil }), defaults: .standard)
+        let now = Date()
+        coordinator.detection.toggle()
+        coordinator.armDetectionTarget()
+        let generation = coordinator.menuTargetGeneration
+        _ = coordinator.menuTargetSelection?.update(position: .zero, eligible: true, now: now)
+        coordinator.captureAccessChanged(false)
+        guard generation != coordinator.menuTargetGeneration, coordinator.timers.pointer == nil,
+              coordinator.menuTargetSelection?.update(position: .zero, eligible: true,
+                  now: now.addingTimeInterval(1)) == .waiting else {
+            return ["a click or partial dwell survived a capture pause"]
+        }
+        coordinator.cancelMenuTargetSelection()
+        let card = coordinator.overlay
         card.onScrollActivityChange = { [weak card] in update(pinned: true, fading: card?.hasScrollDeadline == true) }
         let failures = card.checkScrollDeadline { timers.pointer != nil }
         guard failures.isEmpty else { return failures }
@@ -1689,12 +1717,18 @@ enum LookupSourceLifecyclePolicy {
 
     private func armDetectionTarget() {
         cancelMenuTargetSelection()
-        menuTargetGeneration += 1
-        let generation = menuTargetGeneration
         menuTargetSelection = MenuBarTargetSelection(now: Date(), expires: false)
         // This is also the recovery path if the original display went away.
         publishDetectionState(activity: screenPaused ? ExplorationSession.Pause.desktop.rawValue :
             (appState?.permissionFlow.targetActivity ?? "Detection on · Point at an ID"))
+        startTargetMonitor()
+    }
+
+    private func startTargetMonitor() {
+        guard menuTargetSelection != nil, menuTargetClickMonitor == nil,
+              !screenPaused, appState?.canDetect == true else { return }
+        menuTargetGeneration += 1
+        let generation = menuTargetGeneration
         // Mouse-only, passive observation: never swallow a target-app click or
         // request keyboard monitoring. Dwell works even without this monitor.
         menuTargetClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
@@ -1707,8 +1741,14 @@ enum LookupSourceLifecyclePolicy {
     }
 
     func cancelMenuTargetSelection() {
-        guard menuTargetSelection != nil else { return }
+        pauseTargetSelection()
         menuTargetSelection = nil
+    }
+
+    private func pauseTargetSelection() {
+        guard menuTargetSelection != nil else { return }
+        // Neither partial dwell nor a queued click can cross a permission or desktop pause.
+        menuTargetSelection?.resetDwell()
         menuTargetGeneration += 1
         if let monitor = menuTargetClickMonitor { NSEvent.removeMonitor(monitor) }
         menuTargetClickMonitor = nil
@@ -1804,8 +1844,7 @@ enum LookupSourceLifecyclePolicy {
         guard !screenPaused else { return }
         screenPaused = true
         appState?.permissionFlow.pauseChecks()
-        // Never credit time spent locked toward a pending target.
-        menuTargetSelection?.resetDwell()
+        pauseTargetSelection()
         if exploration.automaticEnabled || exploration.hasSourceAnchors {
             exploration.suspend(clearAnchors: true)
         }
@@ -1831,14 +1870,19 @@ enum LookupSourceLifecyclePolicy {
         }
         if screenPaused {
             screenPaused = false
-            updatePointerTimer()
             captureAccessChanged(appState.canDetect)
         }
     }
 
     private func captureAccessChanged(_ canDetect: Bool) {
         guard !screenPaused else { return }
-        if !canDetect { exploration.suspend(clearAnchors: true) }
+        defer { updatePointerTimer() }
+        if canDetect {
+            startTargetMonitor()
+        } else {
+            pauseTargetSelection()
+            exploration.suspend(clearAnchors: true)
+        }
         if detection.enabled, menuTargetSelection != nil, let flow = appState?.permissionFlow {
             publishDetectionState(activity: flow.targetActivity)
         } else if canDetect {
@@ -1850,8 +1894,9 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func updatePointerTimer(pinned: Bool? = nil) {
-        timers.updatePointer(detection: detection, pinned: pinned ?? overlay.isSticky,
-                             anchors: exploration.hasSourceAnchors, fading: overlay.hasScrollDeadline, paused: screenPaused) { [weak self] in
+        timers.updatePointer(detection: detection, canDetect: appState?.canDetect == true,
+                             pinned: pinned ?? overlay.isSticky, anchors: exploration.hasSourceAnchors,
+                             fading: overlay.hasScrollDeadline, paused: screenPaused) { [weak self] in
             self?.tick()
         }
     }
@@ -1859,6 +1904,7 @@ enum LookupSourceLifecyclePolicy {
     private func tick() {
         guard !screenPaused else { return }
         overlay.updatePointerPresentation()
+        guard appState?.canDetect == true else { return }
         if !detection.enabled {
             // An external event may have retired the last source marker.
             if exploration.hasSourceAnchors { exploration.tick() }
