@@ -295,6 +295,19 @@ enum PinnedInputEvent {
     case submit
     case escape
     case paste(String)
+    case text(String)
+
+    static func typed(_ characters: String) -> Self? {
+        // AppKit also uses character strings for navigation and function keys.
+        guard characters.unicodeScalars.contains(where: {
+            $0.value >= 32 && $0.value != 127 && !(0xF700...0xF8FF).contains($0.value)
+        }) else { return nil }
+        if characters == "-" { return .hyphen }
+        if characters.allSatisfy(\.isNumber) { return .digits(characters) }
+        if characters.allSatisfy(\.isLetter) { return .letters(characters) }
+        // Never filter an event down to a different, valid ticket.
+        return .text(characters)
+    }
 }
 
 enum PanelInteractionState {
@@ -378,6 +391,7 @@ struct PinnedEditState: Equatable {
     private var appliedPrefix = ""
     var canContinueWithHyphen: Bool { !appliedPrefix.isEmpty }
     var hasInput: Bool { literal != nil || numberBuffer != nil || !projectQuery.isEmpty }
+    var acceptsSpace: Bool { literal != nil || numberBuffer?.isEmpty == false || !projectQuery.isEmpty }
 
     var completeKey: (project: String, number: Int)? {
         guard let literal, literal.utf8.count <= 32,
@@ -398,11 +412,33 @@ struct PinnedEditState: Equatable {
         if !lookupPending, numberBuffer?.isEmpty != false { appliedProject = nil }
     }
 
-    mutating func appendHyphen() {
-        if literal != nil { literal?.append("-"); return }
+    private var hasSeparatedNumber: Bool {
+        numberBuffer?.allSatisfy(\.isNumber) == false
+    }
+
+    mutating func appendHyphen() { appendText("-") }
+
+    mutating func appendText(_ value: String) {
+        if literal != nil { literal?.append(value); return }
+        if value == " ", !projectQuery.isEmpty {
+            projectQuery.append(value)
+            return
+        }
+        // A malformed number still owns its previewed route. Keep the whole
+        // edit there until corrected, including a keypad decimal separator.
+        if numberBuffer?.isEmpty == false, value != "-" || hasSeparatedNumber {
+            numberBuffer?.append(value)
+            return
+        }
+        if value != "-", projectQuery.isEmpty {
+            // Correcting a separator that interrupted a pending read must
+            // resume that project, even while the old card is still visible.
+            literal = value
+            return
+        }
         let prefix = projectQuery.isEmpty ? appliedPrefix + (numberBuffer ?? "") : projectQuery
         clear()
-        literal = (prefix.containsOnlyASCII ? prefix.uppercased() : prefix) + "-"
+        literal = (prefix.containsOnlyASCII ? prefix.uppercased() : prefix) + value
     }
 
     mutating func appendDigits(_ value: String) {
@@ -414,6 +450,10 @@ struct PinnedEditState: Equatable {
     mutating func appendLetters(_ value: String) {
         if literal != nil {
             literal?.append(value.containsOnlyASCII ? value.uppercased() : value)
+            return
+        }
+        if hasSeparatedNumber {
+            numberBuffer?.append(value)
             return
         }
         numberBuffer = nil
