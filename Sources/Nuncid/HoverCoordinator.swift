@@ -964,6 +964,33 @@ enum LookupSourceLifecyclePolicy {
                 coordinator.handleInput(.escape)
             }
         }
+        // A replacement may arrive after the draft became a choice or
+        // a pending read. Do not lose the old route at either handoff.
+        for first in [[sand, moved], [sand], []] {
+            for confirm in [false, true] {
+                for paste in [false, true] {
+                    pin.persist(defaults: defaults)
+                    refresh(first)
+                    coordinator.handleInput(.digits("41"))
+                    coordinator.handleInput(.submit)
+                    if let choice = overlay.debugChoice {
+                        if confirm { choice.answer(choice.id, .ppm) }
+                        else if !paste { coordinator.handleInput(.escape); continue }
+                    }
+                    guard coordinator.editTask != nil || overlay.isChoosingTracker else {
+                        return ["expected a pending read or a tracker choice"]
+                    }
+                    refresh([moved])
+                    if paste { coordinator.handleInput(.paste("73")) }
+                    else { coordinator.handleInput(.digits("73")); coordinator.handleInput(.submit) }
+                    guard let next = overlay.debugChoice, next.key == "SAND-73", next.options == [.pma],
+                          next.highlighted == nil, coordinator.editTask == nil, await reads.sent.isEmpty else {
+                        return ["a replacement number bypassed a pending tracker choice or read"]
+                    }
+                    coordinator.handleInput(.escape)
+                }
+            }
+        }
         refresh([sand, salt])
         coordinator.handleInput(.digits("5"))
         PinnedTicketContext(project: "SALT", number: 7).persist(defaults: defaults)
@@ -2410,6 +2437,7 @@ enum LookupSourceLifecyclePolicy {
                                                    replacingProject: replacingProject, previousTracker: previous) { [weak self] tracker in
                 guard let self else { return }
                 guard let tracker else {
+                    previewedNumber = nil
                     editState.endContinuation()
                     activity.cancelEntry(returningTo: overlay.selectedLine)
                     return
@@ -2426,12 +2454,14 @@ enum LookupSourceLifecyclePolicy {
             if presented {
                 // A pasted correction belongs to the project in the prompt.
                 // Recheck its route, even if a different ticket is underneath.
+                previewedNumber = NumberPreview(project: project, revision: revision, route: route)
                 editState.rememberProject(project)
                 activity.entry(prompt)
             } else { activity.selected(overlay.selectedLine) }
         case let .direct(tracker):
-            // Until this result is visible, even the same project may be
-            // switching trackers. Re-check ownership for a new number.
+            // A replacement number can cancel this read before the resolver
+            // rechecks ownership. Keep even an explicit choice until it lands.
+            previewedNumber = NumberPreview(project: project, revision: revision, route: route)
             if !continuingNumber { editState.rememberProject(project) }
             let connections = directory.connections
             let spec = CandidateSpec.issue(tracker: tracker, key: key)
@@ -2454,6 +2484,7 @@ enum LookupSourceLifecyclePolicy {
                 }
                 let line = await resolver.resolve(spec, retryMiss: retry, access: access)
                 guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
+                previewedNumber = nil
                 guard access.permits(spec) else {
                     if explicitTracker != nil {
                         editState.endContinuation()
@@ -2497,6 +2528,7 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func invalidateDestination(project: String, number: Int) {
+        previewedNumber = nil
         editState.endContinuation()
         overlay.setInput(nil)
         let status = "Trackers changed. Enter \(project)-\(number) again."
