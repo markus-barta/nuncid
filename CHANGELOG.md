@@ -9,7 +9,7 @@
 - See which tracker will receive a key. Holding Return or typing into a pending GitHub lookup cannot confirm a different destination (NUNCID-185, NUNCID-186, NUNCID-193).
 - A ticket link stays on its own tracker when the same key appears elsewhere. For a plain key on screen, Nuncid can check several verified owners in parallel. Project discovery recovers sooner after a failed refresh (NUNCID-199, NUNCID-200, NUNCID-201, NUNCID-203).
 - Nuncid rechecks where a queued lookup can go before sending a ticket key. If the owner changed while you were typing, confirm the new destination first (NUNCID-206).
-- A new card or a card reopened after Forget asks for a project before using a number. On an empty card, scrolling or clicking an unavailable arrow keeps your draft intact (NUNCID-207, NUNCID-208).
+- An empty card can use your saved project for a number. Without a saved project, such as just after Forget, Nuncid asks for one first. When there’s nothing to browse, scrolling and disabled arrows leave your draft intact (NUNCID-207, NUNCID-208).
 - Read complete links beside punctuation and skip incomplete references or lookalike project letters (NUNCID-195, NUNCID-197).
 - Detection pauses on lock or user switch. Scans skip Nuncid’s own controls more reliably and idle cards do less work (NUNCID-183, NUNCID-189, NUNCID-191, NUNCID-196, NUNCID-198).
 - While waiting for Screen Recording access, Nuncid stops polling for a target. Earlier clicks and partial hovers no longer start a scan after a pause (NUNCID-211).
