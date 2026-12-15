@@ -1144,7 +1144,16 @@ struct SettingsConfirmation {
                 let delay = keyFlight
                     ? (newResultsFlight ? (settledFlight ? 1.35 : 0.94) : (settledFlight ? 0.82 : (CommandLine.arguments.contains("--overlay-key-flight-reverse-probe") ? 0.43 : 0.31)))
                     : 0.4
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { overlay.captureProbe(to: url) }
+                let deadline = DispatchTime.now() + delay
+                let arguments = CommandLine.arguments
+                if arguments.contains("--overlay-layout-probe"), !keyFlight,
+                   !arguments.contains("--overlay-choice-highlight-probe"),
+                   !arguments.contains("--overlay-copy-success-probe"),
+                   !arguments.contains("--overlay-copy-failure-probe") {
+                    overlay.captureStaticLayout(to: url, deadline: deadline)
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: deadline) { overlay.captureProbe(to: url) }
+                }
             }
         }
 #endif
