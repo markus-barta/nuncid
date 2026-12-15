@@ -117,7 +117,7 @@ struct TrackerSettingsPage: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Trackers").font(.largeTitle.weight(.bold))
-                Text("Choose the local paimos profiles Nuncid reads.").font(.title3).foregroundStyle(.secondary)
+                Text("Choose the local paimos profiles Nuncid reads.").font(.title3).settingsInstruction()
             }
             HStack {
                 Button { refresh() } label: {
@@ -145,7 +145,7 @@ struct TrackerSettingsPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if setup.connections.isEmpty {
-                        Text("No instances selected. Add a profile to look up Paimos tickets.").foregroundStyle(.secondary)
+                        Text("No instances selected. Add a profile to look up Paimos tickets.").settingsInstruction()
                     }
                     ForEach(setup.connections) { connection in
                         profile(connection)
@@ -155,7 +155,7 @@ struct TrackerSettingsPage: View {
                         Text("Nuncid uses your existing paimos sign-in. Credentials stay in Keychain. Projects refresh at launch, when detection starts and when a new project key appears.")
                         Text("For plain ticket keys on screen, Nuncid checks the profiles that list the project. A matching ticket URL selects its profile directly. Numbers need nearby project context.")
                     }
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).settingsInstruction()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(1)
@@ -171,7 +171,7 @@ struct TrackerSettingsPage: View {
     private var addForm: some View {
         SettingsCard {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Sign in first with paimos auth login.").font(.callout).foregroundStyle(.secondary)
+                Text("Sign in first with paimos auth login.").font(.callout).settingsInstruction()
                 TextField("Local paimos profile name", text: $setup.name)
                 if let problem = setup.nameProblem { warning(problem) }
                 HStack {
@@ -188,7 +188,7 @@ struct TrackerSettingsPage: View {
                           let other = setup.otherProfile(for: address, excluding: new.tracker) {
                     sharedAddressWarning(other)
                 }
-                Text(saveHint).font(.callout).foregroundStyle(.secondary)
+                Text(saveHint).font(.callout).settingsInstruction()
             }
         }
         .disabled(setup.refreshing)
@@ -231,7 +231,7 @@ struct TrackerSettingsPage: View {
         return VStack(alignment: .leading, spacing: 10) {
             Divider()
             Text("Tickets open at the primary URL. Links must match exactly one profile. Your local profile chooses the API server.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).settingsInstruction()
             ForEach(Array(connection.endpoints.enumerated()), id: \.offset) { index, endpoint in
                 HStack {
                     Text(endpoint).textSelection(.enabled).font(.callout)
@@ -271,7 +271,7 @@ struct TrackerSettingsPage: View {
                       let other = setup.otherProfile(for: address, excluding: connection.tracker) {
                 sharedAddressWarning(other)
             }
-            Text(saveHint).font(.callout).foregroundStyle(.secondary)
+            Text(saveHint).font(.callout).settingsInstruction()
             Button("Remove from Nuncid…", role: .destructive) { requestRemoval(.profile, from: connection) }
                 .accessibilityLabel("Remove \(connection.id) from Nuncid")
         }

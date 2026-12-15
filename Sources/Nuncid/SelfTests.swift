@@ -625,6 +625,25 @@ private actor ResolverConcurrencyProbe {
         }
     }
 
+    private static func verifySettingsInstructions() {
+        for dark in [false, true] {
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+            appearance.performAsCurrentDrawingAppearance {
+                let stronger = SettingsInstruction.color(dark: dark, increasedContrast: true)
+                let regular = SettingsInstruction.color(dark: dark, increasedContrast: false)
+                // Request light text even when the drawing appearance is dark.
+                let light = SettingsInstruction.color(dark: false, increasedContrast: false)
+                guard let rgb = light.usingColorSpace(.sRGB),
+                      rgb.redComponent < 0.01, rgb.greenComponent < 0.01, rgb.blueComponent < 0.01,
+                      rgb.alphaComponent >= 0.6, rgb.alphaComponent < stronger.alphaComponent,
+                      stronger == NSColor.labelColor, regular == (dark ? NSColor.secondaryLabelColor : light) else {
+                    fputs("self-test failed: adaptive Settings instructions\n", stderr); exit(1)
+                }
+            }
+        }
+        print("Settings instructions preserved dark labels and strengthened increased contrast")
+    }
+
     private static func verifyMenuBarIconPresentation() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         defer { NSStatusBar.system.removeStatusItem(item) }
@@ -699,6 +718,7 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: tracker directory: \(directoryFailures.joined(separator: "; "))\n", stderr); exit(1)
         }
         verifyMenuBarIconPresentation()
+        verifySettingsInstructions()
         verifyMenuBarTargetSelection()
         verifyExploration()
         verifyCalendarV2()

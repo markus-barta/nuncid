@@ -1645,10 +1645,10 @@ struct SettingsView: View {
                 Label("Scroll through results. Hold Option while scrolling to retry missed IDs.", systemImage: "computermouse")
             }
             .font(.callout)
-            .foregroundStyle(.secondary)
+            .settingsInstruction()
 
             HStack {
-                Text("Changes apply immediately.").font(.caption).foregroundStyle(.secondary)
+                Text("Changes apply immediately.").font(.caption).settingsInstruction()
                 Spacer()
                 Button("Restore Detection Defaults…") {
                     guard !NuncidPreferences.shortcutsConflict(inspect: .inspect, pin: state.pinHotKey) else {
@@ -1675,7 +1675,7 @@ struct SettingsView: View {
                 MarkerAppearanceEditor(preferences: $state.markerAppearancePreferences)
             }
             Text("Changes apply immediately to visible markers without rescanning. The preview uses local sample text; it never contacts a tracker.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).settingsInstruction()
         }
     }
 
@@ -1709,10 +1709,10 @@ struct SettingsView: View {
                     }
                     .labelsHidden().pickerStyle(.menu).frame(width: 150)
                 }
-                Text("During exploration all visible IDs stay marked, with the selected source emphasized. Source scrolling refreshes their positions without discarding the card.").font(.caption).foregroundStyle(.secondary)
+                Text("During exploration all visible IDs stay marked, with the selected source emphasized. Source scrolling refreshes their positions without discarding the card.").font(.caption).settingsInstruction()
             }
             HStack {
-                Text("Drag the top handle or any edge. Zoom controls appear while the pointer is inside, and the card fits the window without a scrollbar.").font(.caption).foregroundStyle(.secondary)
+                Text("Drag the top handle or any edge. Zoom controls appear while the pointer is inside, and the card fits the window without a scrollbar.").font(.caption).settingsInstruction()
                 Spacer()
                 Button("Restore Shortcut Default") {
                     guard !HotKey.pin.conflicts(with: state.inspectHotKey) else {
@@ -1748,7 +1748,7 @@ struct SettingsView: View {
                     Label("Appearance defaults restored.", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
                     Button("Undo") { state.presentationPreferences = previous; appearanceBeforeReset = nil }
                 } else {
-                    Text("The preview uses local sample data.").font(.caption).foregroundStyle(.secondary)
+                    Text("The preview uses local sample data.").font(.caption).settingsInstruction()
                 }
                 Spacer()
                 Button("Restore Appearance Defaults") {
@@ -1785,7 +1785,7 @@ struct SettingsView: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 } else {
                     Text("Drag any edge of the card to save a custom size.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).settingsInstruction()
                 }
             }
             Divider()
@@ -1825,7 +1825,7 @@ struct SettingsView: View {
                             Text("Cached titles & recent choices").fontWeight(.medium)
                         }
                         Text("Forget clears cached titles, your pinned ticket, the last tracker and old project history for apps and profiles. Changing a profile or link does the same. Both clear in-memory Developer notes.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .font(.caption).settingsInstruction().fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     ZStack {
@@ -1858,7 +1858,7 @@ struct SettingsView: View {
             .font(.callout)
         } else {
             Text("Click the shortcut, then press new keys. Delete clears it. Esc cancels.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).settingsInstruction()
         }
     }
 
@@ -1872,7 +1872,7 @@ struct SettingsView: View {
                 .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)
-                Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                Text(subtitle).font(.callout).settingsInstruction()
             }
             Spacer(minLength: 12)
             ShortcutRecorder(hotKey: hotKey, forbiddenHotKey: forbidden, feedback: $recorderFeedback)
@@ -1885,7 +1885,7 @@ struct SettingsView: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).fontWeight(.medium)
-                Text(detail).font(.callout).foregroundStyle(.secondary)
+                Text(detail).font(.callout).settingsInstruction()
             }
             Spacer(minLength: 10)
             control()
@@ -1919,7 +1919,7 @@ struct SettingsView: View {
                 .padding(.vertical, 4)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.1)))
-            Text(action).font(.caption).foregroundStyle(.secondary)
+            Text(action).font(.caption).settingsInstruction()
         }
     }
 
@@ -1928,12 +1928,37 @@ struct SettingsView: View {
             Image(systemName: icon).foregroundStyle(.secondary).frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.callout.weight(.medium))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(detail).font(.caption).settingsInstruction()
             }
             Spacer()
         }
     }
 
+}
+
+// Reserve secondary labels for metadata. Instructions must remain
+// readable on white, on cards and on the tinted AppKit drag target.
+enum SettingsInstruction {
+    static func color(dark: Bool, increasedContrast: Bool) -> NSColor {
+        if increasedContrast { return .labelColor }
+        // Applying alpha to labelColor would freeze the ambient AppKit
+        // appearance, which can differ from SwiftUI's requested scheme.
+        return dark ? .secondaryLabelColor : NSColor.black.withAlphaComponent(0.62)
+    }
+}
+
+private struct InstructionStyle: ViewModifier {
+    @Environment(\.colorScheme) var scheme
+    @Environment(\.colorSchemeContrast) var contrast
+
+    func body(content: Content) -> some View {
+        let color = SettingsInstruction.color(dark: scheme == .dark, increasedContrast: contrast == .increased)
+        return content.foregroundStyle(Color(nsColor: color))
+    }
+}
+
+extension View {
+    func settingsInstruction() -> some View { modifier(InstructionStyle()) }
 }
 
 private struct SettingsPage<Content: View>: View {
@@ -1961,7 +1986,7 @@ private struct SettingsPage<Content: View>: View {
                         detectionButton.id(detectionButton.command).fixedSize()
                     }
                 }
-                Text(subtitle).font(.title3).foregroundStyle(.secondary)
+                Text(subtitle).font(.title3).settingsInstruction()
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) { content }
@@ -2022,7 +2047,7 @@ private struct SettingsCardHeader: View {
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
-                Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(subtitle).font(.callout).settingsInstruction().fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -2082,7 +2107,7 @@ struct DeveloperSettingsPage: View {
                 Text(updater.developerMode
                      ? "Notes stay in memory until you turn this off, clear notes, forget titles or change tracker settings. Shorter update intervals are for testing."
                      : "Adds testing intervals and keeps recent IDs and lookup errors in memory while enabled.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).settingsInstruction()
                 if updater.developerMode {
                     Button("Open Updates", action: openUpdates)
                 }
@@ -2162,9 +2187,9 @@ struct UpdateSettingsPage: View {
                     Text(updater.automaticallyDownloads
                          ? "An up arrow appears in the menu bar when an update is ready."
                          : "Automatic checks are off. You can still check for updates manually.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).settingsInstruction()
                     if updater.developerMode {
-                        Text("Shorter intervals are for testing only.").font(.callout).foregroundStyle(.secondary)
+                        Text("Shorter intervals are for testing only.").font(.callout).settingsInstruction()
                     }
                 }
             }
@@ -2185,7 +2210,7 @@ struct UpdateSettingsPage: View {
                 Divider()
                 Label(row.status, systemImage: updater.state == .ready ? "checkmark.seal" : "arrow.down.circle")
                     .font(.headline)
-                if let detail = row.detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
+                if let detail = row.detail { Text(detail).font(.callout).settingsInstruction() }
                 if let attempt = row.lastAttempt, updater.state != .idle, !updater.state.busy {
                     Text(attempt).font(.callout).foregroundStyle(.secondary)
                 }
@@ -2195,7 +2220,7 @@ struct UpdateSettingsPage: View {
             }
             SettingsCard {
                 Text("Update checks contact GitHub for the release feed and download. Screen contents, ticket data, and system profiles are never sent.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).settingsInstruction()
             }
         }
     }
