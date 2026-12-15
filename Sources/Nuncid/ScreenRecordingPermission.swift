@@ -80,8 +80,13 @@ import SwiftUI
         return true
     }
 
-    func pauseChecks() {
+    private func clearFeedback() {
         if verification != nil { verification = nil }
+        if error != nil { error = nil }
+    }
+
+    func pauseChecks() {
+        clearFeedback()
         invalidateRemoval()
         lastDetail = nil
         consecutiveStaleSamples = 0
@@ -126,7 +131,7 @@ import SwiftUI
         let previouslyAllowed = captureAllowed
         if granted != preflightGranted { granted = preflightGranted }
         if access != next {
-            if verification != nil { verification = nil }
+            clearFeedback()
             invalidateRemoval()
             access = next
         }
@@ -182,6 +187,13 @@ import SwiftUI
         }
     }
 
+    func noteUnchangedApproval(read: ScreenSession.Read) {
+        // A recheck can replace the diagnosis while the sheet is open.
+        // Leave the new instructions or confirmation visible in that case.
+        guard read.current, access == .stale, !removingApproval else { return }
+        error = "Approval unchanged. Verify access again."
+    }
+
     func requestRemoval(on window: NSWindow?) {
         guard let window, window.isVisible, window.attachedSheet == nil, approvalSheet?.sheetParent == nil,
               !removingApproval, !restarting, access == .stale else { return }
@@ -196,13 +208,13 @@ import SwiftUI
         let read = ScreenSession.shared.read
         guard let authorize = prepareRemoval(read: read, preflight: CGPreflightScreenCaptureAccess,
                                              windows: ScreenCaptureAccessProbe.currentWindows) else {
-            if access == .stale { error = "Approval unchanged. Verify access again." }
+            noteUnchangedApproval(read: read)
             return
         }
         approvalSheet = Self.removalConfirmation.present(on: window) { [weak self] in
             guard let self else { return }
             guard authorize() else {
-                if !removingApproval { error = "Approval unchanged. Verify access again." }
+                noteUnchangedApproval(read: read)
                 return
             }
             removeStaleApproval(read: read)
@@ -214,7 +226,7 @@ import SwiftUI
             guard let self else { return }
             guard read.current, access == .stale, !restarting else {
                 removingApproval = false
-                error = "Approval unchanged. Verify access again."
+                noteUnchangedApproval(read: read)
                 return
             }
             let outcome = await Task.detached {
@@ -225,11 +237,12 @@ import SwiftUI
             switch outcome {
             case .cancelled:
                 checkAccess(.verify, read: read)
-                error = "Approval unchanged. Verify access again."
+                noteUnchangedApproval(read: read)
             case .removed:
                 self.record(preflightGranted: false, access: .missing)
                 self.openSystemSettings()
             case .failed:
+                guard checkAccess(.verify, read: read), access == .stale else { return }
                 self.openSystemSettings()
                 self.error = "Couldn’t remove the old approval. In Screen Recording, select Nuncid and click the minus button."
             }
@@ -251,7 +264,7 @@ import SwiftUI
 
     func settingsOpened() {
         let previouslyAllowed = captureAllowed
-        if verification != nil { verification = nil }
+        clearFeedback()
         if !restartRequired { restartRequired = true }
         if previouslyAllowed { onCaptureChange?(false) }
     }

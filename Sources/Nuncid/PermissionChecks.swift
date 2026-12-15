@@ -177,7 +177,8 @@ import Darwin
             session.set(blocker, active: true)
             guard request(flow) == nil else { return ["unavailable desktop offered removal"] }
             session.set(blocker, active: false)
-            guard !mayStart(), !confirm(), evidence.checks == original, !flow.removingApproval else {
+            flow.noteUnchangedApproval(read: read)
+            guard !mayStart(), !confirm(), flow.error == nil, evidence.checks == original, !flow.removingApproval else {
                 return ["removal crossed a screen session"]
             }
         }
@@ -201,6 +202,7 @@ import Darwin
         let cases: [(ScreenRecordingAccess, ScreenRecordingVerification?)] = [
             (.missing, nil), (.ready, .confirmed), (.unconfirmed, .needAnotherWindow), (.stale, .stillBlocked)
         ]
+        let session = ScreenSession(probe: { true })
         for (start, result) in cases {
             for (end, _) in cases {
                 let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
@@ -211,17 +213,23 @@ import Darwin
                 flow.noteVerification()
                 listener.cancel()
                 guard changes == 0, flow.verification == result else { return ["repeated verification changed feedback"] }
+                flow.error = "Old instructions"
                 flow.record(preflightGranted: end != .missing, access: end)
-                guard flow.verification == (start == end ? result : nil),
+                guard flow.error == (start == end ? "Old instructions" : nil),
+                      flow.verification == (start == end ? result : nil),
                       flow.captureAllowed == (end == .ready || end == .unconfirmed) else {
                     return ["access change retained old feedback or changed detection"]
                 }
+                flow.error = nil
+                flow.noteUnchangedApproval(read: session.read)
+                guard (flow.error != nil) == (end == .stale) else { return ["obsolete removal error hid current instructions"] }
                 flow.noteVerification()
                 flow.pauseChecks()
-                guard flow.verification == nil else { return ["verification crossed a session boundary"] }
+                guard flow.verification == nil, flow.error == nil else { return ["feedback crossed a session boundary"] }
                 flow.noteVerification()
+                flow.error = "Old instructions"
                 flow.settingsOpened()
-                guard flow.verification == nil, !flow.captureAllowed, flow.restartRequired else {
+                guard flow.verification == nil, flow.error == nil, !flow.captureAllowed, flow.restartRequired else {
                     return ["verification crossed a new setup"]
                 }
             }
