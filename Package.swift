@@ -10,7 +10,11 @@ let package = Package(
         .executableTarget(
             name: "Nuncid",
             dependencies: [.product(name: "Sparkle", package: "Sparkle")],
-            exclude: ["Resources/calendar-version-display.json"],
+            exclude: [
+                "Resources/calendar-version-display.json",
+                "Resources/Brand/nuncid-app-icon-master.png",
+                "Resources/Brand/nuncid-menubar-master.png",
+            ],
             resources: [.process("Resources/Brand"), .process("Resources/Release.json"),
                         .copy("Resources/VersioningBundle")],
             // The debug binary loads Sparkle from beside itself. Newer SwiftPM
