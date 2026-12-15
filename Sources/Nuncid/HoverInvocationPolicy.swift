@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum ProcessExecutionPolicy {
     static let timeout: TimeInterval = 3
@@ -18,7 +19,12 @@ enum ProcessExecutionPolicy {
         // Attach before launch so even a process that exits immediately wakes
         // the waiter. Finishing a stream is idempotent and survives early exit.
         let (exit, completion) = AsyncStream<Void>.makeStream()
-        process.terminationHandler = { _ in completion.finish() }
+        let grace = GraceTimer(initialState: nil)
+        process.terminationHandler = { _ in
+            let timer = grace.withLock { $0 }
+            timer?.cancel()
+            completion.finish()
+        }
         do { try launch() } catch {
             completion.finish()
             throw error
@@ -35,24 +41,31 @@ enum ProcessExecutionPolicy {
         _ = await waiter.next()
         timer.cancel()
         let timedOut = process.isRunning && !Task.isCancelled
-        if process.isRunning { await terminate(process) }
+        if process.isRunning { await terminate(process, grace: grace) }
         let signalled = process.terminationReason == .uncaughtSignal
         let succeeded = !timedOut && !signalled && !Task.isCancelled && process.terminationStatus == 0
         return Exit(timedOut: timedOut, signalled: signalled, succeeded: succeeded)
     }
 
-    private static func terminate(_ process: Process) async {
-        if process.isRunning { process.terminate() }
-        if process.isRunning { await uncancelledPause(nanoseconds: ProcessExecutionPolicy.terminationGraceNanoseconds) }
-        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        while process.isRunning { await uncancelledPause(nanoseconds: ProcessExecutionPolicy.killGraceNanoseconds) }
-    }
+    private typealias GraceTimer = OSAllocatedUnfairLock<Task<Void, Never>?>
 
-    private static func uncancelledPause(nanoseconds: UInt64) async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .nanoseconds(Int(nanoseconds))) {
-                continuation.resume()
+    private static func terminate(_ process: Process, grace: GraceTimer) async {
+        func wait(_ nanoseconds: UInt64) async {
+            // The caller may already be cancelled. Only a confirmed child
+            // exit should shorten this independent grace period.
+            let timer = Task {
+                do { try await Task.sleep(nanoseconds: nanoseconds) }
+                catch { return }
             }
+            grace.withLock { $0 = timer }
+            // Exit may have beaten registration of this particular timer.
+            if !process.isRunning { timer.cancel() }
+            await timer.value
         }
+
+        if process.isRunning { process.terminate() }
+        if process.isRunning { await wait(terminationGraceNanoseconds) }
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        while process.isRunning { await wait(killGraceNanoseconds) }
     }
 }

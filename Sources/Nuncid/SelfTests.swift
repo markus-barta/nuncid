@@ -1681,8 +1681,25 @@ private actor ResolverConcurrencyProbe {
             try? await Task.sleep(nanoseconds: 150_000_000)
             processTask.cancel()
             let output = await processTask.value
-            cancellationResult.set(output == nil && Date().timeIntervalSince(startedAt) < 2)
-            cancellationFinished.signal()
+            defer { cancellationFinished.signal() }
+            guard output == nil, Date().timeIntervalSince(startedAt) < 2 else { return }
+            // Cancel exactly at launch, before waiting for termination. A
+            // cancelled task must still reap its child before the next read.
+            let sleeper = Process()
+            sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            sleeper.arguments = ["5"]
+            let immediate = Task {
+                try await ProcessExecutionPolicy.run(sleeper, timeout: 1) {
+                    try sleeper.run()
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+            guard let result = try? await immediate.value, !result.succeeded, !result.timedOut,
+                  result.signalled, !sleeper.isRunning,
+                  await TicketResolver.runProcessForTesting(URL(fileURLWithPath: "/usr/bin/printf"), ["ok"]) == Data("ok".utf8)
+            else { return }
+            print("Cancellation at launch reaped the child before a fresh read")
+            cancellationResult.set(true)
         }
         guard cancellationFinished.wait(timeout: .now() + 3) == .success,
               cancellationResult.get() else {
