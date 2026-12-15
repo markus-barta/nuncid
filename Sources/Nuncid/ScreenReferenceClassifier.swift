@@ -60,8 +60,8 @@ enum ScreenReferenceClassifier {
         regexCache.setObject(compiled, forKey: pattern as NSString)
         return compiled
     }
-    private static let url = regex(#"(?i)https?://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/(pull|actions/runs)/([0-9]+)(?![\w.-])"#)
-    private static let issueURL = regex(#"((?i:https?)://[^\s?#]+?)/(?:(?i:issues)|(?i:p)/([A-Za-z][A-Za-z0-9]{1,11}))/([A-Za-z][A-Za-z0-9]{1,11})-([0-9]+)(?:/)?(?![\w./%-])"#)
+    private static let url = regex(#"(?i)https?://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/(pull|actions/runs)/([0-9]+)"#)
+    private static let issueURL = regex(#"((?i:https?)://[^\s?#]+?)/(?:(?i:issues)|(?i:p)/([A-Za-z][A-Za-z0-9]{1,11}))/([A-Za-z][A-Za-z0-9]{1,11})-([0-9]+)(?:/)?"#)
     private static let label = regex(#"(?i)(?<![\w-])(?:release-)?(PR|pull[ -]+request|ticket|issue)\s*(?:number\s*|no\.?\s*|[:#]\s*)?([0-9]+)(?![\w]|\.[0-9])"#)
     private static let words = regex(#"'[^']*'|"[^"]*"|[;&|\n]|[^\s;&|]+"#)
     private static let inheritedLabel = regex(#"(?i)(?:\bgh\s+pr\s+(?:view|checks|diff|merge)|\bgh\s+run\s+view|\bPR|\bpull[ -]+request|\bticket|\bissue)\s*[:#]?\s*$"#)
@@ -276,7 +276,9 @@ enum ScreenReferenceClassifier {
             }
 
             for match in issueURL.matches(in: text, range: fullRange(text)) {
-                guard complete(match.range), isWholeURLStart(match.range, in: text), let tracker = TrackerDirectory.shared.tracker(forBaseURL: ns.substring(with: match.range(at: 1))),
+                guard complete(match.range),
+                      screenPath(match.range, in: text, clipped: fragment.endClipped) == match.range,
+                      let tracker = TrackerDirectory.shared.tracker(forBaseURL: ns.substring(with: match.range(at: 1))),
                       let number = Int(ns.substring(with: match.range(at: 4))), number > 0 else { continue }
                 let project = ns.substring(with: match.range(at: 3)).uppercased()
                 if match.range(at: 2).location != NSNotFound,
@@ -286,7 +288,9 @@ enum ScreenReferenceClassifier {
                        decision: .lookup(.issue(tracker: tracker, key: "\(project)-\(number)")), reason: "Explicit Paimos issue URL", hasExplicitURL: true)
             }
             for match in url.matches(in: text, range: fullRange(text)) {
-                guard complete(match.range), isWholeURLStart(match.range, in: text) else { continue }
+                guard complete(match.range),
+                      let path = screenPath(match.range, in: text, clipped: fragment.endClipped),
+                      completeGitHubSegment(match.range, path: path, in: ns) else { continue }
                 let numberRange = match.range(at: 3)
                 guard let number = Int(ns.substring(with: numberRange)) else { continue }
                 let repo = CandidatePlanner.validatedGitHubRepo(ns.substring(with: match.range(at: 1)))
@@ -506,9 +510,22 @@ enum ScreenReferenceClassifier {
                 else { invalid = true }
             }
             for match in repoURL.matches(in: line, range: fullRange(line)) {
-                guard isWholeURLStart(match.range, in: line) else { continue }
-                guard complete(match.range) else { invalid = true; continue }
-                if let repo = CandidatePlanner.validatedGitHubRepo(ns.substring(with: match.range(at: 1))) { repos.append(repo); sawRepository = true }
+                guard complete(match.range),
+                      let path = screenPath(match.range, in: line, clipped: fragment.endClipped),
+                      completeGitHubSegment(match.range, path: path, in: ns),
+                      let repo = CandidatePlanner.validatedGitHubRepo(ns.substring(with: match.range(at: 1))) else {
+                    invalid = true
+                    continue
+                }
+                // A broken pull/run link cannot supply the scope for a
+                // different mention in the same window either.
+                if let reference = url.firstMatch(in: line, options: .anchored, range: path),
+                   !completeGitHubSegment(reference.range, path: path, in: ns) {
+                    invalid = true
+                    continue
+                }
+                repos.append(repo)
+                sawRepository = true
             }
             for match in slug.matches(in: line, range: fullRange(line)) {
                 let raw = ns.substring(with: match.range(at: 1)).lowercased()
@@ -523,9 +540,47 @@ enum ScreenReferenceClassifier {
         return (repos, invalid, !sawRepository && sawProject)
     }
 
-    private static func isWholeURLStart(_ range: NSRange, in text: String) -> Bool {
-        containers[0].pattern.matches(in: text, range: fullRange(text)).contains {
-            $0.range.location == range.location && NSMaxRange($0.range) >= NSMaxRange(range)
+    /// Match the whole visible URL before trusting a project, number or repository.
+    /// Keep UTF-16 offsets into the original OCR fragment. Paste still requires
+    /// the complete input path and cannot borrow this prose punctuation rule.
+    private static func screenPath(_ prefix: NSRange, in text: String, clipped: Bool) -> NSRange? {
+        let line = text as NSString
+        guard let container = containers[0].pattern.matches(in: text, range: fullRange(text))
+                .first(where: { $0.range.location == prefix.location }),
+              !clipped || NSMaxRange(container.range) != line.length
+        else { return nil }
+        var token = line.substring(with: container.range)[...]
+        var parentheses = 0, brackets = 0
+        if let last = token.last, ".,;:!?)]".contains(last) {
+            for c in token {
+                switch c {
+                case "(": parentheses += 1
+                case ")": parentheses -= 1
+                case "[": brackets += 1
+                case "]": brackets -= 1
+                default: break
+                }
+            }
+            while let c = token.last {
+                if c == ")", parentheses < 0 { parentheses += 1 }
+                else if c == "]", brackets < 0 { brackets += 1 }
+                else if !".,;:!?".contains(c) { break }
+                token.removeLast()
+            }
+        }
+        let path = token.prefix { $0 != "?" && $0 != "#" }
+        return NSRange(location: prefix.location, length: path.utf16.count)
+    }
+
+    private static func completeGitHubSegment(_ prefix: NSRange, path: NSRange, in text: NSString) -> Bool {
+        let remaining = NSMaxRange(path) - NSMaxRange(prefix)
+        guard remaining > 0 else { return remaining == 0 }
+        let tail = text.substring(with: NSRange(location: NSMaxRange(prefix), length: remaining))
+        guard tail.hasPrefix("/") else { return false }
+        let segments = tail.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        return segments.enumerated().allSatisfy { index, segment in
+            (segment.isEmpty && index == segments.count - 1) ||
+                (!segment.isEmpty && segment != "." && segment != ".." && !segment.contains("%"))
         }
     }
 

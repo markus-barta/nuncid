@@ -125,6 +125,39 @@ enum ScreenReferenceChecks {
         }
         check(paste("https://pm.barta.cm/p/custom/custom-42/?view=brief#details")
             == .issue(project: "CUSTOM", number: 42, tracker: .ppm), "pasted alias with query")
+        let origin = "https://github.com/example/demo"
+        let pullLink = origin + "/pull/12"
+        let runLink = origin + "/actions/runs/43"
+        for link in [pullLink, runLink, "https://pm.barta.cm/issues/CUSTOM-44",
+                     "https://aeon.barta.cm/p/CUSTOM/CUSTOM-45"] {
+            let expected = specs(link)
+            for punctuation in [".", ",", ";", ":", "!", "?", ")", "]", ").", "].", "/."] {
+                check(expected.count == 1 && specs("See " + link + punctuation + " Next") == expected,
+                      "terminal punctuation hid a complete URL")
+            }
+            check(specs(link + "?view=brief#details") == expected, "a query or fragment changed a URL")
+            let clipped = OCRContextFragment(text: link + ".", lineIndex: 0, order: 0, endClipped: true)
+            check(ScreenReferenceClassifier.classify(.init(fragments: [clipped])).flatMap(\.lookupSpecs).isEmpty,
+                  "clipped text supplied a sentence boundary")
+            for suffix in [".5", "%33", "%2Fmore", ".txt", "@extra", "+1", "-9", "$x", ";suffix", "/../wrong", "=3"] {
+                check(specs(link + suffix).isEmpty, "a partial URL supplied an identifier")
+                if case .rejected = paste(link + suffix) { continue }
+                failures.append("a partial pasted URL supplied an identifier")
+            }
+            if case .rejected = paste(link + ".") { continue }
+            failures.append("paste silently stripped prose punctuation")
+        }
+        check(specs("(" + pullLink + ")") == [.pullRequest(number: 12, repo: "example/demo")] &&
+              specs(runLink + "/job/123.") == [.workflowRun(id: 43, repo: "example/demo")],
+              "wrapped PR or job link lost its full identity")
+        for damage in ["%35","%2fother","@suffix","+more","$x","ß","=more",";suffix","!x/pull/12",
+                       "/pull/12%33", "/actions/runs/12+1"] {
+            check(specs("PR #12 " + origin + damage).isEmpty, "partial repository or broken link supplied nearby scope")
+        }
+        for unsafe in ["https://github.com.example/example/demo/pull/12.", "https://user@github.com/example/demo/pull/12.",
+                       "https://other.invalid/?next=" + pullLink, "https://user@pm.barta.cm/issues/CUSTOM-44."] {
+            check(specs(unsafe).isEmpty, "a nested URL or untrusted origin was followed")
+        }
         let pastedPull = ScreenReferenceClassifier.Paste.github(.pullRequest(number: 7, repo: "example/project"))
         let run = ScreenReferenceClassifier.Paste.github(.workflowRun(id: 8, repo: "example/project"))
         check(paste("gh pr view 7 -Rexample/project") == pastedPull && paste("https://github.com/example/project/pull/7/files") == pastedPull,
