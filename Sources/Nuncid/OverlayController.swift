@@ -694,9 +694,12 @@ struct AlternativeResultRow: View {
             )
             Spacer(minLength: 4)
             SourceBadge(caption: caption).foregroundStyle(.secondary)
+                .measureForCardProbe("neighborSource\(position)")
             StatusPill(state: line.state)
+                .layoutPriority(1)
+                .measureForCardProbe("neighborState\(position)")
         }.padding(.horizontal, 8).frame(height: 43 * preferences.textSize.scale)
-            .help(caption.record + " · " + line.title)
+            .help(caption.record + " · " + line.state + " · " + line.title)
     }
 }
 
@@ -2583,7 +2586,10 @@ private struct OverlayRootView: View {
         if CommandLine.arguments.contains("--overlay-stress-probe") {
             presentationPreferences.alternativePreviews = 6
         }
-        if CommandLine.arguments.contains("--overlay-minimum-stress-probe") {
+        if CommandLine.arguments.contains("--overlay-rail-probe") {
+            presentationPreferences = .defaults
+            presentationPreferences.width = .compact
+        } else if CommandLine.arguments.contains("--overlay-minimum-stress-probe") {
             presentationPreferences = PresentationPreferences(
                 alternativePreviews: 6,
                 textSize: .extraLarge,

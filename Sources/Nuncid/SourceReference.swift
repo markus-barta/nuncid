@@ -157,6 +157,7 @@ private struct CopyMenu: ViewModifier {
                         let scale = min(1, max(0.1, bodyScale))
                         Text(notice).font(.system(size: 11 / scale, weight: .semibold).width(.condensed))
                             .fixedSize().padding(.horizontal, 4 / scale).padding(.vertical, 2 / scale)
+                            .frame(minWidth: 44 / scale)
                             .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
                             .measureForCardProbe("copyNotice")
                             .allowsHitTesting(false)

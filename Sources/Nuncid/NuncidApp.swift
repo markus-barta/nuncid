@@ -1027,7 +1027,14 @@ struct SettingsConfirmation {
                 } else if let i = CommandLine.arguments.firstIndex(of: "--overlay-source-probe"),
                           CommandLine.arguments.indices.contains(i + 1) {
                     let variant = CommandLine.arguments[i + 1]
-                    if variant == "repo" || variant == "run" {
+                    if variant == "rail" {
+                        overlay.replacePinnedResults(["blue/first", "red/repository", "green/repository"].map {
+                            TicketLine(key: "Run 42", state: "action-required",
+                                       title: "Check the latest build before merging this change", source: "gh",
+                                       metadata: $0, destination: "https://github.com/\($0)/actions/runs/42",
+                                       identity: "run:\($0):42")
+                        })
+                    } else if variant == "repo" || variant == "run" {
                         overlay.replacePinnedResults(["blue/widget", "red/widget", "blue/project"].map { repo in
                             if variant == "run" {
                                 return TicketLine(key: "Run 42", state: "success", title: "Check the latest build", source: "gh",

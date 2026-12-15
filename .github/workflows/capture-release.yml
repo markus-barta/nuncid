@@ -379,6 +379,15 @@ jobs:
                       _, top, _, height = invalid[row]
                       if top + 0.5 < edge < top + height - 0.5:
                           raise SystemExit(f"Input guidance cuts through {row} in {mode} at {zoom}%: {invalid}")
+          for mode in ("light", "dark"):
+              flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
+              rail = layout(f"source-rail-{mode}-100", "100", "--overlay-source-probe", "rail",
+                            "--overlay-rail-probe", *flags)
+              for position in (2, 3):
+                  x, _, width, _ = rail[f"neighborSource{position}"]
+                  left, _, size, _ = rail[f"neighborState{position}"]
+                  if width < 50 or x + width > left or size < 90 or left + size > 480:
+                      raise SystemExit(f"Neighbor source or status lost in {mode}: {rail}")
           threshold = layout("neighbors-90", "90")
           if "summary" not in threshold or "summary" in three:
               raise SystemExit("Expected the compact layout to switch between 90 and 100 percent")
