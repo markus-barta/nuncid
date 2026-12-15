@@ -125,6 +125,78 @@ enum ScreenReferenceChecks {
         }
         check(paste("https://pm.barta.cm/p/custom/custom-42/?view=brief#details")
             == .issue(project: "CUSTOM", number: 42, tracker: .ppm), "pasted alias with query")
+        let origin = "https://github.com/example/demo"
+        let pullLink = origin + "/pull/12"
+        let runLink = origin + "/actions/runs/43"
+        for link in [pullLink, runLink, "https://pm.barta.cm/issues/CUSTOM-44",
+                     "https://aeon.barta.cm/p/CUSTOM/CUSTOM-45"] {
+            let expected = specs(link)
+            for punctuation in [".", ",", ";", ":", "!", "?", ")", "]", ").", "].", "/."] {
+                check(expected.count == 1 && specs("See " + link + punctuation + " Next") == expected,
+                      "terminal punctuation hid a complete URL")
+            }
+            for (open, close) in [("`", "`."), ("“", "”"), ("", "’s"), ("**", "**"),
+                                  ("|", "|"), ("{", "}"), ("«", "»"), ("[link](", ")"),
+                                  ("„", "“"), ("‚", "‘"), ("»", "«"), ("‹", "›"), ("href=\"", "\"")] {
+                check(specs("Read " + open + link + close) == expected, "markup hid a complete URL")
+            }
+            check(specs(link + "?view=brief#details") == expected, "a query or fragment changed a URL")
+            let clipped = OCRContextFragment(text: link + ".", lineIndex: 0, order: 0, endClipped: true)
+            check(ScreenReferenceClassifier.classify(.init(fragments: [clipped])).flatMap(\.lookupSpecs).isEmpty,
+                  "clipped text supplied a sentence boundary")
+            for suffix in [".5", "%33", "%2Fmore", ".txt", "@extra", "+1", "-9", "$x", ";suffix", "/../wrong", "=3",
+                           "…", "..", "...", "/..", "/..)", "/...", "/..?x", "/%2E.", "/job/..", "/[", "/..#t"] {
+                check(specs(link + suffix).isEmpty, "a partial URL supplied an identifier")
+                if case .rejected = paste(link + suffix) { continue }
+                failures.append("a partial pasted URL supplied an identifier")
+            }
+            if case .rejected = paste(link + ".") { continue }
+            failures.append("paste silently stripped prose punctuation")
+        }
+        check(specs("(" + pullLink + ")") == [.pullRequest(number: 12, repo: "example/demo")] &&
+              specs(runLink + "/job/123.") == [.workflowRun(id: 43, repo: "example/demo")],
+              "wrapped PR or job link lost its full identity")
+        for damage in ["%35","%2fother","@suffix","+more","$x","ß","=more",";suffix","!x/pull/12",
+                       "/pull/12%33", "/actions/runs/12+1", "…", "..", "..."] {
+            check(specs("PR #12 " + origin + damage).isEmpty, "partial repository or broken link supplied nearby scope")
+        }
+        for unsafe in ["https://github.com.example/example/demo/pull/12.", "https://user@github.com/example/demo/pull/12.",
+                       "https://other.invalid/?next=" + pullLink, "https://user@pm.barta.cm/issues/CUSTOM-44."] {
+            check(specs(unsafe).isEmpty, "a nested URL or untrusted origin was followed")
+        }
+        for mark in ["…", "..", "..."] {
+            for damaged in ["NUNCID-7" + mark, "PR #12 " + "https://github.com/example/de" + mark,
+                            "NUNCID PR #12" + mark, "gh pr view 12 --repo example/de" + mark] {
+                check(specs(damaged).isEmpty, "truncation supplied a tracker, repository or number")
+            }
+        }
+        for damaged in ["de..", "de...", "...", "de...mo", "de…mo"] {
+            let partial = "https://github.com/example/" + damaged
+            check(specs(partial + "/pull/12").isEmpty && specs(partial + "/actions/runs/43").isEmpty &&
+                  specs("PR #12 " + partial + "/tree/main").isEmpty, "a shortened path supplied a repository")
+        }
+        let json = "{\"state\":\"open\",\"url\":\"" + pullLink + "\"}"
+        let compact = ScreenReferenceClassifier.classify(.init(lines: [json, "gh pr checks 12"]))
+        check(compact.compactMap(\.spec) == Array(repeating: .pullRequest(number: 12, repo: "example/demo"), count: 2),
+              "a compact JSON URL did not supply its repository")
+        check(specs("other.invalid/?next=href=\"" + pullLink + "\"").isEmpty,
+              "an embedded attribute supplied a destination")
+        let adjacent = ScreenReferenceClassifier.classify(.init(lines: ["Opened `" + pullLink + "`.", "gh pr checks 12"]))
+        check(adjacent.compactMap(\.spec) == Array(repeating: .pullRequest(number: 12, repo: "example/demo"), count: 2),
+              "quoted link no longer supplies its repository to the next line")
+        check(specs("PR #12 at " + origin + ".") == specs(pullLink), "repository inherited sentence punctuation")
+        let longURL = "https://other.invalid/" + String(repeating: "a", count: 60)
+        for text in [longURL + "?next=" + origin + " PR #12", longURL + "?k=NUNCID ticket 42",
+                     "other.invalid/?next=" + pullLink, "other.invalid/?next=(" + pullLink + ")",
+                     "other.invalid/?next=[x](" + pullLink + ")", "other.invalid/?next=](" + pullLink + ")"] {
+            check(specs(text).isEmpty, "truncating label context exposed part of a URL")
+        }
+        for text in ["ther.invalid/?next=" + pullLink, "(" + pullLink + ")",
+                     "ther.invalid/?next=" + origin + " PR #12", "ther.invalid/?k=NUNCID ticket 42"] {
+            let partial = OCRContextFragment(text: text, lineIndex: 0, order: 0, startClipped: true)
+            check(ScreenReferenceClassifier.classify(.init(fragments: [partial])).flatMap(\.lookupSpecs).isEmpty,
+                  "first visible run of a clipped token supplied routing context")
+        }
         let pastedPull = ScreenReferenceClassifier.Paste.github(.pullRequest(number: 7, repo: "example/project"))
         let run = ScreenReferenceClassifier.Paste.github(.workflowRun(id: 8, repo: "example/project"))
         check(paste("gh pr view 7 -Rexample/project") == pastedPull && paste("https://github.com/example/project/pull/7/files") == pastedPull,
@@ -389,6 +461,48 @@ enum ScreenReferenceChecks {
         let croppedURL = OCRContextFragment(text: "PR #722 https://github.com/inspr-at/pai", lineIndex: 5, order: 5, confidence: 0.99,
             region: OCRNormalizedRegion(x: 0.1, y: 0.20, width: 0.7, height: 0.04), contextGroup: 1, endClipped: true)
         withheld(.init(fragments: [url, croppedURL]), "cropped repository URL")
+        let gitHubOrigin = "https://github.com"
+        for end in 1...gitHubOrigin.count {
+            let prefix = String(gitHubOrigin.prefix(end))
+            let cropped = OCRContextFragment(text: "PR #722 at " + prefix, lineIndex: 1, order: 1, confidence: 0.99,
+                region: .init(x: 0.1, y: 0.20, width: 0.7, height: 0.04), contextGroup: 1, endClipped: true)
+            withheld(.init(fragments: [url, cropped]), "cropped host")
+            for mark in ["…", "..."] {
+                check(pulls(.init(lines: ["PAI PR #722 at " + prefix + mark])).isEmpty,
+                      "shortened host borrowed a project")
+            }
+        }
+        check(pulls(.init(lines: ["PAI PR #722 https://"])).isEmpty, "a missing host inherited a repository")
+        let cutLeft = OCRContextFragment(text: "b.com/inspr-at/paimos/pull/722", lineIndex: 2, order: 2,
+            region: .init(x: 0.1, y: 0.24, width: 0.6, height: 0.04), contextGroup: 1, startClipped: true)
+        withheld(.init(fragments: [url, fragment("PR #722", 1, 0.1, 0.20, 0.55), cutLeft]), "cropped origin on neighbor")
+        for opener in "([{<\"'`“‘«„‚»‹*|" {
+            for mark in ["…", "..", "..."] {
+                check(pulls(.init(lines: ["PAI PR #722 \(opener)\(mark)hub.com/other/repo"])).isEmpty,
+                      "shortened host inside markup borrowed a project")
+            }
+        }
+        let adjacentPath = fragment("cd ../nixcfg", 2, 0.1, 0.24, 0.3)
+        for mention in ["gh pr view 722", "Deployment PR #722 touches ../shared/x"] {
+            let references = pulls(.init(fragments: [url, adjacentPath, fragment(mention, 1, 0.1, 0.20, 0.4)]))
+            check(references == Array(repeating: .pullRequest(number: 722, repo: "markus-barta/nixcfg"), count: 2),
+                  "ordinary relative paths must preserve window scope")
+        }
+        for path in ["…hub.com/inspr-at/paimos", "...com/inspr-at/paimos",
+                     gitHubOrigin + "/inspr-at/paimos/blob/" + String(repeating: "a", count: 72)] {
+            withheld(.init(fragments: [url, fragment(path + " PR #722", 1, 0.1, 0.20, 0.7)]),
+                     "clipped origin on the left")
+        }
+        for tail in ["inspr-at/…", "inspr-at/...", "insp…", "insp...", "…/paimos/pull/722",
+                     ".../paimos/pull/722", "inspr-at/", "inspr-at", ""] {
+            let partial = "https://github.com/" + tail
+            withheld(.init(fragments: [url, fragment("PR #722 " + partial, 1, 0.1, 0.20, 0.7)]),
+                     "incomplete owner or repository")
+            check(pulls(.init(lines: ["PAI PR #722 " + partial])).isEmpty,
+                  "incomplete owner borrowed a project")
+            check(pulls(.init(lines: ["PAI", "gh pr checks 722", partial])).isEmpty,
+                  "incomplete repository routed a command")
+        }
         withheld(.init(fragments: [
             fragment("https://github.com/markus-barta/nixcfg/pull/722", 0, 0.1, 0.90, 0.7),
             fragment("PR #722 inspr-at/paimos PHAROS", 1, 0.1, 0.20, 0.55),
