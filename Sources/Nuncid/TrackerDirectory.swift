@@ -437,6 +437,9 @@ final class TrackerDirectory: @unchecked Sendable {
 }
 
 actor TrackerDiscovery {
+    // A project list can be 16 MiB. Share the cap across revisions and
+    // reserve the separate lookup budget for known ticket destinations.
+    static let projectBudget = TrackerReadBudget { 3 }
     static let shared = TrackerDiscovery(directory: .shared, read: { tracker, revision in
         guard !CommandLine.arguments.contains(where: { $0.hasSuffix("self-test") || $0.contains("capture-probe") }) else { return nil }
         return try await TicketResolver.readPaimos(.projects(tracker, directory: .shared, revision: revision))
@@ -502,6 +505,7 @@ actor TrackerDiscovery {
     private enum Request { case ordinary, unknown, explicit }
 
     private func refresh(_ request: Request, config: Configuration) async -> String {
+        guard config == directory.configuration else { return interruptedRefresh(config) }
         if request == .explicit || lastRefresh?.config != config { misses.removeAll() }
         if let flight = inFlight, flight.config == config {
             let result = await flight.task.value
@@ -515,8 +519,9 @@ actor TrackerDiscovery {
             if now() - lastRefresh.at < lifetime { return lastRefresh.summary }
         }
         let id = UUID()
-        // The work survives cancellation of one viewport. Changed profiles
-        // get a separate read and the old revision can no longer commit.
+        // One caller leaving does not cancel a shared refresh. A newer
+        // configuration, however, makes every old reply unusable.
+        inFlight?.task.cancel()
         let task = Task { await self.performRefresh(config: config) }
         inFlight = (id, config, task)
         let result = await task.value
@@ -538,12 +543,21 @@ actor TrackerDiscovery {
         var projects = directory.projects
         var failures: [String] = []
         let read = self.read
+        let directory = self.directory
         let foundByTracker = await withTaskGroup(of: (Tracker, ProjectList).self) { group in
             for connection in connections {
                 group.addTask {
                     let tracker = connection.tracker
+                    guard await Self.projectBudget.acquire() else { return (tracker, .unavailable) }
+                    defer { Task { await Self.projectBudget.release() } }
+                    // Launch still revalidates the profile atomically. Skip
+                    // obsolete queued work before even preparing the command.
+                    guard !Task.isCancelled, directory.configuration.revision == config.revision else {
+                        return (tracker, .unavailable)
+                    }
                     do {
                         let data = try await read(tracker, config.revision)
+                        try Task.checkCancellation()
                         return (tracker, Self.decodeProjects(data, tracker: tracker))
                     } catch TicketResolver.ReadFailure.oversized {
                         return (tracker, .oversized)

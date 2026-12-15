@@ -436,6 +436,9 @@ private actor DirectoryReadFixture {
     var active = 0
     var peak = 0
     var failingTrackers = Set<Tracker>()
+    // Tests can opt into a controllable gate instead of the simulated delay.
+    private var held: Bool?
+    func hold(_ value: Bool) { held = value }
     private var replies: [Tracker: Data] = [:]
     func respond(_ json: String, for tracker: Tracker) { replies[tracker] = Data(json.utf8) }
     func setFailure() { fails = true }
@@ -445,7 +448,11 @@ private actor DirectoryReadFixture {
         if let reply = replies[tracker] { return reply }
         active += 1; peak = max(peak, active)
         defer { active -= 1 }
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        if held != nil {
+            while held == true && !Task.isCancelled { await Task.yield() }
+        } else {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
         return fails || failingTrackers.contains(tracker) ? nil : Data(#"[{"id":1,"key":"HNET","name":"Home network","status":"active"},{"key":"NONAME","name":null}]"#.utf8)
     }
 }
@@ -609,8 +616,48 @@ enum TrackerDiscoveryChecks {
         return []
     }
 
+    private static func checkReadBudget() async -> [String] {
+        let profiles = (1...9).map { TrackerConnection(tracker: Tracker(rawValue: "source\($0)")!, endpoints: []) }
+        let directory = TrackerDirectory(connections: profiles, projects: [], persists: false)
+        let reads = DirectoryReadFixture()
+        await reads.hold(true)
+        let discovery = TrackerDiscovery(directory: directory) { await reads.read($0) }
+        let old = Task { await discovery.refresh(force: true) }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while ContinuousClock.now < deadline {
+            if await reads.active == 3, await TrackerDiscovery.projectBudget.queuedForTesting == 6 { break }
+            await Task.yield()
+        }
+        let peak = await reads.peak
+        let waiting = await TrackerDiscovery.projectBudget.queuedForTesting
+        let replacement = TrackerConnection.defaults[0]
+        directory.replace(connections: [replacement], projects: [], persist: false)
+        let fresh = Task { await discovery.refresh(force: true) }
+        // Superseding a configuration retires its readers. The new
+        // profile can start without the fixture releasing the old ones.
+        let expiry = ContinuousClock.now + .seconds(1)
+        while await reads.calls[replacement.tracker] == nil && ContinuousClock.now < expiry { await Task.yield() }
+        let started = await reads.calls[replacement.tracker] == 1
+        await reads.hold(false)
+        _ = await old.value
+        _ = await fresh.value
+        guard peak == 3, waiting == 6, started, await reads.calls.count == 4,
+              await reads.peak == 3, directory.routes(for: "HNET") == [replacement.tracker] else {
+            return ["bounded project refresh held a new profile or launched obsolete work"]
+        }
+        // All nine still finish and retain configuration order without a change.
+        directory.replace(connections: profiles, projects: [], persist: false)
+        _ = await discovery.refresh(force: true)
+        guard await reads.peak == 3, directory.routes(for: "HNET") == profiles.map(\.tracker) else {
+            return ["bounded project refresh lost owners or exceeded three active lists"]
+        }
+        print("Three project readers served nine profiles and retired a superseded queue")
+        return []
+    }
+
     static func run() async -> [String] {
-        var failures = await checkCatalogRecovery()
+        var failures = await checkReadBudget()
+        failures += await checkCatalogRecovery()
         failures += checkQueuedReads()
         failures += await checkFreshness()
         let connection = TrackerConnection.defaults[0]
@@ -660,7 +707,7 @@ enum TrackerDiscoveryChecks {
         let parallel = TrackerDiscovery(directory: parallelDirectory, read: { await parallelReads.read($0) })
         _ = await parallel.refresh(force: true)
         if await parallelReads.peak != 3 || parallelDirectory.routes(for: "HNET") != parallelConnections.map(\.tracker) {
-            failures.append("all configured instances discover projects concurrently and retain every owner")
+            failures.append("three configured instances discover projects concurrently and retain every owner")
         }
         await parallelReads.setFailure(for: .pma)
         let summary = await parallel.refresh(force: true)
