@@ -146,7 +146,13 @@ enum LookupSourceLifecyclePolicy {
     private var needsLaunchRefresh = true
     private let entryDefaults: UserDefaults
     private let activity: InspectionActivity
-    private var editState = PinnedEditState()
+    private var editState = PinnedEditState() {
+        didSet {
+            // Deleting the last digit can reveal a pending project. Losing
+            // focus can discard it without changing the visible draft.
+            if editState.appliedProject != oldValue.appliedProject { overlay.refreshManualEntry() }
+        }
+    }
     private var editTask: Task<Void, Never>?
     private var previewedProject: TrackerDirectory.ProjectPreview?
     private var entryPause: @MainActor (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
@@ -188,12 +194,14 @@ enum LookupSourceLifecyclePolicy {
 
     private func connectNavigation() {
         overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
-        overlay.manualEntryNavigation = { [weak self] context in
-            guard let self else { return .none }
+        overlay.manualEntryState = { [weak self] in
+            guard let self else { return (.none, nil) }
+            let context = overlay.hasGitHubDraft ? nil : currentContext
+            let project = overlay.hasGitHubDraft ? nil : projectForNumber(in: context)
             // Even with detection off, a suspended scan keeps its results.
-            if exploration.isActive { return .all }
-            guard context?.number != nil, !ProjectDescriptor.selectable.isEmpty else { return .none }
-            return .projects
+            if exploration.isActive { return (.all, project) }
+            guard context?.number != nil, !ProjectDescriptor.selectable.isEmpty else { return (.none, project) }
+            return (.projects, project)
         }
         exploration.onStateChange = { [weak self] _, found, activity in
             self?.publishDetectionState(found: found, activity: activity)
@@ -232,7 +240,7 @@ enum LookupSourceLifecyclePolicy {
     func captureManualLookup(to url: URL) {
         guard overlay.debugOnProbeDisplay, overlay.isActive, !overlay.debugPermissionGuideVisible else { Darwin.exit(1) }
         if CommandLine.arguments.contains("-pinnedProject") {
-            guard let project = currentContext?.project,
+            guard let project = projectForNumber(in: currentContext),
                   overlay.debugVisibleStatus == "Numbers use \(project)" else { Darwin.exit(1) }
         }
         overlay.captureProbe(to: url)
@@ -692,6 +700,7 @@ enum LookupSourceLifecyclePolicy {
         let saved = (directory.connections, directory.projects)
         defer { directory.replace(connections: saved.0, projects: saved.1, persist: false) }
         let owners = [Tracker.ppm, .pma].map { ProjectDescriptor(key: "SHARED", name: "Synthetic", aliases: [], tracker: $0) }
+            + [ProjectDescriptor(key: "SAMPLE", name: "Sample", aliases: [], tracker: .ppm)]
         directory.replace(connections: TrackerConnection.defaults, projects: owners, persist: false)
         actor Reads {
             var sent: [CandidateSpec] = []
@@ -789,6 +798,22 @@ enum LookupSourceLifecyclePolicy {
                   await reads.sent.count == 1, pinWrites == priorWrites, pasteReads == 0 else {
                 return ["manual project refresh moved the card or performed work"]
             }
+            // A pending project takes precedence over the saved pin, even
+            // after deleting the final digit. Blur retires the continuation.
+            coordinator.handleInput(.letters("sam"))
+            coordinator.commitEditing(automatic: true)
+            guard overlay.debugInput == "SAMPLE-42" else { return ["missing project pause on manual card"] }
+            coordinator.handleInput(.digits("4"))
+            coordinator.handleInput(.backspace)
+            guard overlay.debugVisibleStatus == "Numbers use SAMPLE" else { return ["hint ignored a pending project"] }
+            coordinator.handleInput(.digits("7"))
+            guard overlay.debugInput == "SAMPLE-7" else { return ["number disagreed with the manual project hint"] }
+            coordinator.handleInput(.backspace)
+            coordinator.leaveInput()
+            guard overlay.debugVisibleStatus == "Numbers use SHARED", await reads.sent.count == 1 else {
+                return ["manual card kept a retired project or sent an interrupted number"]
+            }
+            coordinator.handleInput(.escape)
             let projectAction = overlay.onCycleProject
             var projectSteps = 0
             overlay.onCycleProject = { _ in projectSteps += 1 }
@@ -2062,6 +2087,10 @@ enum LookupSourceLifecyclePolicy {
         previewEditing()
     }
 
+    private func projectForNumber(in context: @autoclosure () -> PinnedTicketContext?) -> String? {
+        editState.appliedProject ?? context()?.project
+    }
+
     private func previewEditing() {
         editTask?.cancel()
         editTask = nil
@@ -2085,7 +2114,7 @@ enum LookupSourceLifecyclePolicy {
             // The first digit may cancel a GitHub read. Don't route the
             // remaining digits of the same entry to the card underneath.
             guard !overlay.showingGitHubGuidance,
-                  let project = editState.appliedProject ?? currentContext?.project else {
+                  let project = projectForNumber(in: currentContext) else {
                 let guidance = missingProjectGuidance
                 resetEditing()
                 showGuidance(guidance)
@@ -2157,7 +2186,7 @@ enum LookupSourceLifecyclePolicy {
             return
         }
         guard let numberBuffer = editState.numberBuffer, let number = Int(numberBuffer), number > 0 else { return }
-        guard let project = editState.appliedProject ?? currentContext?.project else {
+        guard let project = projectForNumber(in: currentContext) else {
             let guidance = missingProjectGuidance
             resetEditing()
             showGuidance(guidance)

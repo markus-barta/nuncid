@@ -1579,7 +1579,7 @@ private struct OverlayRootView: View {
 }
 
 @MainActor final class OverlayController: NSObject, NSWindowDelegate {
-    var manualEntryNavigation: (PinnedTicketContext?) -> InspectionNavigation = { _ in .none }
+    var manualEntryState: () -> (navigation: InspectionNavigation, project: String?) = { (.none, nil) }
     var onCycleProject: ((Int) -> Void)?
     var onExploreNavigation: ((Int, Bool) -> Bool)?
     var onClose: (() -> Void)?
@@ -2277,16 +2277,20 @@ private struct OverlayRootView: View {
 
     // Keep the controls, help and event handlers in agreement. A manual
     // card reopened over results or a miss retains its usual navigation.
+    func refreshManualEntry() {
+        if manualLookup { syncNavigation() }
+    }
+
     private func syncNavigation() {
         let empty = manualLookup && displayedLines.isEmpty && missedIssue == nil && !hasGitHubEntry
-        let context = empty && !hasGitHubDraft ? manualDefaults.flatMap { PinnedTicketContext.load(defaults: $0) } : nil
-        let navigation = empty ? manualEntryNavigation(context) : .all
+        let entry = empty ? manualEntryState() : nil
+        let navigation = entry?.navigation ?? .all
         if viewState.navigation != navigation { viewState.navigation = navigation }
 
         // Reuse the status line and its full accessibility label and tooltip.
         // Never replace a loading message, a failed request or a GitHub result.
         let prompt = statusText == nil || statusText == "Look up a ticket" || statusText == "Ready for a ticket number"
-        let project = prompt ? context?.project : nil
+        let project = prompt ? entry?.project : nil
         if viewState.manualProject != project { viewState.manualProject = project }
     }
 
