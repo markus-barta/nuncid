@@ -155,6 +155,7 @@ enum LookupSourceLifecyclePolicy {
     }
     private var editTask: Task<Void, Never>?
     private var previewedProject: TrackerDirectory.ProjectPreview?
+    private var previewedNumber: NumberPreview?
     private var entryPause: @MainActor (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
     private var directGeneration = 0
     private var menuTargetSelection: MenuBarTargetSelection?
@@ -936,6 +937,51 @@ enum LookupSourceLifecyclePolicy {
             return ["a pasted number fell through to the old standalone pin"]
         }
         coordinator.handleInput(.escape)
+        // A refresh can complete after the first digit, before the next
+        // keystroke or the number timer. Keep the shown key until confirmed.
+        let pin = PinnedTicketContext(project: "SAND", number: 12)
+        for initial in [[sand], [sand, moved], []] {
+            for event in [nil, .submit, .digits("2"), .backspace, .paste("73")] as [PinnedInputEvent?] {
+                pin.persist(defaults: defaults)
+                refresh(initial)
+                coordinator.handleInput(.digits("41"))
+                guard overlay.debugInput == "SAND-41" else { return ["missing number preview"] }
+                refresh([moved])
+                if let event { coordinator.handleInput(event) }
+                await coordinator.editTask?.value
+                let number: String
+                switch event {
+                case .digits: number = "412"
+                case .backspace: number = "4"
+                case .paste: number = "73"
+                default: number = "41"
+                }
+                guard let choice = overlay.debugChoice, choice.key == "SAND-\(number)", choice.options == [.pma],
+                      choice.highlighted == nil, coordinator.editTask == nil, await reads.sent.isEmpty,
+                      PinnedTicketContext.load(defaults: defaults) == pin else {
+                    return ["a number changed tracker during editing without confirmation"]
+                }
+                coordinator.handleInput(.escape)
+            }
+        }
+        refresh([sand, salt])
+        coordinator.handleInput(.digits("5"))
+        PinnedTicketContext(project: "SALT", number: 7).persist(defaults: defaults)
+        coordinator.handleInput(.digits("2"))
+        guard overlay.debugInput == "SAND-52" else { return ["a pin change rewrote a number draft"] }
+        coordinator.handleInput(.submit)
+        guard overlay.debugChoice?.key == "SAND-52", coordinator.editTask == nil, await reads.sent.isEmpty else {
+            return ["a new pin redirected a number draft"]
+        }
+        coordinator.handleInput(.escape)
+        coordinator.handleInput(.digits("8"))
+        coordinator.handleInput(.backspace)
+        pin.persist(defaults: defaults)
+        coordinator.handleInput(.digits("9"))
+        guard overlay.debugInput == "SAND-9" else { return ["deleting the last digit retained an old destination"] }
+        coordinator.handleInput(.escape)
+        guard coordinator.previewedNumber == nil, coordinator.editTask == nil else { return ["Escape retained a draft"] }
+        print("Number preview refresh: zero unconfirmed reads for 15 owner changes and a pin change")
         let ticket = TicketLine(key: "OTHER-3", state: "open", title: "Previous", source: "ppm")
         overlay.replacePinnedResults([ticket])
         let frame = overlay.debugTrackerFrame
@@ -1065,6 +1111,15 @@ enum LookupSourceLifecyclePolicy {
         await coordinator.editTask?.value
         guard await reads.sent == earlier + [.issue(tracker: .pma, key: "SAND-49")],
               overlay.selectedLine?.key == "SAND-49" else { return ["the confirmed queued key did not resolve"] }
+        // A visible verified ticket continues on its own tracker even when
+        // another profile has taken over the project in discovery.
+        pauses = []
+        coordinator.handleInput(.digits("50"))
+        refresh([sand])
+        await coordinator.editTask?.value
+        await coordinator.editTask?.value
+        guard pauses == [250_000_000], overlay.selectedLine?.key == "SAND-50",
+              overlay.selectedLine?.source == "pma" else { return ["visible number continuation was redirected"] }
         print("Unrelated project guesses waited for Return and a transposition applied after 320 ms")
         print("Project preview refresh: 8 changed or missing routes, zero automatic reads, stable 320 ms pause")
         return []
@@ -2112,7 +2167,20 @@ enum LookupSourceLifecyclePolicy {
         editState.appliedProject ?? context()?.project
     }
 
+    private struct NumberPreview {
+        let project: String
+        let revision: UInt64
+        let route: TrackerDirectory.ManualRoute
+    }
+
+    private func continuingTracker(for project: String) -> Tracker? {
+        guard let line = overlay.selectedLine, Self.projectAndNumber(from: line.key)?.0 == project,
+              line.id == "\(line.source):\(line.key)" else { return nil }
+        return Tracker(rawValue: line.source)
+    }
+
     private func previewEditing() {
+        if editState.numberBuffer?.isEmpty != false { previewedNumber = nil }
         editTask?.cancel()
         editTask = nil
         previewedProject = nil
@@ -2141,7 +2209,19 @@ enum LookupSourceLifecyclePolicy {
                 showGuidance(guidance)
                 return
             }
-            overlay.setInput("\(project)-\(value)")
+            // One draft spans all its digits. A refresh between keystrokes
+            // must not silently replace the first destination.
+            if previewedNumber == nil {
+                let directory = TrackerDirectory.shared
+                let current = editState.appliedProject == nil ? continuingTracker(for: project) : nil
+                let revision = directory.configuration.revision
+                let miss = overlay.missedIssue
+                let previous = miss?.project == project ? miss?.tracker : nil
+                let route = directory.manualRoute(for: project, continuing: current, afterMissOn: previous,
+                                                  confirmOwner: miss?.project == project && previous == nil, requireOwner: true)
+                previewedNumber = NumberPreview(project: project, revision: revision, route: route)
+            }
+            overlay.setInput("\(previewedNumber?.project ?? project)-\(value)")
             scheduleResolve(after: 0.25)
         } else {
             overlay.setInput(nil)
@@ -2207,17 +2287,27 @@ enum LookupSourceLifecyclePolicy {
             return
         }
         guard let numberBuffer = editState.numberBuffer, let number = Int(numberBuffer), number > 0 else { return }
-        guard let project = projectForNumber(in: currentContext) else {
+        submitNumber(number)
+    }
+
+    private func submitNumber(_ number: Int) {
+        guard let draft = previewedNumber, let project = projectForNumber(in: currentContext) else {
             let guidance = missingProjectGuidance
             resetEditing()
             showGuidance(guidance)
             return
         }
-        resolveDirect(project: project, number: number, continuingNumber: editState.appliedProject == nil,
-                      bareNumber: true)
+        let changed = project != draft.project
+        resolveDirect(project: draft.project, number: number, continuingNumber: !changed && editState.appliedProject == nil,
+                      bareNumber: true, replacingProject: changed ? draft.project : nil)
     }
 
     private func applyPaste(_ raw: String) {
+        let reference = ScreenReferenceClassifier.paste(raw)
+        if case let .issue(nil, number, _) = reference, previewedNumber != nil {
+            submitNumber(number)
+            return
+        }
         // A pasted number during confirmation must not fall through
         // to the old pin, including a standalone project with no number.
         let confirming = overlay.isConfirmingProject ? previewedProject?.key : nil
@@ -2226,7 +2316,7 @@ enum LookupSourceLifecyclePolicy {
         let reviewing = overlay.isReviewingProject
         let interruptedGitHub = overlay.hasGitHubDraft
         resetEditing()
-        switch ScreenReferenceClassifier.paste(raw) {
+        switch reference {
         case let .rejected(guidance):
             showGuidance(guidance)
         case let .issue(project, number, tracker):
@@ -2287,15 +2377,12 @@ enum LookupSourceLifecyclePolicy {
                                directory: TrackerDirectory = .shared,
                                retry: Bool = false, preview: TrackerDirectory.ProjectPreview? = nil,
                                replacingProject: String? = nil) {
+        let draft = bareNumber ? previewedNumber : nil
         resetEditing()
         directGeneration += 1
         let generation = directGeneration
         let key = "\(project)-\(number)"
-        let current = overlay.selectedLine.flatMap { line -> Tracker? in
-            guard continuingNumber, Self.projectAndNumber(from: line.key)?.0 == project,
-                  line.id == "\(line.source):\(line.key)" else { return nil }
-            return Tracker(rawValue: line.source)
-        }
+        let current = continuingNumber ? continuingTracker(for: project) : nil
         // A miss never verifies ownership. Do not silently redirect the
         // next number if discovery has a different destination.
         let miss = overlay.missedIssue
@@ -2305,6 +2392,12 @@ enum LookupSourceLifecyclePolicy {
         let route = explicitTracker.map(TrackerDirectory.ManualRoute.direct)
             ?? directory.manualRoute(for: project, continuing: current, afterMissOn: previous,
                                      confirmOwner: confirmOwner, requireOwner: bareNumber)
+        if let draft, replacingProject == nil, draft.revision != revision || draft.route != route {
+            // Use the existing unselected confirmation, including its checks
+            // on a later click or replacement number. The draft is now clear.
+            resolveDirect(project: project, number: number, directory: directory, replacingProject: project)
+            return
+        }
         switch route {
         case .unavailable:
             overlay.setInput(nil)
@@ -2312,7 +2405,6 @@ enum LookupSourceLifecyclePolicy {
             overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: nil))
             activity.status(status)
         case let .choose(options, verified):
-            let connections = directory.connections
             let prompt = options.count == 1 ? "Confirm tracker for \(key)" : "Choose a tracker for \(key)"
             let presented = overlay.chooseTracker(for: key, options: options, verified: verified,
                                                    replacingProject: replacingProject, previousTracker: previous) { [weak self] tracker in
@@ -2323,7 +2415,7 @@ enum LookupSourceLifecyclePolicy {
                     return
                 }
                 guard generation == directGeneration else { return }
-                guard options.contains(tracker), connections == directory.connections,
+                guard options.contains(tracker), revision == directory.configuration.revision,
                       directory.manualRoute(for: project, afterMissOn: previous, confirmOwner: confirmOwner,
                                             requireOwner: bareNumber) == route else {
                     invalidateDestination(project: project, number: number)
@@ -2413,6 +2505,7 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func resetEditing() {
+        previewedNumber = nil
         previewedProject = nil
         overlay.clearRetry()
         overlay.cancelTrackerChoice()
