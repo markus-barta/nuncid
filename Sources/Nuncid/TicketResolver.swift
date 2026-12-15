@@ -151,8 +151,9 @@ actor TicketResolver {
     }
     private var snapshot: Snapshot?
     private var expiryTimer: DispatchSourceTimer?
+    private enum LookupEnd { case recheck, oversized }
     // A key is present for the full lifetime of its owner, even with no waiters.
-    private var inFlight: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
+    private var inFlight: [String: [UUID: CheckedContinuation<LookupEnd, Never>]] = [:]
     private let defaultsKey = "resolutionCacheV1"
     private let cacheDefaults: UserDefaults?
 #if DEBUG
@@ -288,13 +289,18 @@ actor TicketResolver {
         // Wake on completion, cancellation or clear. If the owner was cancelled,
         // the first surviving caller takes over and the rest join that lookup.
         while inFlight[key] != nil {
-            await waitForLookup(key, generation: generation)
+            let end = await waitForLookup(key, generation: generation)
             guard generation == cacheGeneration, !Task.isCancelled, access?.permits(spec) != false else { return nil }
+            if end == .oversized {
+                guard screenRead?.current != false else { return nil }
+                return CacheEntry(line: nil, savedAt: Date(), problem: .oversized)
+            }
             if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry }
         }
         inFlight[key] = [:]
         // A cache clear can retire this owner and start a new one for the same key.
-        defer { if generation == cacheGeneration { finishLookup(key) } }
+        var end = LookupEnd.recheck
+        defer { if generation == cacheGeneration { finishLookup(key, end) } }
         await TrackerReadBudget.shared.configure(ExplorationPreferences.load().parallelLookups)
         guard await TrackerReadBudget.shared.acquire() else { return nil }
         defer { Task { await TrackerReadBudget.shared.release() } }
@@ -344,9 +350,11 @@ actor TicketResolver {
             line = nil
             problem = .timedOut
         } catch ReadFailure.oversized {
-            // Keep the result transient. Never cache an oversized reply.
+            // Only callers already waiting share this failure. A later
+            // request reads afresh, with no miss or response bytes cached.
             guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false,
                   access?.permits(spec) != false else { return nil }
+            end = .oversized
             return CacheEntry(line: nil, savedAt: Date(), problem: .oversized)
         } catch {
             return nil
@@ -359,12 +367,12 @@ actor TicketResolver {
         return cache[key]
     }
 
-    private func waitForLookup(_ key: String, generation: Int) async {
+    private func waitForLookup(_ key: String, generation: Int) async -> LookupEnd {
         let id = UUID()
-        await withTaskCancellationHandler {
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled, generation == cacheGeneration, inFlight[key] != nil else {
-                    continuation.resume()
+                    continuation.resume(returning: .recheck)
                     return
                 }
                 inFlight[key]?[id] = continuation
@@ -375,12 +383,12 @@ actor TicketResolver {
     }
 
     private func cancelWaiter(_ id: UUID, for key: String) {
-        inFlight[key]?.removeValue(forKey: id)?.resume()
+        inFlight[key]?.removeValue(forKey: id)?.resume(returning: .recheck)
     }
 
-    private func finishLookup(_ key: String) {
+    private func finishLookup(_ key: String, _ end: LookupEnd = .recheck) {
         guard let waiters = inFlight.removeValue(forKey: key) else { return }
-        for waiter in waiters.values { waiter.resume() }
+        for waiter in waiters.values { waiter.resume(returning: end) }
     }
 
     func forgetMisses(for specs: [CandidateSpec]) {
@@ -616,6 +624,56 @@ actor TicketResolver {
             }
             guard await fixture.calls == 2, await resolver.inFlight.isEmpty else { return ["duplicate reads or stranded waiters"] }
         }
+        return await checkOversizedWaiters(spec)
+    }
+
+    private static func checkOversizedWaiters(_ spec: CandidateSpec) async -> [String] {
+        enum Outcome { case shared, cancelled, paused, cleared }
+        for outcome in [Outcome.shared, .cancelled, .paused, .cleared] {
+            let fixture = SharedReadFixture()
+            let old = fixture.old.continuation
+            defer { old.finish() }
+            fixture.fresh.continuation.finish()
+            let resolver = TicketResolver(lookupForTesting: { _ in
+                let line = await fixture.read()
+                if line.title == "Old" { throw ReadFailure.oversized }
+                return line
+            })
+            let session = ScreenSession(probe: { true })
+            let read = session.read
+            let owner = Task { await resolver.resolveWithExpiry(spec, screenRead: read) }
+            for await _ in fixture.started.stream {}
+            let waiting = Task { await resolver.resolveManual(spec) }
+            let directory = TrackerDirectory(connections: TrackerConnection.defaults, projects: [], persists: false)
+            let access = TrackerDirectory.IssueAccess(.continuation, directory: directory)
+            let retired = Task { await resolver.resolveManual(spec, access: access) }
+            guard await resolver.waitForDuplicates(spec.cacheKey, count: 2) else { return ["oversize waiters did not join"] }
+            directory.replace(connections: [], projects: [], persist: false)
+            switch outcome {
+            case .shared: break
+            case .cancelled: owner.cancel()
+            case .paused: session.set(.asleep, active: true)
+            case .cleared: _ = await resolver.clearCache().value
+            }
+            old.finish()
+            let stale = await retired.value
+            let result = await waiting.value
+            guard await owner.value == nil, stale.problem == nil, stale.line == nil else {
+                return ["a retired read received an oversized result"]
+            }
+            switch outcome {
+            case .shared:
+                guard result.problem == .oversized, result.line == nil, await fixture.calls == 1,
+                      await resolver.cache.isEmpty else { return ["oversized reply reread or cached"] }
+            case .cancelled, .paused:
+                guard result.line?.title == "Fresh", result.problem == nil else { return ["surviving waiter lost its read"] }
+            case .cleared:
+                guard result.line == nil, result.problem == nil else { return ["oversize waiter crossed Forget"] }
+            }
+            guard await resolver.resolve(spec)?.title == "Fresh", await fixture.calls == 2,
+                  await resolver.inFlight.isEmpty else { return ["oversized lookup left a stale result or waiter"] }
+        }
+        print("Oversized lookup shared only with current waiters and allowed fresh reads after cancellation, pause and clear")
         return []
     }
 
