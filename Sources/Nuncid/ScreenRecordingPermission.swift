@@ -348,7 +348,7 @@ struct PermissionGuideView: View {
                         Text(flow.access == .stale ? "Let Nuncid read your screen again" : "Let Nuncid read your screen")
                             .font(.system(size: 25, weight: .bold))
                         Text(LookupPrivacy.summary)
-                            .font(.callout).foregroundStyle(.secondary)
+                            .font(.callout).settingsInstruction()
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
@@ -358,7 +358,7 @@ struct PermissionGuideView: View {
                 if flow.access == .stale {
                     step(1, title: "Remove the old approval") {
                         Text("Nuncid can’t see other windows. Confirm removal below, or remove Nuncid in System Settings.")
-                            .foregroundStyle(.secondary)
+                            .settingsInstruction()
                         HStack {
                             ApprovalRemovalButton(flow: flow).fixedSize()
                             Button("Open System Settings…") { flow.openSystemSettings() }
@@ -366,13 +366,13 @@ struct PermissionGuideView: View {
                     }
                     step(2, title: "Add this version") {
                         Text("Drag Nuncid back into Screen Recording, then turn its switch on.")
-                            .foregroundStyle(.secondary)
+                            .settingsInstruction()
                         PermissionAppTile(appURL: flow.appURL)
                     }
                     step(3, title: "Restart Nuncid") {
                         Text(flow.canRestart ? "After restarting, verify that Nuncid can see other windows."
                              : "Review the update first. Verify access after restarting.")
-                            .foregroundStyle(.secondary)
+                            .settingsInstruction()
                         HStack {
                             PermissionRestartButton(flow: flow)
                                 .buttonStyle(.bordered).controlSize(.large)
@@ -387,14 +387,14 @@ struct PermissionGuideView: View {
                     }
                     step(2, title: "Drag Nuncid into the list") {
                         Text("Drop the app into Screen Recording, then turn its switch on.")
-                            .foregroundStyle(.secondary)
+                            .settingsInstruction()
                         PermissionAppTile(appURL: flow.appURL)
                     }
                     step(3, title: "Restart Nuncid") {
                         Text(flow.canRestart
                              ? (flow.granted ? "Access detected. Restart to finish setup." : "After enabling access, restart to apply it.")
                              : "After enabling access, review the update before restarting.")
-                            .foregroundStyle(.secondary)
+                            .settingsInstruction()
                         PermissionRestartButton(flow: flow)
                             .buttonStyle(.bordered).controlSize(.large)
                     }
@@ -473,8 +473,11 @@ final class AppBundleDragView: NSView, NSDraggingSource {
         icon.draw(in: NSRect(x: 0, y: (bounds.height - 52) / 2, width: 52, height: 52))
         ("Nuncid.app" as NSString).draw(at: NSPoint(x: 65, y: bounds.midY + 1), withAttributes: [
             .font: NSFont.systemFont(ofSize: 17, weight: .semibold), .foregroundColor: NSColor.labelColor])
+        let instruction = SettingsInstruction.color(
+            dark: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
+            increasedContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
         ("Drag to allow screen access" as NSString).draw(at: NSPoint(x: 65, y: bounds.midY - 20), withAttributes: [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor])
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: instruction])
     }
     override func mouseDragged(with event: NSEvent) {
         let item = NSDraggingItem(pasteboardWriter: url as NSURL)
@@ -568,14 +571,14 @@ private struct PermissionHelperView: View {
             if flow.access == .stale {
                 Text(flow.canRestart ? "After adding Nuncid again, turn its switch on and restart."
                      : "Turn Nuncid on and review the update before restarting.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).settingsInstruction()
             }
             HStack {
                 if flow.access == .stale {
                     ApprovalRemovalButton(flow: flow).fixedSize()
                 } else {
                     Text(flow.canRestart ? "Turn its switch on, then restart." : "Turn it on, then review the update.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).settingsInstruction()
                 }
                 Spacer()
                 PermissionRestartButton(flow: flow)

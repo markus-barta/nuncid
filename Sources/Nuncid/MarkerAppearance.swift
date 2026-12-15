@@ -202,7 +202,7 @@ struct MarkerAppearanceEditor: View {
             Picker("Detection state", selection: $selection) {
                 ForEach(MarkerVisualState.allCases) { state in Text(state.title).tag(state) }
             }.pickerStyle(.segmented)
-            Text(selection.explanation).font(.callout).foregroundStyle(.secondary)
+            Text(selection.explanation).font(.callout).settingsInstruction()
             HStack(spacing: 12) {
                 VStack {
                     MarkerAppearancePreview(state: selection, style: preferences[selection]).frame(height: 55)
@@ -225,10 +225,10 @@ struct MarkerAppearanceEditor: View {
                     .disabled(!preferences[selection].strikeThroughEnabled)
             } else {
                 Text("Strike-through is only available for no-match results.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).settingsInstruction()
             }
             Text("Colors and opacity are independent for each layer. Selected IDs use a slightly thicker outline—not extra badges or glow.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).settingsInstruction()
             HStack {
                 Button("Reset This State") { preferences[selection] = .defaults(for: selection) }
                 Spacer()
