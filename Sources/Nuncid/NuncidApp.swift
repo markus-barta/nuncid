@@ -180,6 +180,11 @@ enum AutomatedWindowProbe {
     }
     @Published var inspectHotKey: HotKey? {
         didSet {
+#if DEBUG
+            // The Settings window fixture changes its binding temporarily.
+            // Migration tests have their own suite and still exercise storage.
+            if AutomatedWindowProbe.active && defaults === UserDefaults.standard { return }
+#endif
             NuncidPreferences.save(inspectHotKey, key: "inspectHotKey", defaults: defaults)
             configureHotKeys()
         }
@@ -230,9 +235,7 @@ enum AutomatedWindowProbe {
         presentationPreferences = presentation
         inspectHotKey = preferences.inspectHotKey
 #if DEBUG
-        if AutomatedWindowProbe.active, defaults === UserDefaults.standard,
-           CommandLine.arguments.contains("--settings-window-self-test") ||
-            CommandLine.arguments.contains("--settings-no-shortcut-probe") {
+        if AutomatedWindowProbe.active, CommandLine.arguments.contains("--settings-no-shortcut-probe") {
             inspectHotKey = nil
         }
 #endif

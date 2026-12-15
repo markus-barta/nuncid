@@ -274,11 +274,15 @@ import SwiftUI
     /// Exercise the actual Settings button with in-process commands and a
     /// local sink. Never register shortcuts, type globally or start capture.
     private static func checkShortcutRecording(in window: NSWindow) -> Bool {
+        func failed(_ stage: String) -> Bool {
+            print("Shortcut check failed at " + stage)
+            return false
+        }
         func find(_ view: NSView) -> ShortcutRecorderButton? {
             if let button = view as? ShortcutRecorderButton { return button }
             return view.subviews.lazy.compactMap(find).first
         }
-        guard let content = window.contentView, let button = find(content) else { return false }
+        guard let content = window.contentView, let button = find(content) else { return failed("recorder present") }
         let change = button.onChange, feedback = button.onFeedback
         let saved = button.hotKey, forbidden = button.forbiddenHotKey
         let notifications = button.windowNotifications
@@ -306,35 +310,36 @@ import SwiftUI
         guard window.makeFirstResponder(button), !send(.inspect, to: window),
               button.accessibilityPerformPress(), button.recording, !send(.inspect, to: nil),
               send(.pin, to: window), latest?.severity == .problem, button.recording,
-              send(.cancel, to: window), !button.recording, !send(.cancel, to: window) else { return false }
+              send(.cancel, to: window), !button.recording, !send(.cancel, to: window) else { return failed("focus and cancellation") }
         for key: UInt16 in [36, 49] {
             press(key)
-            guard button.recording, send(.inspect, to: window), !button.recording, writes.isEmpty else { return false }
+            guard button.recording, send(.inspect, to: window), !button.recording, writes.isEmpty else { return failed("Return or Space") }
         }
         button.performClick(nil)
         guard button.recording, window.makeFirstResponder(nil), !button.recording,
-              !send(.pin, to: window), writes.isEmpty else { return false }
+              !send(.pin, to: window), writes.isEmpty else { return failed("resign") }
         button.performClick(nil)
         press(48)
-        guard !button.recording, writes.isEmpty else { return false }
+        guard !button.recording, writes.isEmpty else { return failed("Tab") }
         // Keep simulated lifecycle notifications private to the recorder.
         for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
             button.beginRecording()
-            guard button.recording else { return false }
+            guard button.recording else { return failed("lifecycle recording") }
             button.windowNotifications.post(name: name, object: window)
-            guard !button.recording, !send(.inspect, to: window), writes.isEmpty else { return false }
+            guard !button.recording, !send(.inspect, to: window), writes.isEmpty else { return failed("lifecycle cancellation") }
         }
         button.hotKey = .pin; button.forbiddenHotKey = .inspect
         button.beginRecording()
         guard send(.inspect, to: window), latest?.severity == .problem, button.recording,
-              send(.pin, to: window), !button.recording, writes.isEmpty else { return false }
+              send(.pin, to: window), !button.recording, writes.isEmpty else { return failed("same key") }
         button.beginRecording()
         press(111) // F12
         let function = HotKey(keyCode: 111, modifiers: [], keyLabel: "F12")
-        guard !button.recording, writes == [function], latest?.severity == .success else { return false }
+        guard !button.recording, writes == [function], latest?.severity == .success else { return failed("function key") }
         button.beginRecording()
         press(51)
-        return !button.recording && writes == [function, nil] && latest?.severity == .success
+        guard !button.recording, writes == [function, nil], latest?.severity == .success else { return failed("clear") }
+        return true
     }
 
     // Only the isolated Settings fixture. Capture, registration, permission
@@ -357,7 +362,11 @@ import SwiftUI
                 snapshot["remainingTiles"] as? Int == 0
         }
         let flow = state.permissionFlow
-        guard AutomatedWindowProbe.active, state.inspectHotKey == nil, waiting(false),
+        guard AutomatedWindowProbe.active else { return false }
+        let previouslyAssigned = state.inspectHotKey
+        defer { state.inspectHotKey = previouslyAssigned }
+        state.inspectHotKey = nil
+        guard state.inspectHotKey == nil, waiting(false),
               let review = button(.review, in: content), review.accessibilityPerformPress(),
               state.returnFromAccessReview(), waiting(false) else { return false }
         flow.record(preflightGranted: true, access: .ready)
