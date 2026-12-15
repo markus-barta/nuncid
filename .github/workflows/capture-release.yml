@@ -95,6 +95,8 @@ jobs:
                   preview(f"{pane}-{mode}", *args, "--settings-capture-probe")
                   if pane == "privacy":
                       preview(f"privacy-stale-{mode}", *args, "--permission-stale-probe", "--settings-capture-probe")
+                      preview(f"privacy-stale-restart-{mode}", *args, "--permission-stale-probe",
+                              "--permission-restart-probe", "--permission-error-probe", "--settings-capture-probe")
                       unconfirmed = [*args, "--permission-unconfirmed-probe"]
                       preview(f"privacy-unconfirmed-{mode}", *unconfirmed, "--settings-capture-probe")
                       preview(f"privacy-restart-{mode}", *unconfirmed, "--permission-restart-probe", "--settings-capture-probe")

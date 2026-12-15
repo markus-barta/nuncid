@@ -359,11 +359,7 @@ struct PermissionGuideView: View {
                             .buttonStyle(.bordered).controlSize(.large).disabled(flow.restarting || flow.removingApproval)
                     }
                 }
-                if let verification = flow.verification {
-                    Text(verification.message).font(.callout)
-                        .foregroundStyle(verification == .confirmed ? Color.green : Color.secondary)
-                }
-                if let error = flow.error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                PermissionFeedback(error: flow.error, verification: flow.verification)
             }
             .padding(26)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -543,9 +539,29 @@ private struct PermissionHelperView: View {
                 Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
                     .disabled(flow.restarting || flow.removingApproval)
             }
-            if let error = flow.error { Text(error).font(.caption).foregroundStyle(.red) }
+            PermissionFeedback(error: flow.error)
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }.background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+private struct PermissionFeedback: View {
+    let error: String?
+    var verification: ScreenRecordingVerification?
+
+    var body: some View {
+        if let verification {
+            Text(verification.message).font(.callout.weight(.medium))
+                .foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+        }
+        if let error {
+            Label {
+                Text(error).foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            }
+            .font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -569,25 +585,25 @@ struct PermissionPrivacyStatus: View {
                                                            verification: flow.verification))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    if flow.needsGuidance {
-                        Button("Open System Settings…") { flow.openSystemSettings() }
-                        if flow.access == .stale {
-                            ApprovalRemovalButton(flow: flow).fixedSize()
-                        }
-                        if flow.restartRequired {
-                            Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }.disabled(flow.restarting || flow.removingApproval)
-                        }
-                    }
                     if flow.access != .missing {
                         Button("Verify access") { flow.verifyAccess() }
                             .help("Check whether Nuncid can see other windows, not only the Screen Recording switch.")
                     }
+                    if flow.needsGuidance {
+                        Button("Open System Settings…") { flow.openSystemSettings() }
+                        if flow.restartRequired {
+                            Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
+                                .disabled(flow.restarting || flow.removingApproval)
+                        }
+                    }
                 }
-                if let verification = flow.verification, flow.needsGuidance || verification != .needAnotherWindow {
-                    Text(verification.message).font(.callout)
-                        .foregroundStyle(verification == .confirmed ? Color.green : Color.secondary)
+                // The four actions together exceed the available width.
+                // Keep the destructive option separate from the checks.
+                if flow.access == .stale {
+                    ApprovalRemovalButton(flow: flow).fixedSize()
                 }
-                if let error = flow.error { Text(error).font(.callout).foregroundStyle(.red) }
+                let alreadyExplained = !flow.needsGuidance && flow.verification == .needAnotherWindow
+                PermissionFeedback(error: flow.error, verification: alreadyExplained ? nil : flow.verification)
             }
         }
     }

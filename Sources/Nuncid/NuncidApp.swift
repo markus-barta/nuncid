@@ -267,6 +267,9 @@ enum AutomatedWindowProbe {
                 }
                 if args.contains("--permission-restart-probe") { permissionFlow.settingsOpened() }
                 if args.contains("--permission-verified-probe") { permissionFlow.noteVerification() }
+                if args.contains("--permission-error-probe") {
+                    permissionFlow.error = "Approval unchanged. Verify access again."
+                }
             }
             DispatchQueue.main.async { [weak self] in self?.openSettings() }
         }
