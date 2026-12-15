@@ -1837,7 +1837,7 @@ struct UpdateSettingsPage: View {
                     Text(attempt).font(.callout).foregroundStyle(.secondary)
                 }
                 if let action = row.action {
-                    Button(action) { updater.performAction() }.disabled(!updater.canAct)
+                    Button(action.title) { updater.performAction(action) }.id(action).disabled(!updater.canAct)
                 }
             }
             SettingsCard {

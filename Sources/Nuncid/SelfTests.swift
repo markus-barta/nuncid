@@ -742,7 +742,7 @@ private actor ResolverConcurrencyProbe {
             (.checking, "Checking for updates…", nil),
             (.downloading, "Downloading \(newer)", nil),
             (.verifying, "Verifying \(newer)", nil),
-            (.ready, "Ready to install \(newer)", "Restart to Update"),
+            (.ready, "Ready to install \(newer)", "Restart to Update (Release 33)"),
             (.installing, "Restarting to install \(newer)", nil),
             (.current, "Nuncid is up to date", "Check for Updates…"),
             (.checkFailed, "Update check failed", "Retry Update Check"),
@@ -750,15 +750,16 @@ private actor ResolverConcurrencyProbe {
             (.unavailable, "Install the packaged app to enable updates.", nil)
         ]
         for (state, title, action) in rows {
-            let row = UpdatePresentation(state, latestVersion: newer, lastCheck: attempt,
+            let row = UpdatePresentation(state, latestVersion: newer, sequence: 33, lastCheck: attempt,
                                          unavailableDetail: "Install the packaged app to enable updates.")
-            guard row.menuTitle == title, row.lastAttempt == recorded, row.action == action,
-                  row.action != row.status, !state.busy || row.detail == nil else {
+            guard row.menuTitle == title, row.lastAttempt == recorded, row.action?.title == action,
+                  row.action?.title != row.status, !state.busy || row.detail == nil else {
                 fputs("self-test failed: update status or action for \(state)\n", stderr); exit(1)
             }
         }
         guard UpdatePresentation(.idle).menuTitle == "No update check recorded",
               UpdatePresentation(.verifying).menuTitle == "Verifying",
+              UpdatePresentation(.ready, latestVersion: newer).action == nil,
               UpdatePresentation(.unavailable).menuTitle == "Updates unavailable",
               UpdatePresentation.schedule(available: false, automatic: true, cadence: .weekly) == nil,
               UpdatePresentation.schedule(available: true, automatic: false, cadence: .daily) == "Automatic update checks off",
