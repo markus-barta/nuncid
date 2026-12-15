@@ -224,7 +224,14 @@ private final class ExplorationMarkerView: NSView {
         refresh(useCurrentPointer: false)
     }
 
-    /// Cancel automatic reads, retaining cached/manual navigation. Generation
+    /// A pin can revisit a screen result after the last marker disappears.
+    /// Cancel those workers too. Typed lookups belong to the coordinator.
+    func pauseForDesktop() {
+        guard isActive else { return }
+        suspend(clearAnchors: true)
+    }
+
+    /// Cancel screen reads, retaining cached/manual navigation. Generation
     /// gates reject late completions; interrupted jobs can be queued again.
     func suspend(clearAnchors: Bool = false) {
         automaticEnabled = false
@@ -1221,30 +1228,41 @@ private final class ExplorationMarkerView: NSView {
         let owners = (0..<5).map { Tracker(rawValue: "test" + String($0))! }
         let specs = owners.map { CandidateSpec.issue(tracker: $0, key: "SHARED-2") }
         let count = min(limit, specs.count)
-        for pause in [false, true] {
+        enum Mode { case finish, pauseScan, pausePinnedRevisit }
+        for mode in [Mode.finish, .pauseScan, .pausePinnedRevisit] {
             let probe = Probe()
             let screen = ScreenSession(probe: { true })
             let resolver = TicketResolver(lookupForTesting: { await probe.lookup($0) })
             let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(),
                                              overlay: overlay, screen: screen)
             session.isActive = true
-            session.automaticEnabled = true
+            session.automaticEnabled = mode != .pausePinnedRevisit
             session.jobs["shared"] = ExplorationJob(id: "shared", literal: "SHARED-2", specs: specs, contextReason: "Fixture")
-            session.cachedVisibleIDs = ["shared"]
+            if mode == .pausePinnedRevisit {
+                session.previousNavigationIDs = ["shared"]
+                session.manualRequests.insert("shared")
+            } else {
+                session.cachedVisibleIDs = ["shared"]
+            }
             session.pump()
             guard let worker = session.workers["shared"], await probe.full(count) else {
                 session.suspend()
                 await probe.stop()
                 return ["a live multi-owner job did not fill its available slots"]
             }
-            if pause {
+            if mode != .finish {
                 screen.set(.locked, active: true)
-                session.suspend(clearAnchors: true)
+                session.pauseForDesktop()
                 await probe.stop()
                 await worker.value
                 guard await probe.cancelled == count, await probe.started.count == count,
                       session.jobs["shared"]?.outcome == .queued, session.jobs["shared"]?.lines.isEmpty == true
                 else { return ["a locked owner group started another read or published late"] }
+                if mode == .pausePinnedRevisit {
+                    guard session.navigationIDs() == ["shared"], session.manualRequests.isEmpty,
+                          session.workers.isEmpty else { return ["paused pin lost its results or retained a worker"] }
+                    print("Desktop pause cancelled a pinned screen revisit with no markers and retained navigation")
+                }
             } else {
                 // Finish the last owner of the first batch before the first.
                 let first = specs[count - 1]
