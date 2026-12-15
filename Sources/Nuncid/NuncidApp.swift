@@ -1473,6 +1473,7 @@ struct SettingsView: View {
                     privacyRow("macwindow", "Window changes", "Optional source refresh compares window titles. Manual entry uses no app ID or title.")
                     privacyRow("tray", "Ticket lookups", "Paimos reads project lists and can send ticket keys to configured trackers. For a shared project, more than one tracker may receive a detected key.")
                     privacyRow("network", "GitHub lookups", "GitHub can receive a repository name and a pull request number or workflow run ID.")
+                    privacyRow("doc.on.doc", "Clipboard", "Copy puts only the key or link on this Mac’s clipboard. Other apps can read it.")
                     privacyRow("arrow.down.circle", "Updates", "Nuncid checks GitHub for signed updates. Change automatic checks in Updates.")
                 }
             }
