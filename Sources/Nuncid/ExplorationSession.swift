@@ -464,7 +464,10 @@ private final class ExplorationMarkerView: NSView {
         focus = point
         onSelectionClaimed?()
         presentationHeld = false; presentationGeneration += 1
-        selected = id; selectedLineID = lineID; promoted = id
+        selected = id; promoted = id
+        // A rescan or a pending wheel stop identifies the job only. Keep
+        // its chosen owner until the job changes or a new result is chosen.
+        if let lineID { selectedLineID = lineID }
         if !automaticEnabled { manualRequests.insert(id) }
         if let now, job.outcome == .matched, let expiry = job.expiresAt, now >= expiry {
             // Only a new hover or explicit navigation can refresh a verified route.
@@ -1269,6 +1272,12 @@ private final class ExplorationMarkerView: NSView {
             private(set) var cancelled = 0
             private(set) var peak = 0
             private var stopped = false
+            private var missing = false
+
+            func blockAgain(missing: Bool) {
+                stopped = false
+                self.missing = missing
+            }
 
             func lookup(_ spec: CandidateSpec) async -> TicketLine? {
                 started.append(spec)
@@ -1277,6 +1286,7 @@ private final class ExplorationMarkerView: NSView {
                     await withCheckedContinuation { waiting[spec] = $0; peak = max(peak, waiting.count) }
                 }
                 if Task.isCancelled { cancelled += 1 }
+                if missing { return nil }
                 finished.append(spec)
                 return TicketLine(key: key, state: "open", title: "Test", source: owner.rawValue)
             }
@@ -1350,17 +1360,18 @@ private final class ExplorationMarkerView: NSView {
                 else { return ["owner concurrency, destination set, order or expiry changed"] }
 
                 defer { session.end(); overlay.hide() }
-                let frame = NuncidWindowPlacement.probeScreen?.visibleFrame ?? .zero
+                let frame = (NuncidWindowPlacement.probeScreen ?? NSScreen.main)?.visibleFrame ?? .zero
                 let point = CGPoint(x: frame.midX, y: frame.midY)
                 session.previousNavigationIDs = ["shared"]
                 session.select("shared", retry: false, near: point)
-                func move(_ direction: Int, to index: Int) async -> Bool {
+                func move(_ direction: Int, to index: Int?, retry: Bool = false) async -> Bool {
                     let before = session.presentationGeneration
-                    guard session.navigate(direction, includeMisses: false) else { return false }
+                    guard session.navigate(direction, includeMisses: retry) else { return false }
                     let deadline = ContinuousClock.now + .seconds(2)
                     while before == session.presentationGeneration && ContinuousClock.now < deadline { await Task.yield() }
                     session.refreshSelection()
-                    return before != session.presentationGeneration && overlay.selectedLine?.source == owners[index].rawValue
+                    guard before != session.presentationGeneration else { return false }
+                    return overlay.selectedLine?.source == index.map { owners[$0].rawValue }
                 }
                 guard let original = session.jobs["shared"]?.lines, overlay.selectedLine == original.first,
                       await move(1, to: 1), await move(-1, to: 0), await move(-1, to: 4), await move(1, to: 0)
@@ -1379,6 +1390,45 @@ private final class ExplorationMarkerView: NSView {
                 session.refreshSelection()
                 guard overlay.selectedLine == nil, await move(1, to: 2), await probe.started.count == specs.count,
                       session.workers.isEmpty else { return ["a missing owner silently redirected or caused a read"] }
+                // Modifier scrolling invalidates geometry. When the same marker
+                // returns under a resting pointer, the second owner must stick.
+                session.jobs["shared"]?.lines = original
+                session.previousNavigationIDs = ["shared"]
+                guard await move(-1, to: 1) else { return ["failed to restore the second owner"] }
+                overlay.hide()
+                let anchor = ScanFeedbackAnchor(literal: "SHARED-2", bounds: CGRect(origin: point, size: CGSize(width: 80, height: 20)))
+                let item = ExplorationOccurrence(jobID: "shared", anchor: anchor, confidence: 1)
+                session.occurrences = [item]
+                session.lastHoverPoint = point
+                session.invalidateGeometry()
+                session.occurrences = [item]
+                let now = Date()
+                session.updateHover(at: point, now: now, delay: 0.1)
+                session.updateHover(at: point, now: now.addingTimeInterval(0.2), delay: 0.1)
+                guard session.selectedBounds == anchor.bounds, overlay.selectedLine == original[1],
+                      await probe.started.count == specs.count else { return ["stationary rescan lost the chosen tracker"] }
+
+                // Revisit B past expiry, missing all owners, then retry. In
+                // each case navigate again while the read is still pending.
+                guard await move(-1, to: 0), await resolver.clearCache().value else { return ["cannot prepare expiry check"] }
+                session.jobs["shared"]?.expiresAt = .distantPast
+                for retry in [false, true] {
+                    await probe.blockAgain(missing: !retry)
+                    let started = await move(1, to: nil, retry: retry)
+                    let waiting = await probe.full(count)
+                    let repeated = await move(1, to: nil)
+                    let pending = session.workers["shared"]
+                    await probe.stop()
+                    guard started, waiting, repeated, let worker = pending else {
+                        return ["could not revisit the pending shared result"]
+                    }
+                    await worker.value
+                    guard session.selectedLineID == original[1].id,
+                          session.jobs["shared"]?.outcome == (retry ? .matched : .missed),
+                          overlay.selectedLine == (retry ? original[1] : nil) else {
+                        return ["expiry or retry silently selected a different tracker"]
+                    }
+                }
                 print("Shared results navigated both ways and retained the chosen tracker across refresh")
             }
         }
