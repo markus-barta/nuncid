@@ -59,6 +59,9 @@ private func nuncidHotKeyHandler(_: EventHandlerCallRef?, event: EventRef?, user
     }
 
     func configureCancellation(enabled: Bool) {
+#if DEBUG
+        guard !AutomatedWindowProbe.active else { return }
+#endif
         if enabled, references[.cancel] != nil { return }
         if let reference = references.removeValue(forKey: .cancel) { UnregisterEventHotKey(reference) }
         errors.removeValue(forKey: .cancel)

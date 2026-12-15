@@ -97,6 +97,12 @@ jobs:
                   if mode == "dark":
                       args.append("--settings-dark-probe")
                   preview(f"{pane}-{mode}", *args, "--settings-capture-probe")
+                  if pane == "detection":
+                      for name, extra in [("available", ["--permission-ready-probe", "--settings-no-shortcut-probe"]),
+                                          ("conflict", ["--permission-ready-probe", "--settings-conflict-probe"]),
+                                          ("on", ["--permission-ready-probe", "--settings-detecting-probe"]),
+                                          ("paused", ["--permission-stale-probe", "--settings-detecting-probe"])]:
+                          preview(f"detection-{name}-{mode}", *args, *extra, "--settings-capture-probe")
                   if pane == "privacy":
                       preview(f"privacy-stale-{mode}", *args, "--permission-stale-probe", "--settings-capture-probe")
                       preview(f"privacy-update-{mode}", *args, "--permission-stale-probe",

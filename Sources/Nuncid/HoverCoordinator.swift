@@ -2132,10 +2132,19 @@ enum LookupSourceLifecyclePolicy {
         return detection.enabled
     }
 
-    private func toggleDetection(at point: CGPoint, waitForTarget: Bool) {
+    /// Settings commands express a direction. A delayed Stop must never
+    /// turn detection back on, even if a shortcut already stopped it.
+    func setDetectionFromSettings(enabled: Bool, near point: CGPoint) {
+        guard enabled != detection.enabled else { return }
+        toggleDetection(at: point, waitForTarget: true, requiresAccess: true)
+    }
+
+    private func toggleDetection(at point: CGPoint, waitForTarget: Bool, requiresAccess: Bool = false) {
         defer { updatePointerTimer() }
         if detection.enabled { stopDetection(); return }
         checkPermission()
+        // Settings offers a separate review step if access changed.
+        if requiresAccess && (screenPaused || appState?.canDetect != true) { return }
         detection.toggle(); detectionOrigin = point
         directGeneration += 1
         resetEditing()
@@ -2155,6 +2164,9 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func startTargetMonitor() {
+#if DEBUG
+        guard !AutomatedWindowProbe.active else { return }
+#endif
         guard menuTargetSelection != nil, menuTargetClickMonitor == nil,
               !screenPaused, appState?.canDetect == true else { return }
         menuTargetGeneration += 1
@@ -2316,6 +2328,9 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func updatePointerTimer(pinned: Bool? = nil) {
+#if DEBUG
+        guard !AutomatedWindowProbe.active else { return }
+#endif
         timers.updatePointer(detection: detection, canDetect: appState?.canDetect == true,
                              pinned: pinned ?? overlay.isSticky, anchors: exploration.hasSourceAnchors,
                              fading: overlay.hasScrollDeadline, paused: screenPaused) { [weak self] in
