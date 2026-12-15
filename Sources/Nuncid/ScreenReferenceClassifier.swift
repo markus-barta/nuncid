@@ -68,7 +68,7 @@ enum ScreenReferenceClassifier {
     private static let pullRequestCommands: Set<String> = ["view", "checks", "diff", "merge"]
     private static let runCommands: Set<String> = ["view"]
     private static let startsNumber = regex(#"^\s*#?[0-9]+\b"#)
-    private static let repoFlag = regex(#"(?:^|\s)(?:(?:--|[—–−]-?)repo(?:=|\s+)|-R\s*)([^\s;&|]+)"#)
+    private static let repoFlag = regex(#"(?<!\S)(?:(?:--|[—–−]-?)repo(?:=|\s+)|-R\s*)([^\s;&|]+)"#)
     private static let repoURL = regex(#"(?i)https?://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)"#)
     private static let slug = regex(#"(?<![\w./-])([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)(?![\w./-])"#)
 
@@ -225,7 +225,7 @@ enum ScreenReferenceClassifier {
             let commandValues = commands(in: text, startClipped: prefix.isEmpty ? fragment.startClipped : false, endClipped: fragment.endClipped)
             func complete(_ range: NSRange) -> Bool {
                 !clippedStart(range, in: ns, clipped: prefix.isEmpty && fragment.startClipped)
-                    && !(fragment.endClipped && NSMaxRange(range) == ns.length)
+                    && !clippedEnd(range, in: ns, clipped: fragment.endClipped)
             }
             let protected = spans(containers, in: text)
             let numbers = spans(numericNoise, in: text)
@@ -433,7 +433,8 @@ enum ScreenReferenceClassifier {
                 else if word.hasPrefix("-R"), word.count > 2 { raw = String(word.dropFirst(2)) }
                 else { return false }
                 if i < parts.count, endClipped, NSMaxRange(parts[i].range) == ns.length { invalid = true }
-                if let raw, let repo = CandidatePlanner.validatedGitHubRepo(unquote(raw)) { repos.append(repo) }
+                if let raw, strict || !unquote(raw).hasSuffix(".."),
+                   let repo = CandidatePlanner.validatedGitHubRepo(unquote(raw)) { repos.append(repo) }
                 else { invalid = true }
                 i += 1
                 return true
@@ -502,11 +503,12 @@ enum ScreenReferenceClassifier {
             let line = fragment.text
             let ns = line as NSString
             func complete(_ range: NSRange) -> Bool {
-                !clippedStart(range, in: ns, clipped: fragment.startClipped) && !(fragment.endClipped && NSMaxRange(range) == ns.length)
+                !clippedStart(range, in: ns, clipped: fragment.startClipped) && !clippedEnd(range, in: ns, clipped: fragment.endClipped)
             }
             for match in repoFlag.matches(in: line, range: fullRange(line)) {
                 guard complete(match.range) else { invalid = true; continue }
-                if let repo = CandidatePlanner.validatedGitHubRepo(unquote(ns.substring(with: match.range(at: 1)))) { repos.append(repo); sawRepository = true }
+                let raw = unquote(ns.substring(with: match.range(at: 1)))
+                if !raw.hasSuffix(".."), let repo = CandidatePlanner.validatedGitHubRepo(raw) { repos.append(repo); sawRepository = true }
                 else { invalid = true }
             }
             for match in repoURL.matches(in: line, range: fullRange(line)) {
@@ -547,6 +549,13 @@ enum ScreenReferenceClassifier {
             range: NSRange(location: 0, length: range.location)).location == NSNotFound
     }
 
+    private static func clippedEnd(_ range: NSRange, in line: NSString, clipped: Bool) -> Bool {
+        let end = NSMaxRange(range)
+        if end == line.length { return clipped }
+        let suffix = line.substring(with: NSRange(location: end, length: min(2, line.length - end)))
+        return suffix.hasPrefix("…") || suffix == ".."
+    }
+
     /// Match the whole visible URL before trusting a project, number or repository.
     /// Keep UTF-16 offsets into the original OCR fragment. Paste still requires
     /// the complete input path and cannot borrow this prose punctuation rule.
@@ -555,8 +564,13 @@ enum ScreenReferenceClassifier {
         let leading = line.substring(to: prefix.location)
         // Allow surrounding markup, but never start in another token such as
         // an outer link's query, even when the scheme is outside the tile.
-        for c in leading.reversed() {
-            if c.isWhitespace || (c == "]" && leading.hasSuffix("](")) { break }
+        var before = leading[...]
+        if before.hasSuffix("](") {
+            guard let start = before.lastIndex(of: "[") else { return nil }
+            before = before[..<start]
+        }
+        for c in before.reversed() {
+            if c.isWhitespace { break }
             guard "([{<\"'`“‘«*|".contains(c) else { return nil }
         }
         guard let container = containers[0].pattern.matches(in: text, range: fullRange(text))
@@ -565,7 +579,7 @@ enum ScreenReferenceClassifier {
         else { return nil }
         var visible = line.substring(with: container.range)[...]
         let punctuation = ".,;:!?`”’»*}|…"
-        var parentheses = 0, brackets = 0
+        var parentheses = 0, brackets = 0, dots = 0
         if let last = visible.last, ")]".contains(last) || punctuation.contains(last) || visible.hasSuffix("’s") {
             for c in visible {
                 switch c {
@@ -581,8 +595,12 @@ enum ScreenReferenceClassifier {
                 else if c == "]", brackets < 0 { brackets += 1 }
                 else if visible.hasSuffix("’s") { visible.removeLast(2); continue }
                 else if !punctuation.contains(c) { break }
-                // A trailing parent path changes what the URL names.
-                if c == ".", visible.hasSuffix("/..") { return nil }
+                // An ellipsis can hide more digits or part of the repository.
+                if c == "…" { return nil }
+                if c == "." {
+                    dots += 1
+                    if dots > 1 { return nil }
+                }
                 visible.removeLast()
             }
         }
@@ -608,7 +626,7 @@ enum ScreenReferenceClassifier {
         let protected = spans(containers, in: text)
         return project.matches(in: text, range: fullRange(text)).compactMap {
             guard !clippedStart($0.range, in: text as NSString, clipped: startClipped),
-                  !(endClipped && NSMaxRange($0.range) == (text as NSString).length),
+                  !clippedEnd($0.range, in: text as NSString, clipped: endClipped),
                   overlaps($0.range, protected) == nil else { return nil }
             return (text as NSString).substring(with: $0.range)
         }

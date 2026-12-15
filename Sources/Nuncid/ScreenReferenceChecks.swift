@@ -136,7 +136,7 @@ enum ScreenReferenceChecks {
                       "terminal punctuation hid a complete URL")
             }
             for (open, close) in [("`", "`."), ("“", "”"), ("", "’s"), ("**", "**"),
-                                  ("|", "|"), ("", "…"), ("{", "}"), ("«", "»"), ("[link](", ")")] {
+                                  ("|", "|"), ("{", "}"), ("«", "»"), ("[link](", ")")] {
                 check(specs("Read " + open + link + close) == expected, "markup hid a complete URL")
             }
             check(specs(link + "?view=brief#details") == expected, "a query or fragment changed a URL")
@@ -144,7 +144,7 @@ enum ScreenReferenceChecks {
             check(ScreenReferenceClassifier.classify(.init(fragments: [clipped])).flatMap(\.lookupSpecs).isEmpty,
                   "clipped text supplied a sentence boundary")
             for suffix in [".5", "%33", "%2Fmore", ".txt", "@extra", "+1", "-9", "$x", ";suffix", "/../wrong", "=3",
-                           "/..", "/..)", "/...", "/..?x", "/%2E.", "/job/..", "/[", "/..#t"] {
+                           "…", "..", "...", "/..", "/..)", "/...", "/..?x", "/%2E.", "/job/..", "/[", "/..#t"] {
                 check(specs(link + suffix).isEmpty, "a partial URL supplied an identifier")
                 if case .rejected = paste(link + suffix) { continue }
                 failures.append("a partial pasted URL supplied an identifier")
@@ -156,12 +156,18 @@ enum ScreenReferenceChecks {
               specs(runLink + "/job/123.") == [.workflowRun(id: 43, repo: "example/demo")],
               "wrapped PR or job link lost its full identity")
         for damage in ["%35","%2fother","@suffix","+more","$x","ß","=more",";suffix","!x/pull/12",
-                       "/pull/12%33", "/actions/runs/12+1"] {
+                       "/pull/12%33", "/actions/runs/12+1", "…", "..", "..."] {
             check(specs("PR #12 " + origin + damage).isEmpty, "partial repository or broken link supplied nearby scope")
         }
         for unsafe in ["https://github.com.example/example/demo/pull/12.", "https://user@github.com/example/demo/pull/12.",
                        "https://other.invalid/?next=" + pullLink, "https://user@pm.barta.cm/issues/CUSTOM-44."] {
             check(specs(unsafe).isEmpty, "a nested URL or untrusted origin was followed")
+        }
+        for mark in ["…", "..", "..."] {
+            for damaged in ["NUNCID-7" + mark, "PR #12 " + "https://github.com/example/de" + mark,
+                            "NUNCID PR #12" + mark, "gh pr view 12 --repo example/de" + mark] {
+                check(specs(damaged).isEmpty, "truncation supplied a tracker, repository or number")
+            }
         }
         let adjacent = ScreenReferenceClassifier.classify(.init(lines: ["Opened `" + pullLink + "`.", "gh pr checks 12"]))
         check(adjacent.compactMap(\.spec) == Array(repeating: .pullRequest(number: 12, repo: "example/demo"), count: 2),
@@ -169,7 +175,8 @@ enum ScreenReferenceChecks {
         check(specs("PR #12 at " + origin + ".") == specs(pullLink), "repository inherited sentence punctuation")
         let longURL = "https://other.invalid/" + String(repeating: "a", count: 60)
         for text in [longURL + "?next=" + origin + " PR #12", longURL + "?k=NUNCID ticket 42",
-                     "other.invalid/?next=" + pullLink, "other.invalid/?next=(" + pullLink + ")"] {
+                     "other.invalid/?next=" + pullLink, "other.invalid/?next=(" + pullLink + ")",
+                     "other.invalid/?next=[x](" + pullLink + ")", "other.invalid/?next=](" + pullLink + ")"] {
             check(specs(text).isEmpty, "truncating label context exposed part of a URL")
         }
         for text in ["ther.invalid/?next=" + pullLink, "(" + pullLink + ")",
