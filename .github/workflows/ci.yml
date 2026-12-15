@@ -21,7 +21,7 @@ jobs:
         run: ./scripts/test.sh
 
       - name: Exercise the real Sparkle upgrade lifecycle
-        run: python3 scripts/test-update-integration.py
+        run: python3 scripts/test-update-integration.py --build-release
       - name: Render the update-ready menu icon without opening windows
         run: .build/debug/Nuncid --menu-update-icon-probe .build/menu-update-ready.png
       - uses: actions/upload-artifact@v4
