@@ -841,6 +841,7 @@ struct SettingsConfirmation {
             Task { @MainActor in
                 var failures = await ExplorationSession.checkInspectionLifetimes() + HoverCoordinator.checkTimers()
                 failures += MenuBarClickRoutingProbe.checkDispatch()
+                failures += await MenuBarClickRoutingProbe.checkMountedButton()
                 failures += await HoverCoordinator.checkManualPrivacy()
                 failures += await TrackerReadBudget().checkHandoffs()
                 failures += await TicketResolver.checkSharedReads()
