@@ -20,6 +20,7 @@ import Darwin
         session.set(.locked, active: true)
         session.set(.asleep, active: true)
         session.set(.inactive, active: true)
+        let during = session.read
         var captures = 0, titles = 0
         for pause in [ScreenSession.Blocker.asleep, .inactive, .locked] {
             for _ in 0..<400 {
@@ -30,9 +31,23 @@ import Darwin
         }
         let unavailable = ScreenSession(probe: { false })
         unavailable.set(.locked, active: false)
-        guard captures == 0, titles == 0, !before.current, session.available, !unavailable.available else {
+        guard captures == 0, titles == 0, !before.current, !during.current,
+              session.available, !unavailable.available else {
             return ["a notification alone unlocked capture, title sampling or an old read"]
         }
+        let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
+        guard flow.targetActivity == "Detection paused · Screen Recording required" else {
+            return ["armed detection lost the reason for the pause after unlock"]
+        }
+        flow.record(preflightGranted: true, access: .ready)
+        let now = Date()
+        var waiting = MenuBarTargetSelection(now: now, expires: false)
+        _ = waiting.update(position: .zero, eligible: true, now: now)
+        waiting.resetDwell()
+        guard flow.targetActivity == "Detection on · Point at an ID",
+              waiting.update(position: .zero, eligible: true, now: now.addingTimeInterval(60)) == .waiting,
+              waiting.update(position: .zero, eligible: true, now: now.addingTimeInterval(61)) == .scan(.zero)
+        else { return ["armed detection stayed paused or used a pre-lock dwell after unlock"] }
         return []
     }
 

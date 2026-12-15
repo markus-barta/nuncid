@@ -117,7 +117,12 @@ private final class ExplorationMarkerView: NSView {
     private let planner: TicketEvidencePlanner
     private let overlay: OverlayController
     var onStateChange: ((Bool, Bool, String) -> Void)?
-    var onPauseRequested: (() -> Void)?
+    enum Pause: String {
+        case desktop = "Detection paused · Waiting for desktop access"
+        case capture = "Detection paused · Waiting for capture access"
+        case display = "Detection paused · Display unavailable"
+    }
+    var onPauseRequested: ((Pause) -> Void)?
     var onSelectionClaimed: (() -> Void)?
     private(set) var isActive = false
     private(set) var automaticEnabled = false
@@ -172,7 +177,7 @@ private final class ExplorationMarkerView: NSView {
     private func mayContinue(_ read: ScreenSession.Read) -> Bool {
         guard read.current else {
             suspend(clearAnchors: true)
-            onPauseRequested?()
+            onPauseRequested?(.desktop)
             return false
         }
         return true
@@ -182,7 +187,7 @@ private final class ExplorationMarkerView: NSView {
         guard mayContinue(screen.read) else { return }
         let current = Self.currentDisplays()
         guard CGPreflightScreenCaptureAccess(), let first = ExplorationPolicy.orderedDisplays(current, around: point).first else {
-            suspend(clearAnchors: true); onPauseRequested?(); return
+            suspend(clearAnchors: true); onPauseRequested?(current.isEmpty ? .display : .capture); return
         }
         let point = current.contains(where: { $0.frame.contains(point) }) ? point : CGPoint(x: first.content.midX, y: first.content.midY)
         focus = point
@@ -273,7 +278,10 @@ private final class ExplorationMarkerView: NSView {
 #endif
         let currentDisplays = Self.currentDisplays()
         guard CGPreflightScreenCaptureAccess(), !currentDisplays.isEmpty else {
-            if automaticEnabled || !occurrences.isEmpty { suspend(clearAnchors: true); onPauseRequested?() }
+            if automaticEnabled || !occurrences.isEmpty {
+                suspend(clearAnchors: true)
+                onPauseRequested?(currentDisplays.isEmpty ? .display : .capture)
+            }
             return
         }
         if currentDisplays != displays {
@@ -536,7 +544,7 @@ private final class ExplorationMarkerView: NSView {
 
     private func retrySlowRead() {
         guard CGPreflightScreenCaptureAccess() else {
-            suspend(clearAnchors: true); onPauseRequested?(); return
+            suspend(clearAnchors: true); onPauseRequested?(.capture); return
         }
         if let point = scanPointer() { focus = point }
         refresh(useCurrentPointer: false, retried: true)
@@ -546,7 +554,7 @@ private final class ExplorationMarkerView: NSView {
         guard isActive, automaticEnabled else { return }
         displays = Self.currentDisplays()
         guard !displays.isEmpty else {
-            suspend(clearAnchors: true); onPauseRequested?(); return
+            suspend(clearAnchors: true); onPauseRequested?(.display); return
         }
         cancelDiscovery()
         if !occurrences.isEmpty { previousNavigationIDs = visibleJobIDs() }
@@ -591,7 +599,7 @@ private final class ExplorationMarkerView: NSView {
                 readStarted = .now
                 let observation = DeveloperObservation()
                 let windows = ScreenContextGeometry.windows(for: capture)
-                let (started, recognized) = await ocr.recognizeFragments(plan: capture)
+                let (started, recognized) = await ocr.recognizeFragments(plan: capture, read: read)
                 guard !Task.isCancelled, generation == geometryGeneration, mayContinue(read),
                       acceptRead(generation: generation, retried: retried, retry: retrySlowRead) else { return }
                 let captureBounds = capture.appKitRect(forQuartz: capture.rect)

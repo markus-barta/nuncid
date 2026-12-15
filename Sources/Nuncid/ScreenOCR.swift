@@ -189,17 +189,19 @@ actor ScreenOCR {
     }
 
     /// Geometry-preserving API for anchored scan feedback.
-    func recognizeFragments(plan: CapturePlan) -> (started: ContinuousClock.Instant, fragments: [RecognizedTextFragment]) {
+    func recognizeFragments(plan: CapturePlan, read: ScreenSession.Read)
+        -> (started: ContinuousClock.Instant, fragments: [RecognizedTextFragment]) {
         // Timestamp on the OCR actor so queueing cannot use up the next pause.
         let started = ContinuousClock.now
-        return (started, performRecognition(plan: plan, preservingIdentifierGeometry: true))
+        return (started, performRecognition(plan: plan, preservingIdentifierGeometry: true, read: read))
     }
 
     private func performRecognition(
         plan: CapturePlan,
-        preservingIdentifierGeometry: Bool
+        preservingIdentifierGeometry: Bool,
+        read: ScreenSession.Read = ScreenSession.shared.read
     ) -> [RecognizedTextFragment] {
-        guard !Task.isCancelled, let image = ScreenSession.shared.read.sample({
+        guard !Task.isCancelled, let image = read.sample({
             CGWindowListCreateImage(plan.rect, .optionOnScreenOnly, kCGNullWindowID,
                                     [.boundsIgnoreFraming, .bestResolution])
         }) else { return [] }

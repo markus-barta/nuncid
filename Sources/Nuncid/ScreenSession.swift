@@ -19,7 +19,10 @@ final class ScreenSession: @unchecked Sendable {
             if active {
                 blockers.insert(blocker)
                 generation += 1
-            } else { blockers.remove(blocker) }
+            } else if blockers.remove(blocker) != nil {
+                // Reads created during a pause cannot cross its end either.
+                generation += 1
+            }
         }
     }
 

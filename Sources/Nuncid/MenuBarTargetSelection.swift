@@ -23,11 +23,16 @@ struct MenuBarTargetSelection {
 
     init(now: Date, expires: Bool = true) { startedAt = now; self.expires = expires }
 
+    mutating func resetDwell() {
+        anchor = nil
+        stableSince = nil
+    }
+
     mutating func update(position: CGPoint, eligible: Bool, now: Date,
                          clicked: Bool = false, permissionGranted: Bool = true) -> Decision {
         guard !finished else { return .cancelled }
         if !expires, !permissionGranted {
-            anchor = nil; stableSince = nil
+            resetDwell()
             return .waiting
         }
         guard permissionGranted, !expires || now.timeIntervalSince(startedAt) < Self.timeout else {
@@ -35,8 +40,7 @@ struct MenuBarTargetSelection {
             return .cancelled
         }
         guard eligible else {
-            anchor = nil
-            stableSince = nil
+            resetDwell()
             return .waiting
         }
         if clicked {

@@ -43,6 +43,10 @@ import SwiftUI
         }
     }
 
+    var targetActivity: String {
+        captureAllowed ? "Detection on · Point at an ID" : pausedActivity(detectionEnabled: true)
+    }
+
     func pausedActivity(detectionEnabled: Bool) -> String {
         guard detectionEnabled else { return "Detection off" }
         switch access {

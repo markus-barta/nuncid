@@ -169,7 +169,7 @@ enum LookupSourceLifecyclePolicy {
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
         overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         connectNavigation()
-        exploration.onPauseRequested = { [weak self] in self?.pauseScreen() }
+        exploration.onPauseRequested = { [weak self] reason in self?.pauseScreen(reason) }
         overlay.onTogglePin = { [weak self] in self?.togglePinFromOverlay() }
         overlay.onScrollActivityChange = { [weak self] in self?.updatePointerTimer() }
         overlay.onPinStateChange = { [weak self] pinned in
@@ -1631,7 +1631,9 @@ enum LookupSourceLifecyclePolicy {
             if !eligibleDetectionTarget(detectionOrigin) { armDetectionTarget(); return }
         }
         exploration.start(at: detectionOrigin)
-        if !exploration.automaticEnabled { publishDetectionState(activity: "Detection paused · Display unavailable") }
+        if !exploration.automaticEnabled, !screenPaused {
+            publishDetectionState(activity: ExplorationSession.Pause.display.rawValue)
+        }
     }
 
     private func advanceMenuTargetSelection(at position: CGPoint, clicked: Bool = false) -> Bool {
@@ -1691,14 +1693,16 @@ enum LookupSourceLifecyclePolicy {
         if !detection.enabled { performInspectCommand() }
     }
 
-    private func pauseScreen() {
+    private func pauseScreen(_ reason: ExplorationSession.Pause = .desktop) {
         guard !screenPaused else { return }
         screenPaused = true
+        // Never credit time spent locked toward a pending target.
+        menuTargetSelection?.resetDwell()
         if exploration.automaticEnabled || exploration.hasSourceAnchors {
             exploration.suspend(clearAnchors: true)
         }
         updatePointerTimer()
-        if detection.enabled { publishDetectionState(activity: "Detection paused · Waiting for desktop access") }
+        if detection.enabled { publishDetectionState(activity: reason.rawValue) }
     }
 
     private func checkPermission() {
@@ -1714,12 +1718,15 @@ enum LookupSourceLifecyclePolicy {
         }
         let couldDetect = appState?.canDetect == true
         appState?.refreshScreenRecordingAccess()
-        if resuming {
-            updatePointerTimer()
+        if resuming { updatePointerTimer() }
+        let canDetect = appState?.canDetect == true
+        guard resuming || couldDetect != canDetect else { return }
+        if couldDetect && !canDetect { exploration.suspend(clearAnchors: true) }
+        if detection.enabled, menuTargetSelection != nil, let flow = appState?.permissionFlow {
+            publishDetectionState(activity: flow.targetActivity)
+        } else if canDetect {
             resumeDetectionIfAvailable()
-        }
-        if couldDetect, appState?.canDetect != true {
-            exploration.suspend(clearAnchors: true)
+        } else if detection.enabled {
             publishDetectionState(activity: appState?.permissionFlow.pausedActivity(detectionEnabled: detection.enabled)
                 ?? "Detection paused · Screen Recording required")
         }
