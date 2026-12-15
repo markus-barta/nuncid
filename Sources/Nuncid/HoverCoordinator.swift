@@ -174,7 +174,6 @@ enum LookupSourceLifecyclePolicy {
         overlay.configurePermissionGuide(appState.permissionFlow)
         overlay.onClose = { [weak self] in self?.closePinned() }
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
-        overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         connectNavigation()
         exploration.onPauseRequested = { [weak self] reason in self?.pauseScreen(reason) }
         overlay.onTogglePin = { [weak self] in self?.togglePinFromOverlay() }
@@ -194,6 +193,7 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func connectNavigation() {
+        overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         // A pending or verified key can remain in the header without a draft.
         overlay.acceptsEntrySpace = { [weak self] in self?.editState.acceptsSpace == true }
         overlay.onConfirmGitHub = { [weak self] spec in
@@ -1053,6 +1053,60 @@ enum LookupSourceLifecyclePolicy {
         // A refresh can complete after the first digit, before the next
         // keystroke or the number timer. Keep the shown key until confirmed.
         let pin = PinnedTicketContext(project: "SAND", number: 12)
+        pin.persist(defaults: defaults)
+        refresh([sand])
+        overlay.pin()
+        guard overlay.isActive else { return ["missing focus before number pause"] }
+        coordinator.handleInput(.digits("41"))
+        guard let pause = coordinator.editTask else { return ["missing number timer"] }
+        let other = OverlayController()
+        other.showExploration([], status: "Ready", near: center)
+        other.pin()
+        guard other.debugOnProbeDisplay, other.isActive, !overlay.isActive else {
+            other.hide()
+            return ["number test did not transfer focus"]
+        }
+        other.hide()
+        overlay.pin()
+        await pause.value
+        guard pause.isCancelled, coordinator.editTask == nil, overlay.isActive, overlay.debugInput == "SAND-41",
+              overlay.debugKeyHint == .submit, await reads.sent.isEmpty,
+              PinnedTicketContext.load(defaults: defaults) == pin else {
+            return ["focus change submitted or lost the number draft"]
+        }
+        refresh([moved])
+        guard overlay.debugReturn(), overlay.debugReturn(release: true),
+              overlay.debugChoice?.key == "SAND-41", overlay.debugChoice?.highlighted == nil,
+              overlay.debugChoice?.options == [.pma], await reads.sent.isEmpty else {
+            return ["refocused number skipped the original route check"]
+        }
+        coordinator.handleInput(.escape)
+        for pinning in [true, false] {
+            if pinning { overlay.unpin() }
+            refresh([sand, salt])
+            coordinator.handleInput(.letters("salt"))
+            coordinator.commitEditing(automatic: true)
+            coordinator.handleInput(.digits("41"))
+            coordinator.leaveInput()
+            if pinning { coordinator.togglePinFromOverlay() }
+            else { coordinator.toggleDetection(at: center, waitForTarget: true) }
+            guard overlay.debugInput == "SALT-41", overlay.debugKeyHint == .submit,
+                  coordinator.editTask == nil, coordinator.editState.appliedProject == "SALT" else {
+                return ["changing mode detached the number from its project"]
+            }
+            coordinator.handleInput(.digits("2"))
+            guard overlay.debugInput == "SALT-412", overlay.debugReturn(), overlay.debugReturn(release: true),
+                  let submitted = coordinator.editTask, !coordinator.editState.hasInput,
+                  overlay.debugInput == "SALT-412" else { return ["mode change retargeted the next digit or Return"] }
+            coordinator.leaveInput()
+            guard !submitted.isCancelled else { return ["focus change cancelled a submitted number"] }
+            coordinator.resetEditing() // Retire the submitted lookup before yielding.
+            overlay.clearUnconfirmedInput()
+            if !pinning { coordinator.stopDetection() }
+            await submitted.value
+            guard await reads.sent.isEmpty else { return ["mode change ran a cancelled lookup"] }
+        }
+        print("Number pause cancelled on focus loss and kept its draft and route for Return")
         for initial in [[sand], [sand, moved], []] {
             for event in [nil, .submit, .digits("2"), .backspace, .paste("73")] as [PinnedInputEvent?] {
                 pin.persist(defaults: defaults)
@@ -2158,7 +2212,7 @@ enum LookupSourceLifecyclePolicy {
         if requiresAccess && (screenPaused || appState?.canDetect != true) { return }
         detection.toggle(); detectionOrigin = point
         directGeneration += 1
-        resetEditing()
+        prepareForModeChange()
         if !overlay.isVisible { overlay.showExploration([], status: "Detection on · Point at an ID", near: point) }
         if screenPaused || waitForTarget || !eligibleDetectionTarget(point) { armDetectionTarget() }
         else { resumeDetectionIfAvailable() }
@@ -2373,7 +2427,7 @@ enum LookupSourceLifecyclePolicy {
             activity.selected(overlay.selectedLine)
             return
         }
-        if !overlay.hasHostChoice { resetEditing() }
+        if !overlay.hasHostChoice { prepareForModeChange() }
         overlay.pin()
         syncSelectionContext()
         activity.status("Pinned")
@@ -2430,12 +2484,26 @@ enum LookupSourceLifecyclePolicy {
         PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults)
     }
 
+    // Pinning and enabling detection reuse the card. Keep an unfinished
+    // entry paired with its displayed destination until a result replaces it.
+    private func prepareForModeChange() {
+        if overlay.isVisible, editState.hasInput {
+            leaveInput()
+        } else {
+            resetEditing()
+            overlay.clearUnconfirmedInput()
+        }
+    }
+
     private func leaveInput() {
-        // A pending project pause must not create a new continuation
-        // after the card loses focus. Keep the text for explicit Return.
-        if !editState.projectQuery.isEmpty {
-            editTask?.cancel()
+        // While there's still a draft, the task is a typing pause. A
+        // submitted lookup clears the draft before starting its read.
+        if editState.hasInput, let pause = editTask {
+            pause.cancel()
             editTask = nil
+            if let digits = editState.numberBuffer, let draft = previewedNumber {
+                overlay.setInput("\(draft.project)-\(digits)", keyHint: .submit)
+            }
         }
         // Focus ends prefix entry, not an already submitted lookup. Keep its
         // destination until the new ticket is visible or the lookup is reset.
