@@ -1907,7 +1907,8 @@ private struct OverlayRootView: View {
         return action.submit
     }
     func debugChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> Bool {
-        handleChoiceKey(code, modifiers: modifiers)
+        guard viewState.trackerChoice != nil else { return false }
+        return handleSubmitOrChoiceKey(code, modifiers: modifiers)
     }
     func debugReturn(repeated: Bool = false, release: Bool = false) -> Bool {
         guard debugOnProbeDisplay else { return false }
@@ -2122,6 +2123,27 @@ private struct OverlayRootView: View {
               localEvent(releaseEnter) === releaseEnter, localEvent(submit) == nil, choices.isEmpty,
               localEvent(releaseReturn) === releaseReturn, debugChoice?.highlighted == 1, localEvent(submit) == nil,
               choices == [.pma], entries == expected else { return ["picker must own scroll and handle selection once"] }
+        func ignoresModifiedSubmit() -> Bool {
+            let chords: [NSEvent.ModifierFlags] = [.shift, .command, .option, .control, [.shift, .command]]
+            for (press, release) in [(submit, releaseReturn), (enter, releaseEnter)] {
+                for flags in chords {
+                    guard localEvent(release) === release,
+                          let event = key(press.keyCode, press.characters ?? "", flags.union(press.modifierFlags)),
+                          localEvent(event) == nil, localEvent(press) == nil, localEvent(release) === release,
+                          choices == [.pma], entries == expected else { return false }
+                }
+            }
+            return true
+        }
+        setInput("SAMPLE-42")
+        guard ignoresModifiedSubmit(), debugInput == "SAMPLE-42" else { return ["shortcut submitted an ordinary draft"] }
+        setInput("SAMPLE-42", keyHint: .submit)
+        guard ignoresModifiedSubmit(), chooseTracker(for: "SAMPLE-42", options: [.ppm], verified: true, completion: {
+            if let tracker = $0 { choices.append(tracker) }
+        }), localEvent(next) == nil, ignoresModifiedSubmit(), debugChoice?.highlighted == 0,
+              let fnEnter = key(76, "\u{3}", [.function, .numericPad, .capsLock]), localEvent(fnEnter) == nil,
+              choices == [.pma, .ppm], entries == expected else { return ["modified tracker confirmation or Fn-Enter routing"] }
+        print("Modified Return kept drafts and tracker choices pending until a fresh keypad Enter")
         hide()
         guard localEvent(plus) === plus, localEvent(a) === a, localEvent(scroll) === scroll,
               localEvent(paste) === paste, reads == 6, entries == expected else {
@@ -2658,16 +2680,23 @@ private struct OverlayRootView: View {
         return true
     }
 
-    private func handleChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
-        guard let choice = viewState.trackerChoice else { return false }
+    private func handleSubmitOrChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        if code == 36 || code == 76 {
+            // A shortcut is never a confirmation. Keypad Enter and Fn-Return
+            // can carry numericPad or function even without a shortcut.
+            guard modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return true }
+            if let choice = viewState.trackerChoice { choice.submit() }
+            else { onInput?(.submit) }
+            return true
+        }
+        guard viewState.trackerChoice != nil else { return false }
         if !modifiers.intersection([.command, .control, .option]).isEmpty {
             // Let unrelated shortcuts through without invalidating the pending choice.
-            return [36, 76, 51, 117].contains(code)
+            return code == 51 || code == 117
         }
         switch code {
         case 123, 126: viewState.trackerChoice?.move(-1)
         case 124, 125: viewState.trackerChoice?.move(1)
-        case 36, 76: choice.submit()
         case 51, 117, 53: cancelTrackerChoice()
         default: return false
         }
@@ -3008,12 +3037,8 @@ private struct OverlayRootView: View {
         if event.keyCode == 36 || event.keyCode == 76 {
             guard heldSubmitKeys.insert(event.keyCode).inserted, !event.isARepeat else { return nil }
         }
-        if handleChoiceKey(event.keyCode, modifiers: event.modifierFlags) { return nil }
+        if handleSubmitOrChoiceKey(event.keyCode, modifiers: event.modifierFlags) { return nil }
         switch event.keyCode {
-        case 36, 76:
-            if viewState.entry.draft.hint != nil,
-               !event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty { return nil }
-            onInput?(.submit); return nil
         case 51, 117: onInput?(.backspace); return nil
         case 53: onInput?(.escape); return nil
         default: break

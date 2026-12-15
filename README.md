@@ -264,7 +264,7 @@ Both shortcuts are fully configurable. F1 through F20 work without modifiers; re
 | Paste `PHAROS-203`, `#203`, or `203` | Look up a key, or a number in the current project. |
 | Paste a tracker link, a PR/run URL or a scoped GitHub command | Look up one reference on its specified tracker or repository. |
 | ↑ or ↓, then Return | When asked, choose the tracker that should receive the ticket key. You can also click it. |
-| Return | Apply the previewed input. |
+| Return or keypad Enter | Apply the previewed input or confirm a highlighted tracker. Use the key without Shift, Command, Option or Control. |
 | Escape | Cancel a tracker choice or clear active input first. Otherwise turn detection OFF and keep a pinned window. |
 
 Control-click the source label on the current result or use its VoiceOver actions. **Copy Ticket Key** copies a confirmed Paimos key even without a browser endpoint. **Copy Link** uses the configured primary ticket address or a verified GitHub pull request or run URL. The label briefly confirms the copy or reports a failure. Clicking a link normally still opens it.

@@ -1718,6 +1718,7 @@ enum LookupSourceLifecyclePolicy {
         }
         guard overlay.debugChoiceKey(126), overlay.debugChoice?.highlighted == 1,
               overlay.debugChoiceKey(36, modifiers: .command), overlay.debugChoiceKey(76, modifiers: .control),
+              overlay.debugChoiceKey(36, modifiers: .shift), overlay.debugChoiceKey(76, modifiers: .shift),
               overlay.debugChoiceKey(51, modifiers: .option), overlay.debugChoiceKey(117, modifiers: .command),
               overlay.debugChoice?.highlighted == 1, coordinator.editTask == nil, overlay.debugChoiceKey(36), overlay.debugChoice == nil else {
             return ["stale buttons must not interfere with keyboard choice"]
