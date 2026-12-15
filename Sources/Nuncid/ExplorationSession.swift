@@ -165,7 +165,13 @@ private final class ExplorationMarkerView: NSView {
     private var hoveredAnchor: ScanFeedbackAnchorID?
     private var lastHoverPoint: CGPoint?
     private var enteredByMovement = false
-    private var monitor: Any?
+    private var inputGeneration = 0
+    private var removeInputMonitor: (() -> Void)?
+    private var observeInput: (@escaping (NSEvent) -> Void) -> (() -> Void)? = { handler in
+        let events: NSEvent.EventTypeMask = [.scrollWheel, .leftMouseDragged, .leftMouseUp, .keyDown]
+        guard let token = NSEvent.addGlobalMonitorForEvents(matching: events, handler: handler) else { return nil }
+        return { NSEvent.removeMonitor(token) }
+    }
     private var workspaceObservers: [NSObjectProtocol] = []
     private var screenObserver: NSObjectProtocol?
     private var markerAppearanceObserver: NSObjectProtocol?
@@ -213,6 +219,7 @@ private final class ExplorationMarkerView: NSView {
             installObservers()
         }
         automaticEnabled = true
+        installInputMonitor()
         refresh(useCurrentPointer: false)
     }
 
@@ -226,7 +233,7 @@ private final class ExplorationMarkerView: NSView {
         for id in jobs.keys where jobs[id]?.outcome == .resolving { jobs[id]?.outcome = .queued }
         hover = ExplorationHover(); hoveredAnchor = nil
         if clearAnchors { invalidateGeometry() }
-        if !hasSourceAnchors { source = nil }
+        if !hasSourceAnchors { releaseSource() }
         renderMarkers()
     }
 
@@ -244,7 +251,6 @@ private final class ExplorationMarkerView: NSView {
         defer { onStateChange?(false, false, "Ready") }
         guard isActive || presentationHeld else { return }
         isActive = false; automaticEnabled = false; presentationHeld = false
-        source = nil
         manualRequests.removeAll()
         sessionGeneration += 1
         cancelDiscovery()
@@ -255,8 +261,7 @@ private final class ExplorationMarkerView: NSView {
         lastHoverPoint = nil
         hideMarkers()
         markerSurfaces.removeAll(); displays.removeAll()
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
+        releaseSource()
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         workspaceObservers.removeAll()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
@@ -266,6 +271,7 @@ private final class ExplorationMarkerView: NSView {
     }
 
     func externalContentMayMove() {
+        guard automaticEnabled || hasSourceAnchors else { return }
         if displays.contains(where: { $0.frame.contains(NSEvent.mouseLocation) }) { invalidateGeometry() }
     }
 
@@ -275,7 +281,7 @@ private final class ExplorationMarkerView: NSView {
         if !occurrences.isEmpty { previousNavigationIDs = visibleJobIDs() }
         occurrences.removeAll(); tiles = ExplorationScanQueue(); hover = ExplorationHover(); hoveredAnchor = nil
         hideMarkers()
-        if !automaticEnabled { source = nil }
+        if !automaticEnabled { releaseSource() }
         refreshAfter = automaticEnabled ? Date().addingTimeInterval(ExplorationPolicy.settleDuration) : nil
     }
 
@@ -532,6 +538,7 @@ private final class ExplorationMarkerView: NSView {
         workers[id] = nil; manualRequests.remove(id)
         jobs[id] = nil
         occurrences.removeAll { $0.jobID == id }
+        if !automaticEnabled, !hasSourceAnchors { releaseSource() }
         previousNavigationIDs.removeAll { $0 == id }
         if promoted == id { promoted = nil }
         if selected == id {
@@ -1629,7 +1636,67 @@ private final class ExplorationMarkerView: NSView {
             LookupSourceSnapshot.captureCount != titleReads || session.navigationIDs() != ["stable"] {
             failures.append("suspended pin without anchors must keep cached navigation without source queries")
         }
+        // Exercise the real lifecycle with a private event source. No global
+        // registration, permission prompt, key text or posted input.
+        var listeners = 0, installs = 0, peak = 0
+        var send: ((NSEvent) -> Void)?
+        session.observeInput = { _ in nil }
+        session.installInputMonitor()
+        if session.removeInputMonitor != nil { failures.append("a denied monitor remained installed") }
+        session.observeInput = { handler in
+            installs += 1
+            listeners += 1
+            peak = max(peak, listeners)
+            send = handler
+            return { listeners -= 1; send = nil }
+        }
+        session.displays = [ExplorationDisplay(id: 1, frame: .infinite, content: frame, quartzBounds: frame)]
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 0)
+        else { return failures + ["could not create a private marker event"] }
+        var previous: ((NSEvent) -> Void)?
+        for _ in 0..<20 {
+            session.automaticEnabled = true
+            session.installInputMonitor()
+            session.installInputMonitor()
+            let before = session.geometryGeneration
+            previous?(event)
+            if session.geometryGeneration != before { failures.append("late input invalidated a resumed scan") }
+            send?(event)
+            if session.geometryGeneration != before + 1 { failures.append("missed first input after resuming") }
+            previous = send
+            session.suspend()
+            if listeners != 0 { failures.append("quiet pin kept an input monitor") }
+        }
+        session.automaticEnabled = true
+        session.installInputMonitor()
+        session.occurrences = [ExplorationOccurrence(jobID: "stable", anchor: ScanFeedbackAnchor(literal: "NUNCID-77", bounds: sourceBounds), confidence: 1)]
+        session.suspend()
+        if listeners != 1 { failures.append("last marker lost its input monitor") }
+        send?(event)
+        if listeners != 0 || session.hasSourceAnchors { failures.append("last marker did not release its monitor") }
+        // A manual revisit can retire a changed route without an input event.
+        session.automaticEnabled = true
+        session.installInputMonitor()
+        session.source = originalSource
+        for id in ["first", "last"] {
+            session.jobs[id] = ExplorationJob(id: id, literal: id, specs: [], contextReason: "Fixture", outcome: .queued)
+            session.occurrences.append(ExplorationOccurrence(jobID: id, anchor: ScanFeedbackAnchor(literal: id, bounds: sourceBounds), confidence: 1))
+        }
+        session.suspend()
+        session.retireChangedRoute(session.jobs["first"]!)
+        if listeners != 1 || session.source == nil { failures.append("another marker still needs its monitor") }
+        session.retireChangedRoute(session.jobs["last"]!)
+        if listeners != 0 || session.source != nil { failures.append("retired route kept its source or monitor") }
+        session.automaticEnabled = true
+        session.installInputMonitor()
+        session.suspend(clearAnchors: true)
+        if listeners != 0 { failures.append("desktop pause kept a monitor") }
+        session.automaticEnabled = true
+        session.installInputMonitor()
         session.end()
+        if listeners != 0 || peak != 1 || installs != 24 { failures.append("input monitor lifetime or duplicate registration") }
+        if failures.isEmpty { print("Quiet pinned card released its input monitor and resumed once per activation") }
         return failures
     }
 
@@ -1645,19 +1712,25 @@ private final class ExplorationMarkerView: NSView {
     }
 #endif
 
-    private func installObservers() {
-        markerAppearanceObserver = NotificationCenter.default.addObserver(forName: .nuncidMarkerAppearanceDidChange, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.isActive else { return }
-                // Presentation-only: never invalidate OCR geometry or relaunch a lookup.
-                for surface in self.markerSurfaces.values { surface.view.appearancePreferences = MarkerAppearancePreferences.load() }
-            }
-        }
+    // A pin can retain its cached results long after the last source marker
+    // disappears. Only the overlay's own navigation needs input at that point.
+    private func releaseSource() {
+        source = nil
+        guard let remove = removeInputMonitor else { return }
+        removeInputMonitor = nil
+        inputGeneration += 1
+        remove()
+    }
+
+    private func installInputMonitor() {
         // Passive event observation; never inspect keystroke text or swallow
         // events belonging to the source app. Global key observation may be
         // unavailable without existing Accessibility permission.
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel, .leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
-            guard let self else { return }
+        guard removeInputMonitor == nil else { return }
+        inputGeneration += 1
+        let generation = inputGeneration
+        removeInputMonitor = observeInput { [weak self] event in
+            guard let self, generation == inputGeneration, isActive, automaticEnabled || hasSourceAnchors else { return }
             // The popup's monitor owns navigation-before-invalidation when it
             // is visible. Handling the same scroll twice would erase its queue.
             if event.type == .scrollWheel, overlay.isVisible { return }
@@ -1665,6 +1738,16 @@ private final class ExplorationMarkerView: NSView {
             if event.type == .keyDown, event.keyCode == 53 { return }
             guard displays.contains(where: { $0.frame.contains(NSEvent.mouseLocation) }) else { return }
             invalidateGeometry()
+        }
+    }
+
+    private func installObservers() {
+        markerAppearanceObserver = NotificationCenter.default.addObserver(forName: .nuncidMarkerAppearanceDidChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isActive else { return }
+                // Presentation-only: never invalidate OCR geometry or relaunch a lookup.
+                for surface in self.markerSurfaces.values { surface.view.appearancePreferences = MarkerAppearancePreferences.load() }
+            }
         }
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didWakeNotification] {
             workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
