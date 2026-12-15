@@ -95,6 +95,10 @@ jobs:
                   if pane in ("privacy", "trackers"):
                       for state in (("pending", "success", "failure") if pane == "privacy" else ("failure",)):
                           preview(f"{pane}-{state}-{mode}", *args, f"--forget-{state}-probe", "--settings-capture-probe")
+                  if pane == "trackers":
+                      preview(f"trackers-shared-{mode}", *args, "--shared-address-probe", "--settings-capture-probe")
+                      preview(f"trackers-new-{mode}", *args, "--shared-address-probe", "--new-profile-probe",
+                              "--settings-capture-probe")
                   if pane == "developer":
                       preview(f"developer-enabled-{mode}", *args, "-developer.enabled", "YES", "--settings-capture-probe")
           for zoom in ("30", "100"):

@@ -194,6 +194,24 @@ enum TrackerDirectoryChecks {
         for path in ["/p/HNET/HNET-130", "/issues/HNET-130"] {
             check(ScreenReferenceClassifier.classify(.init(lines: ["https://alias.example/team" + path])).flatMap(\.lookupSpecs).isEmpty, "ambiguous primary or alias never dispatches: \(path)")
         }
+        var settings = TrackerSetup(connections: [aliases])
+        settings.name = "ppm"
+        settings.url = "  https://ALIAS.example/team/ "
+        guard let draft = settings.newConnection, let address = draft.endpoints.first else {
+            return failures + ["a deliberate shared address should still be allowed"]
+        }
+        check(settings.otherProfile(for: address, excluding: draft.tracker) == extra.rawValue
+              && settings.otherProfile(for: address, excluding: extra) == nil,
+              "only another profile should trigger the shared address warning")
+        for distinct in ["https://alias.example:8443/team", "https://alias.example/Team", "https://alias.example/other", ""] {
+            check(settings.otherProfile(for: distinct, excluding: .ppm) == nil, "distinct address warned as shared")
+        }
+        check(settings.connections == [aliases] && settings.add(), "only saving may change the draft list")
+        check(settings.otherProfile(for: "https://alias.example:443/team", excluding: extra) == "ppm",
+              "an existing alias must warn about a new primary")
+        settings.remove(draft)
+        check(settings.otherProfile(for: address, excluding: extra) == nil && settings.connections == [aliases],
+              "removing the other profile must retire its warning without touching aliases")
         let encodedPrefix = TrackerConnection(tracker: extra, endpoints: ["https://tickets.example/team%20space/"])
         check(encodedPrefix.destination(key: "HNET-130") == "https://tickets.example/team%20space/p/HNET/HNET-130", "encoded endpoint path prefixes are not double escaped")
         return failures

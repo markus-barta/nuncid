@@ -26,6 +26,11 @@ struct TrackerSetup {
         return TrackerConnection.validated(name: name, endpoints: endpoints)
     }
 
+    func otherProfile(for address: String, excluding tracker: Tracker) -> String? {
+        TrackerDirectory.matchingConnections(forBaseURL: address, in: connections)
+            .first { $0.tracker != tracker }?.id
+    }
+
     mutating func add() -> Bool {
         guard !refreshing, let newConnection else { return false }
         connections.append(newConnection)
@@ -139,6 +144,9 @@ struct TrackerSettingsPage: View {
                 if !setup.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    TrackerConnection.validatedEndpoint(setup.url) == nil {
                     warning(urlHint)
+                } else if let new = setup.newConnection, let address = new.endpoints.first,
+                          let other = setup.otherProfile(for: address, excluding: new.tracker) {
+                    sharedAddressWarning(other)
                 }
                 Text(saveHint).font(.callout).foregroundStyle(.secondary)
             }
@@ -163,6 +171,11 @@ struct TrackerSettingsPage: View {
                         Text(connection.id).font(.headline).lineLimit(1).truncationMode(.middle)
                         Text(connection.endpoints.first ?? "No browser link")
                             .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        if setup.editing != connection.id, connection.endpoints.contains(where: {
+                            setup.otherProfile(for: $0, excluding: connection.tracker) != nil
+                        }) {
+                            warning("Shared address. Expand to review.")
+                        }
                     }
                     Spacer()
                     Text(count == 1 ? "1 cached project" : "\(count) cached projects")
@@ -177,7 +190,7 @@ struct TrackerSettingsPage: View {
         let candidate = connection.addingEndpoint(draft)
         return VStack(alignment: .leading, spacing: 10) {
             Divider()
-            Text("Tickets open at the primary URL. Nuncid recognizes all listed links on screen. The local profile chooses the API server.")
+            Text("Tickets open at the primary URL. Links must match exactly one profile. Your local profile chooses the API server.")
                 .font(.callout).foregroundStyle(.secondary)
             ForEach(Array(connection.endpoints.enumerated()), id: \.offset) { index, endpoint in
                 HStack {
@@ -196,6 +209,9 @@ struct TrackerSettingsPage: View {
                     .help("Remove endpoint")
                     .accessibilityLabel("Remove endpoint \(endpoint)")
                 }
+                if let other = setup.otherProfile(for: endpoint, excluding: connection.tracker) {
+                    sharedAddressWarning(other)
+                }
             }
             HStack {
                 TextField("New HTTPS browser endpoint", text: Binding(
@@ -211,6 +227,9 @@ struct TrackerSettingsPage: View {
             }
             if !draft.isEmpty, candidate == nil {
                 warning(TrackerConnection.validatedEndpoint(draft) == nil ? urlHint : "This address is already listed.")
+            } else if let address = candidate?.endpoints.last,
+                      let other = setup.otherProfile(for: address, excluding: connection.tracker) {
+                sharedAddressWarning(other)
             }
             Text(saveHint).font(.callout).foregroundStyle(.secondary)
             Button("Remove from Nuncid…", role: .destructive) { removing = connection }
@@ -218,6 +237,10 @@ struct TrackerSettingsPage: View {
         }
         .padding(.top, 10)
         .disabled(setup.refreshing)
+    }
+
+    private func sharedAddressWarning(_ profile: String) -> some View {
+        warning("Also listed on \(profile). To look up tickets by link, keep this address on just one profile.")
     }
 
     private func warning(_ message: String) -> some View {
