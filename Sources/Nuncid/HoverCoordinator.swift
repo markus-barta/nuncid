@@ -1040,7 +1040,7 @@ enum LookupSourceLifecyclePolicy {
             var sent: [CandidateSpec] = []
             func read(_ spec: CandidateSpec) -> TicketLine? {
                 sent.append(spec)
-                guard case let .issue(tracker, key) = spec else { return nil }
+                guard case let .issue(tracker, key) = spec, !key.hasPrefix("MISSING-") else { return nil }
                 return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
             }
         }
@@ -1648,6 +1648,38 @@ enum LookupSourceLifecyclePolicy {
                 return ["a retired saved-ticket choice triggered a read or a retry"]
             }
         }
+        // A miss on a different project keeps the pin. Going back
+        // through that miss must still check the pin's original owner.
+        for (index, move) in moves.enumerated() {
+            let (origin, destination, legacy) = move
+            let miss = ProjectDescriptor(key: "MISSING", name: "Missing", aliases: [], tracker: origin.tracker)
+            for typing in [false, true] {
+                coordinator.closePinned()
+                let number = 810 + 2 * index + (typing ? 1 : 0)
+                let saved = PinnedTicketContext(project: "SAND", number: number)
+                saved.persist(defaults: defaults, verifiedBy: origin.tracker)
+                if legacy { defaults.set(destination.tracker.rawValue, forKey: "lastSeenTracker") }
+                refresh([destination, miss])
+                coordinator.performManualLookup()
+                let before = await reads.sent
+                coordinator.cycleProject(1)
+                await coordinator.editTask?.value
+                let expected = before + [.issue(tracker: origin.tracker, key: "MISSING-\(number)")]
+                guard overlay.missedIssue?.project == miss.key, overlay.missedIssue?.number == number,
+                      PinnedTicketContext.load(defaults: defaults) == saved, await reads.sent == expected else {
+                    return ["missing project detour did not preserve the pin"]
+                }
+                if typing { coordinator.handleInput(.letters("sand")); coordinator.handleInput(.submit) }
+                else { coordinator.cycleProject(-1) }
+                await coordinator.editTask?.value
+                guard let back = overlay.debugChoice, back.key == "SAND-\(number)", back.options == [destination.tracker],
+                      back.previousTracker == (legacy ? nil : origin.tracker), back.highlighted == nil,
+                      coordinator.editTask == nil, await reads.sent == expected, overlay.cancelTrackerChoice() else {
+                    return ["returning from a miss silently changed the saved tracker for \(number)"]
+                }
+            }
+        }
+        print("Saved tracker survived a miss and a return by project arrow or name in both directions")
         coordinator.closePinned()
         refresh([sand])
         coordinator.performManualLookup()
@@ -2991,8 +3023,9 @@ enum LookupSourceLifecyclePolicy {
     // Previous ownership can only require a choice. It never picks an
     // owner for a shared project or overrides a visible ticket or miss.
     private func priorOwner(for project: String, reusingContext: Bool) -> (tracker: Tracker?, confirm: Bool) {
-        if let miss = overlay.missedIssue {
-            return miss.project == project ? (miss.tracker, miss.tracker == nil) : (nil, false)
+        // A miss only supersedes the pin for the project it names.
+        if let miss = overlay.missedIssue, miss.project == project {
+            return (miss.tracker, miss.tracker == nil)
         }
         guard reusingContext, !inGitHubContext else { return (nil, false) }
         if overlay.selectedLine != nil { return (continuingTracker(for: project), false) }
