@@ -22,6 +22,19 @@ struct ReleaseNote: Identifiable, Equatable {
 enum ReleaseHistory {
     static let notes: [ReleaseNote] = [
         ReleaseNote(
+            version: "261215070856.0.0",
+            isoDate: "2026-12-15",
+            date: "15 December 2026",
+            theme: "Manual lookup",
+            headline: "Look up a ticket with detection off.",
+            intro: "Right-click the menu icon and choose Look Up a Ticket… to type a key or paste a link. You can open the card without Screen Recording access.",
+            items: [
+                ReleaseNoteItem(label: "Copy a reference", detail: "Control-click the source to copy a ticket key or link. VoiceOver offers the same actions."),
+                ReleaseNoteItem(label: "Keyboard zoom", detail: "With the card focused, press ⌘+ or ⌘− to zoom and ⌘0 to reset.")
+            ],
+            versionScheme: .calVer3
+        ),
+        ReleaseNote(
             version: "261214224722.0.0",
             isoDate: "2026-12-14",
             date: "14 December 2026",

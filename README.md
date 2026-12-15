@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/screenshots/hero-261214224722.0.0.png" alt="Nuncid — point at a ticket and know what matters" width="100%">
+  <img src="docs/screenshots/hero-261215070856.0.0.png" alt="Nuncid — point at a ticket and know what matters" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/markus-barta/nuncid/releases/latest"><img src="https://img.shields.io/badge/release-261214224722.0.0-0A84FF?style=flat-square" alt="Latest release 261214224722.0.0"></a>
+  <a href="https://github.com/markus-barta/nuncid/releases/latest"><img src="https://img.shields.io/badge/release-261215070856.0.0-0A84FF?style=flat-square" alt="Latest release 261215070856.0.0"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-111827?style=flat-square&logo=apple" alt="macOS 13 or newer">
   <img src="https://img.shields.io/badge/Swift-5.10-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10">
   <img src="https://img.shields.io/badge/OCR-local-22C55E?style=flat-square" alt="Local OCR">
@@ -26,10 +26,10 @@
 
 ## Look once. Keep moving.
 
-Click Nuncid or use the activation shortcut to toggle **detection ON/OFF**. ON immediately opens an inspection window and keeps it visible. Apple Vision discovers ticket references progressively outward from the pointer, then scans the other awake displays one by one. Each display keeps its own correctly positioned markers; references to the same ticket share a lookup. Nearby candidates resolve first through your existing Paimos and GitHub sessions; hovering prioritizes a pending ID and opens its cached card. OFF stops automatic discovery and reads.
+Click Nuncid or use the activation shortcut to toggle **detection ON/OFF**. ON immediately opens an inspection window and keeps it visible. Apple Vision discovers ticket references progressively outward from the pointer, then scans the other awake displays one by one. Each display keeps its own markers. References to the same ticket share a lookup when they have the same destination. Nuncid checks nearby candidates first through your existing Paimos and GitHub sessions. Hovering prioritizes a pending ID and opens its cached card. Turning detection off stops scans and automatic ticket lookups. You can still look up a key by hand.
 
 <p align="center">
-  <img src="docs/screenshots/workflow-261214224722.0.0.png" alt="Nuncid keeps the current ticket fixed between previous and next results" width="100%">
+  <img src="docs/screenshots/workflow-261215070856.0.0.png" alt="Nuncid keeps the current ticket fixed between previous and next results" width="100%">
 </p>
 
 | Invoke anywhere | Keep context nearby | Navigate without friction |
@@ -53,7 +53,7 @@ Pinned and unpinned windows have exactly the same header and controls. Close is 
 The active source remains emphasized for as long as its card is visible. All candidates are marked during exploration—there is no pinned-only visibility switch. A pending selection shows “Checking…” rather than inventing ticket content.
 
 <p align="center">
-  <img src="docs/screenshots/lookup-highlight-261214224722.0.0.png" alt="Three badge-free detection styles: gray dashes, dark-gray diagonal, and green fill" width="100%">
+  <img src="docs/screenshots/lookup-highlight-261215070856.0.0.png" alt="Three badge-free detection styles: gray dashes, dark-gray diagonal, and green fill" width="100%">
 </p>
 
 Markers ignore mouse input, do not animate, and remain excluded from screen capture. Source scrolling or Space changes invalidate stale coordinates immediately. After a short settling delay, Nuncid rediscovers visible IDs and reanchors their markers while keeping the card and cached results. **Refresh when the source window changes** in Detection settings is off by default, including after upgrades: changing terminal/TUI window titles no longer repeatedly restart discovery. Enable it to rescan on source-window changes, or toggle detection off and on for a fresh scan. Off-screen IDs lose only their outline after refresh.
@@ -64,14 +64,14 @@ Markers ignore mouse input, do not animate, and remain excluded from screen capt
 
 **Can’t see the menu icon?** If Nuncid is running, open it again from Spotlight or Finder to bring Settings forward. The first launch stays quiet.
 
-Left-click the menu icon to **turn detection ON**: the window appears immediately, then scanning waits until you leave the menu bar and pause over content for 0.35 seconds or click it. Menu-bar numbers never become the target, and the wait does not expire. A second left-click turns detection OFF. Right-click still opens the menu without changing detection. Target clicks pass through, so hover over links you do not want to activate. The shortcut uses the same toggle and starts at the pointer when it is over eligible content.
+Left-click the menu icon to **turn detection ON**. The window appears immediately. Scanning starts when you leave the menu bar and pause over content for 0.35 seconds or click it. Menu-bar numbers never become the target, and the wait does not expire. A second left-click turns detection OFF. Right-click still opens the menu without changing detection. A click or partial hover from before a permission or desktop pause cannot select a target after the pause. Target clicks pass through, so hover over links you do not want to activate. The shortcut uses the same toggle and starts at the pointer when it is over eligible content.
 
 Detection settings expose the shortcut, **hover delay (default 100 ms, 0–500 ms)** and **parallel lookups (default 3, 1–5)**. Upgrades keep your shortcuts and unrelated preferences. A legacy Off setting disables the shortcut once on upgrade. **Restore Detection Defaults** resets the shortcut, hover delay, parallel lookups and window refresh. It leaves detection on or off as you chose and keeps your pinned card open. Close stops detection and closes even a pinned window. Escape clears active text entry first; otherwise it turns detection OFF while respecting pin. Typing, scrolling, no-match results and completed discovery never disable detection. Detection pauses when you lock the Mac, switch users, put the displays to sleep or lose capture permission. If you left detection on, it scans the visible desktop again once access returns. App launch starts OFF. Settings apply immediately, and appearance previews use only local sample data.
 
 **Detection Frames** settings configure each state's outline color/opacity and fill color/opacity. Strike-through is available **only for no-match results**, with its own on/off toggle, color, and opacity. Pending/checking and verified matches never have a diagonal, even if older saved settings enabled one. Changes update visible markers immediately—without OCR or tracker requests. A local preview shows normal/selected frames; reset one state or all marker styles without resetting other preferences.
 
 <p align="center">
-  <img src="docs/screenshots/settings-markers-261214224722.0.0.png" alt="Detection frame colors, opacity, and independent diagonal strike-through settings" width="100%">
+  <img src="docs/screenshots/settings-markers-261215070856.0.0.png" alt="Detection frame colors, opacity, and independent diagonal strike-through settings" width="100%">
 </p>
 
 | Idle | Exploring | Ticket found |
@@ -79,7 +79,7 @@ Detection settings expose the shortcut, **hover delay (default 100 ms, 0–500 m
 | <img src="docs/screenshots/menu-hover-off-0.3.2.png" alt="Dimmed Nuncid menu bar icon: hover is off" width="40"> | <img src="docs/screenshots/menu-hover-on-0.3.2.png" alt="Filled viewfinder menu bar icon: hover is on" width="40"> | <img src="docs/screenshots/menu-ticket-found-0.3.2.png" alt="Checkmark menu bar icon: ticket found" width="40"> |
 
 <p align="center">
-  <img src="docs/screenshots/settings-showcase-261214224722.0.0.png" alt="Nuncid activation and spatial card appearance settings" width="100%">
+  <img src="docs/screenshots/settings-showcase-261215070856.0.0.png" alt="Nuncid activation and spatial card appearance settings" width="100%">
 </p>
 
 The card keeps the adjacent ticket IDs visible when available, even in a short window. Choose a text size, density and surface in **Settings → Appearance**. These preferences define the **100% baseline**.
@@ -89,8 +89,8 @@ Move the pointer into the window to reveal the top grip and zoom controls. Drag 
 If scaling would shrink neighboring IDs below 10 points, Nuncid switches to a native-size summary. It keeps the previous and next IDs, current ticket key, title and source link visible. Hover over the ticket or use VoiceOver to read its full title, details and metadata.
 
 <p align="center">
-  <img src="docs/screenshots/inspection-zoom30-261214224722.0.0.png" alt="Inspection window at 30% zoom with ticket results below a native-size header" width="28%">
-  <img src="docs/screenshots/inspection-zoom300-261214224722.0.0.png" alt="300% zoom with the card scaled to fit the display" width="68%">
+  <img src="docs/screenshots/inspection-zoom30-261215070856.0.0.png" alt="Inspection window at 30% zoom with ticket results below a native-size header" width="28%">
+  <img src="docs/screenshots/inspection-zoom300-261215070856.0.0.png" alt="300% zoom with the card scaled to fit the display" width="68%">
 </p>
 
 ## Screen Recording setup
@@ -109,8 +109,8 @@ restart; settings and the installed app identity are preserved. A failed restart
 preparation leaves the current app open with an explanation.
 
 <p align="center">
-  <img src="docs/screenshots/permission-guide-261214224722.0.0.png" alt="Three steps to enable Screen Recording: open settings, drag Nuncid, restart" width="65%">
-  <img src="docs/screenshots/permission-helper-261214224722.0.0.png" alt="Compact Nuncid app drag source beside System Settings" width="33%">
+  <img src="docs/screenshots/permission-guide-261215070856.0.0.png" alt="Three steps to enable Screen Recording: open settings, drag Nuncid, restart" width="65%">
+  <img src="docs/screenshots/permission-helper-261215070856.0.0.png" alt="Compact Nuncid app drag source beside System Settings" width="33%">
 </p>
 
 ## Quiet updates
@@ -129,7 +129,7 @@ self-updating is unavailable. Install the packaged app into Applications to use 
 The app’s **Version History** explains each release in concise, positive human language. Open it from the menu, About window, or by clicking the version in Settings; your running version is always highlighted.
 
 <p align="center">
-  <img src="docs/screenshots/version-history-261214224722.0.0.png" alt="Nuncid Version History with the current release highlighted and benefit-led notes" width="100%">
+  <img src="docs/screenshots/version-history-261215070856.0.0.png" alt="Nuncid Version History with the current release highlighted and benefit-led notes" width="100%">
 </p>
 
 ## Smarter resolution, fewer wrong guesses
@@ -165,7 +165,7 @@ and PRs after 15 minutes. Reading a cached card keeps its original expiry.
 Leaving the pointer still does not poll for updates.
 
 <p align="center">
-  <img src="docs/screenshots/workflow-run-261214224722.0.0.png" alt="GitHub workflow run summary with status, branch, commit, duration and link" width="70%">
+  <img src="docs/screenshots/workflow-run-261215070856.0.0.png" alt="GitHub workflow run summary with status, branch, commit, duration and link" width="70%">
 </p>
 
 Automatic discovery no longer uses global project history to turn unrelated numbers into tickets. Intentional pinned number/project entry remains available separately, and Nuncid never fabricates a “maybe” result.
@@ -178,8 +178,8 @@ Automatic discovery no longer uses global project history to turn unrelated numb
 - Move the popup by dragging the detection label or empty space in its top header. Pin, close, navigation and zoom controls remain clickable.
 - Explicit GitHub pull-request URLs route directly to their repository, and one unique URL covers the other mentions of that pull request in the same window. Nuncid checks the returned repository and number before showing a match. After a repository transfer or rename, use the current URL.
 - Bare numbers need attached reference evidence and a unique local scope; ordinary numbers receive no marker and no lookup.
-- GitHub lookups are limited to configured repositories or an explicit `github.com` URL. Ordinary OCR paths never become network targets.
-- Direct entry remembers the project and number after a verified match. On a new card or after **Forget Titles & Context**, enter a complete key or choose a project first. A number alone never selects a default project. If the project has no known owner, confirm a tracker before sending the number. You can also choose a project before entering a number. After a miss, the card keeps the attempted key temporarily so you can correct the number or try another project. If the next number would go to a different tracker, Nuncid asks you to confirm. Closing the card leaves your last confirmed selection intact.
+- For GitHub lookups, Nuncid identifies one repository from a known project, a repository reference, a `github.com` URL, or an explicit `--repo` or `-R` option. An arbitrary file path cannot supply a repository.
+- Direct entry remembers the project and number after a verified match. On a new card or after **Forget Titles & Context**, enter a complete key or choose a project first. A number alone never selects a default project. If the project has no known owner, confirm a tracker before sending the number. On an empty card, scrolling and disabled navigation arrows leave your draft intact. After a miss, the card keeps the attempted key temporarily so you can correct the number or try another project. If the next number would go to a different tracker, Nuncid asks you to confirm. Closing the card leaves your last confirmed selection intact.
 - If a manual lookup fails, choose **Retry** to check the same tracker and key or the same GitHub repository and pull request or run immediately. Retry skips only that destination’s cached miss. Typing a new key, leaving the failed result or changing trackers retires the button.
 
 ## Private by construction
