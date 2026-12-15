@@ -392,6 +392,8 @@ enum AutomatedWindowProbe {
     func debugPinFooterProbe(near: CGPoint) -> String { coordinator.debugPinFooterProbe(near: near) }
 #endif
 
+    static let manualLookupTitle = "Look Up a Ticket…"
+
     func performManualLookup() {
         coordinator.performManualLookup()
     }
@@ -1221,6 +1223,16 @@ struct SettingsView: View {
             .padding(.horizontal, 10)
 
             Spacer()
+            if !state.hoverScanningEnabled {
+                Button(action: state.performManualLookup) {
+                    Label(AppState.manualLookupTitle, systemImage: "magnifyingglass")
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                }
+                .help("Type a key or paste a link without scanning your screen.")
+                .accessibilityIdentifier("settings.manualLookup")
+                .padding(.horizontal, 12)
+            }
             let installed = state.updater.installedRelease
             Button { state.openVersionHistory() } label: {
                 Label {
@@ -1353,7 +1365,9 @@ struct SettingsView: View {
     private var pinnedPage: some View {
         SettingsPage(title: "Pinned Card", subtitle: "Keep a result on screen and navigate without leaving your work.") {
             SettingsCard(padding: 0) {
-                shortcutRow(icon: "pin.fill", title: "Pin inspection", subtitle: "Open, focus, or unpin the inspection window.", hotKey: $state.pinHotKey, forbidden: state.inspectHotKey)
+                shortcutRow(icon: "pin.fill", title: "Pin inspection",
+                            subtitle: "Pin, focus or unpin. With no card open, this starts detection or opens Screen Recording setup.",
+                            hotKey: $state.pinHotKey, forbidden: state.inspectHotKey)
             }
             settingsFeedback
             SettingsCard {

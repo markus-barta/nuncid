@@ -22,6 +22,24 @@ import SwiftUI
             fputs("self-test failed: repeated reopen replaced Settings\n", stderr)
             Darwin.exit(1)
         }
+        // Use the real SwiftUI action in our own window. No system events
+        // or Accessibility permission are needed to inspect this process.
+        let restore = state.popupInteractionPreferences.restorePinned
+        guard await waitForWindow({ lookupButton(in: reopened) != nil }),
+              let lookup = lookupButton(in: reopened), lookup.accessibilityPerformPress(),
+              await waitForWindow({ state.explorationDebugSnapshot()["manualLookupFocused"] as? Bool == true }) else {
+            fputs("self-test failed: Settings did not open a focused manual card\n", stderr)
+            Darwin.exit(1)
+        }
+        let report = state.explorationDebugSnapshot()
+        guard report["detectionEnabled"] as? Bool == false, report["active"] as? Bool == false,
+              report["workers"] as? Int == 0, report["remainingTiles"] as? Int == 0,
+              state.popupInteractionPreferences.restorePinned == restore, reopened.isVisible else {
+            fputs("self-test failed: manual lookup from Settings changed detection, a pin or Settings\n", stderr)
+            Darwin.exit(1)
+        }
+        state.checkProbeIsolation()
+        state.finishManualProbe()
         // A local probe must not animate a window to another display's Dock.
         if NuncidWindowPlacement.probeScreen == nil {
             reopened.miniaturize(nil)
@@ -63,6 +81,15 @@ import SwiftUI
         window.close()
         print("Nuncid settings startup and reopen checks passed")
         Darwin.exit(0)
+    }
+
+    private static func lookupButton(in element: NSAccessibilityProtocol) -> NSAccessibilityProtocol? {
+        if element.accessibilityRole() == .button,
+           element.accessibilityIdentifier() == "settings.manualLookup" { return element }
+        for case let child as NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
+            if let button = lookupButton(in: child) { return button }
+        }
+        return nil
     }
 
     private static func settingsWindows() -> [NSWindow] {

@@ -190,7 +190,7 @@ enum MenuBarClickRouter {
         menu.addItem(.separator())
 
         if !state.hoverScanningEnabled {
-            addActionItem("Look Up a Ticket…", to: menu) { [weak state] in state?.performManualLookup() }
+            addActionItem(AppState.manualLookupTitle, to: menu) { [weak state] in state?.performManualLookup() }
         }
         if !state.canDetect {
             addActionItem(state.permissionFlow.menuActionTitle, to: menu) { [weak state] in state?.requestScreenRecording() }
