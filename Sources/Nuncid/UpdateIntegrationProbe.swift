@@ -25,6 +25,8 @@ import Combine
         let driver = AppUpdater(startingUpdater: false)
         updater = driver
         let expectsFailure = Bundle.main.object(forInfoDictionaryKey: "NuncidProbeExpectsFailure") as? Bool == true
+        let menu = NSMenu()
+        menu.addItem(MenuBarActionTarget.updateItem(.check, driver: driver))
         observation = driver.$state.sink { state in
             if state == .ready {
                 record("ready;waiting-for-user")
@@ -33,7 +35,17 @@ import Combine
                           Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "1" else {
                         record("unexpected-install-or-window"); Darwin.exit(1)
                     }
-                    driver.performAction()
+                    guard let restart = driver.presentation.action, case .restart = restart else {
+                        record("missing-restart"); Darwin.exit(1)
+                    }
+                    menu.performActionForItem(at: 0)
+                    guard driver.state == .ready, driver.canAct, menu.items[0].title == restart.title,
+                          menu.items[0].isEnabled == false,
+                          !driver.performAction(.restart(version: "different", sequence: 9999)) else {
+                        record("stale-click-changed-installation"); Darwin.exit(1)
+                    }
+                    menu.addItem(MenuBarActionTarget.updateItem(restart, driver: driver))
+                    menu.performActionForItem(at: 1)
                 }
             } else if state == .failed || state == .checkFailed {
                 let correctRejection = expectsFailure && driver.lastFailureWasValidation

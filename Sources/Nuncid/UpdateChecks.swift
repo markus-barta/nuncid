@@ -120,6 +120,8 @@ import Sparkle
         driver.automaticallyDownloads = false
         expect(!AppUpdater(startingUpdater: false, defaults: defaults).automaticallyDownloads, "setting survives restart")
         expect(defaults.string(forKey: "unrelated.preference") == "preserved", "update preference preserves other settings")
+        let release = ReleaseIdentity(rawVersion: version, scheme: .calVer3, sequence: 33)!
+        driver.noteCandidate(release)
         driver.showDownloadInitiated(cancellation: {})
         expect(driver.state == .downloading && !driver.canAct, "download is not ready")
         driver.showDownloadDidStartExtractingUpdate()
@@ -127,10 +129,22 @@ import Sparkle
         var installs = 0
         driver.showReady(toInstallAndRelaunch: { if $0 == .install { installs += 1 } })
         expect(driver.state == .ready && driver.canAct && installs == 0, "verified update waits for the user")
-        expect(driver.presentation.action == "Restart to Update", "short menu title")
-        driver.performAction()
-        expect(installs == 1 && driver.state == .installing, "menu action installs once")
-        driver.performAction()
+        let restart = UpdatePresentation.Action.restart(version: version, sequence: 33)
+        expect(driver.presentation.action == restart && restart.title == "Restart to Update (Release 33)", "staged target in menu")
+        let stale: [UpdatePresentation.Action] = [.check, .retryCheck, .retryDownload,
+            .restart(version: installed.rawVersion, sequence: 32), .restart(version: version, sequence: 32)]
+        for action in stale {
+            expect(!driver.performAction(action) && driver.state == .ready && driver.canAct && installs == 0,
+                   "stale update action changed the staged installation")
+        }
+        let changed = ReleaseIdentity(rawVersion: version, scheme: .calVer3, sequence: 34)!
+        driver.noteCandidate(changed)
+        expect(!driver.canAct && !driver.performAction(restart)
+               && !driver.performAction(.restart(version: version, sequence: 34)) && installs == 0,
+               "a new feed candidate cannot take over an older installation callback")
+        driver.noteCandidate(release)
+        expect(driver.performAction(restart) && installs == 1 && driver.state == .installing, "menu action installs once")
+        driver.performAction(restart)
         expect(installs == 1, "double click cannot restart twice")
         var acknowledged = false
         driver.showUpdaterError(NSError(domain: "test", code: 1), acknowledgement: { acknowledged = true })
@@ -153,6 +167,7 @@ import Sparkle
         offlineDriver.showUserInitiatedUpdateCheck(cancellation: {})
         expect(offlineDriver.presentation.detail == nil && offlineDriver.presentation.action == nil,
                "a retry hides the previous error and action")
+        offlineDriver.noteCandidate(release)
         offlineDriver.showReady(toInstallAndRelaunch: { _ in installs += 1 })
         offlineDriver.fail(NSError(domain: SUSparkleErrorDomain, code: Int(SUError.appcastError.rawValue)))
         expect(offlineDriver.state == .ready && offlineDriver.canAct, "feed failure preserves verified staged update")

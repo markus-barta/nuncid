@@ -44,37 +44,56 @@ enum DownloadUpdateState: Equatable {
 /// One source for status and actions. A persisted attempt says nothing about
 /// its outcome. Only the live updater may report a current or verified build.
 struct UpdatePresentation {
+    enum Action: Hashable {
+        case check, retryCheck, retryDownload
+        case restart(version: String, sequence: Int)
+
+        var title: String {
+            switch self {
+            case .check: return "Check for Updates…"
+            case .retryCheck: return "Retry Update Check"
+            case .retryDownload: return "Retry Update"
+            case let .restart(_, sequence):
+                return "Restart to Update (Release \(sequence))"
+            }
+        }
+    }
+
     let status: String
     let lastAttempt: String?
     var version: String?
-    var action: String?
+    var action: Action?
     var detail: String?
 
-    init(_ state: DownloadUpdateState, latestVersion: String? = nil, lastCheck: Date? = nil,
+    init(_ state: DownloadUpdateState, latestVersion: String? = nil, sequence: Int? = nil, lastCheck: Date? = nil,
          unavailableDetail: String = "") {
         lastAttempt = lastCheck.map { "Last check attempt · " + $0.formatted(date: .abbreviated, time: .shortened) }
         switch state {
         case .idle:
             status = lastAttempt ?? "No update check recorded"
-            action = "Check for Updates…"
+            action = .check
         case .checking: status = "Checking for updates…"
         case .downloading: status = "Downloading"
         case .verifying: status = "Verifying"
         case .ready:
             status = "Ready to install"
-            detail = "The update is verified. Restart now or install when you quit Nuncid."
-            action = "Restart to Update"
+            if let latestVersion, !latestVersion.isEmpty, let sequence {
+                detail = "The update is verified. Restart now or install when you quit Nuncid."
+                action = .restart(version: latestVersion, sequence: sequence)
+            } else {
+                detail = "The update will install when you quit Nuncid."
+            }
         case .installing: status = "Restarting to install"
         case .current:
             status = "Nuncid is up to date"
-            action = "Check for Updates…"
+            action = .check
         case .checkFailed:
             status = "Update check failed"
             detail = "Try again later. Your installed version is unchanged."
-            action = "Retry Update Check"
+            action = .retryCheck
         case .failed:
             status = "Update failed"
-            action = "Retry Update"
+            action = .retryDownload
         case .unavailable:
             let reason = unavailableDetail.trimmingCharacters(in: .whitespacesAndNewlines)
             status = reason.isEmpty ? "Updates unavailable" : reason
@@ -135,12 +154,18 @@ enum SignedUpdatePolicy {
 /// driver provides menu/settings UI only; background work never creates windows.
 @MainActor final class AppUpdater: NSObject, ObservableObject, SPUUserDriver, SPUUpdaterDelegate {
     @Published private(set) var state: DownloadUpdateState = .idle
-    private(set) var latestScheme: VersionScheme?
-    @Published private(set) var latestVersion: String?
+    // A feed refresh can select another release while a previous one
+    // remains staged. Only an installation callback can promote it.
+    @Published private var candidate: ReleaseIdentity? {
+        didSet { if candidate != oldValue { requestedRestart = nil } }
+    }
+    private var staged: ReleaseIdentity?
+    private var displayed: ReleaseIdentity? { state == .ready ? staged : candidate }
+    var latestScheme: VersionScheme? { displayed?.scheme }
     private var unavailableDetail = ""
 
     var presentation: UpdatePresentation {
-        UpdatePresentation(state, latestVersion: latestVersion, lastCheck: lastCheck,
+        UpdatePresentation(state, latestVersion: displayed?.rawVersion, sequence: displayed?.sequence, lastCheck: lastCheck,
                            unavailableDetail: unavailableDetail)
     }
 
@@ -176,7 +201,7 @@ enum SignedUpdatePolicy {
     private var updater: SPUUpdater?
     private var developTimer: Timer?
     private var installReply: ((SPUUserUpdateChoice) -> Void)?
-    private var restartRequested = false
+    @Published private var requestedRestart: ReleaseIdentity?
     private var userRequestedCheck = false
     private(set) var lastFailureWasValidation = false
     private(set) var lastFailureCodes: [String] = []
@@ -218,7 +243,11 @@ enum SignedUpdatePolicy {
 #endif
         return updater != nil
     }
-    var canAct: Bool { (available || installReply != nil) && !state.busy }
+    var canAct: Bool {
+        guard !state.busy, requestedRestart == nil else { return false }
+        if state == .ready { return staged != nil && staged == candidate && (installReply != nil || available) }
+        return available
+    }
 
     init(startingUpdater: Bool = true, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -231,9 +260,10 @@ enum SignedUpdatePolicy {
 #if DEBUG
         if CommandLine.arguments.contains("--settings-updates-probe") {
             settingsPreview = true
-            state = .ready
-            latestScheme = NuncidBrand.versionScheme
-            latestVersion = NuncidBrand.version
+            candidate = NuncidBrand.versionScheme.flatMap {
+                ReleaseIdentity(rawVersion: NuncidBrand.version, scheme: $0, sequence: NuncidBrand.releaseSequence)
+            }
+            stage()
             return
         }
 #endif
@@ -281,18 +311,38 @@ enum SignedUpdatePolicy {
         if checkNow { updater?.checkForUpdatesInBackground() }
     }
 
-    func performAction() {
-        guard canAct else { return }
-        userRequestedCheck = true
-        restartRequested = state == .ready
-        if let reply = installReply, restartRequested {
-            installReply = nil
-            state = .installing
-            reply(.install)
-        } else {
-            if !restartRequested { state = .checking }
-            updater?.checkForUpdates()
+    /// The command comes from the rendered control. Never upgrade a check
+    /// into a restart if staging finishes while a menu is open.
+    @discardableResult
+    func performAction(_ shown: UpdatePresentation.Action) -> Bool {
+        guard canAct, shown == presentation.action else {
+            objectWillChange.send()
+            return false
         }
+        switch shown {
+        case .restart:
+            guard let staged else { return false }
+            if let reply = installReply {
+                installReply = nil
+                state = .installing
+                reply(.install)
+                return true
+            }
+            // Sparkle owns the on-quit installer. Resuming its foreground
+            // cycle is asynchronous, so check the target again on reply.
+            requestedRestart = staged
+        case .check, .retryCheck, .retryDownload:
+            userRequestedCheck = true
+            state = .checking
+        }
+        updater?.checkForUpdates()
+        return true
+    }
+
+    private func consumeRestart() -> Bool {
+        guard let requestedRestart else { return false }
+        self.requestedRestart = nil
+        return requestedRestart == staged && requestedRestart == candidate
     }
 
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
@@ -315,14 +365,34 @@ enum SignedUpdatePolicy {
             throw NSError(domain: "Nuncid.Updates", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "The update's release identity is invalid. Your installed app is unchanged."])
         }
-        latestScheme = candidate.scheme
-        latestVersion = candidate.rawVersion
+        noteCandidate(candidate)
+    }
+
+    func noteCandidate(_ release: ReleaseIdentity) {
+        candidate = release
+    }
+
+    private func checkIdentity(_ item: SUAppcastItem) {
+        guard let candidate, candidate.rawVersion == item.displayVersionString,
+              let metadata = ReleaseMetadata.parse(item.itemDescription),
+              candidate.sequence == metadata.sequence, candidate.rawVersion == metadata.version,
+              candidate.scheme == metadata.scheme else {
+            self.candidate = nil
+            return
+        }
+    }
+
+    // Always replace the target and its optional foreground reply together.
+    private func stage(reply: ((SPUUserUpdateChoice) -> Void)? = nil) {
+        staged = candidate
+        installReply = reply
+        state = .ready
     }
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock: @escaping () -> Void) -> Bool {
-        state = .ready
-        latestVersion = item.displayVersionString
+        checkIdentity(item)
+        stage()
         // As in CodexBar, let Sparkle keep its scheduler/session. A manual check
         // resumes the staged installer; retaining this callback stalls checks.
         return false
@@ -330,7 +400,7 @@ enum SignedUpdatePolicy {
 
     func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
         state = .downloading
-        latestVersion = item.displayVersionString
+        checkIdentity(item)
     }
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         if (error as NSError).domain != SUSparkleErrorDomain || (error as NSError).code != SUError.noUpdateError.rawValue { fail(error) }
@@ -346,7 +416,7 @@ enum SignedUpdatePolicy {
         // to resume its staged update in a new foreground cycle.
         if updateCheck == .updates {
             userRequestedCheck = false
-            restartRequested = false
+            requestedRestart = nil
         }
     }
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool { false }
@@ -357,12 +427,12 @@ enum SignedUpdatePolicy {
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) { if state != .ready { state = .checking } }
     func showUpdateFound(with appcastItem: SUAppcastItem, state updateState: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        latestVersion = appcastItem.displayVersionString
+        checkIdentity(appcastItem)
         guard !appcastItem.isInformationOnlyUpdate else { reply(.dismiss); return }
         if updateState.stage == .installing {
-            if restartRequested { state = .installing; reply(.install) }
+            if consumeRestart() { state = .installing; reply(.install) }
             else {
-                state = .ready
+                stage()
                 reply(.dismiss)
             }
         } else if automaticallyDownloads || userRequestedCheck || updateState.stage == .downloaded {
@@ -383,11 +453,8 @@ enum SignedUpdatePolicy {
     func showDownloadDidStartExtractingUpdate() { state = .verifying }
     func showExtractionReceivedProgress(_ progress: Double) {}
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        if restartRequested { state = .installing; reply(.install) }
-        else {
-            installReply = reply
-            state = .ready
-        }
+        if consumeRestart() { state = .installing; reply(.install) }
+        else { stage(reply: reply) }
     }
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
         state = .installing
@@ -397,6 +464,7 @@ enum SignedUpdatePolicy {
     func showUpdateInFocus() {}
 
     func fail(_ error: Error) {
+        requestedRestart = nil
         let failure = error as NSError
         let checkFailure = failure.domain == NSURLErrorDomain
             || (failure.domain == SUSparkleErrorDomain
@@ -429,7 +497,7 @@ enum SignedUpdatePolicy {
             cause = current.userInfo[NSUnderlyingErrorKey] as? NSError
         }
         installReply = nil
-        restartRequested = false
+        staged = nil
         state = .failed
     }
 }

@@ -51,6 +51,20 @@ enum MenuBarClickRouter {
     }
 
     @objc func invoke(_ sender: Any?) { action() }
+
+    static func updateItem(_ shown: UpdatePresentation.Action, driver: AppUpdater) -> NSMenuItem {
+        let item = NSMenuItem(title: shown.title, action: #selector(invoke(_:)), keyEquivalent: "")
+        let target = MenuBarActionTarget { [weak item, weak driver] in
+            guard let driver, !driver.performAction(shown) else { return }
+            // Refresh the label but retire the stale command. Opening the
+            // menu again creates a fresh item bound to that exact update.
+            item?.title = driver.presentation.action?.title ?? driver.presentation.menuTitle
+            item?.isEnabled = false
+        }
+        item.target = target
+        item.representedObject = target
+        return item
+    }
 }
 
 @MainActor final class NuncidStatusItemController: NSObject, NSMenuDelegate {
@@ -156,7 +170,7 @@ enum MenuBarClickRouter {
             addDisabledItem(updateRow.menuTitle, to: menu)
         }
         if let action = updateRow.action, update.canAct {
-            addActionItem(action, to: menu) { [weak update] in update?.performAction() }
+            menu.addItem(MenuBarActionTarget.updateItem(action, driver: update))
         }
         menu.addItem(.separator())
 
