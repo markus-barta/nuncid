@@ -1161,7 +1161,24 @@ struct SettingsView: View {
         else if CommandLine.arguments.contains("--settings-pinned-probe") { _selection = State(initialValue: .pinned) }
         else if CommandLine.arguments.contains("--settings-markers-probe") { _selection = State(initialValue: .markers) }
         else if CommandLine.arguments.contains("--settings-updates-probe") { _selection = State(initialValue: .updates) }
-        else if CommandLine.arguments.contains("--settings-trackers-probe") { _selection = State(initialValue: .trackers) }
+        else if CommandLine.arguments.contains("--settings-trackers-probe") {
+            _selection = State(initialValue: .trackers)
+            if CommandLine.arguments.contains("--settings-capture-probe"),
+               CommandLine.arguments.contains("--shared-address-probe") {
+                var sample = TrackerSetup(connections: [
+                    .init(tracker: .ppm, endpoints: ["https://tickets.example/team", "https://shared.example"]),
+                    .init(tracker: .pma, endpoints: ["https://other.example", "https://SHARED.example:443"])
+                ])
+                sample.adding = CommandLine.arguments.contains("--new-profile-probe")
+                sample.name = "local-demo"
+                sample.url = "https://TICKETS.example:443/team/"
+                if !sample.adding {
+                    sample.editing = "ppm"
+                    sample.endpointDrafts["ppm"] = "https://other.example/"
+                }
+                _trackerSetup = State(initialValue: sample)
+            }
+        }
         else if CommandLine.arguments.contains("--settings-privacy-probe") { _selection = State(initialValue: .privacy) }
         else if CommandLine.arguments.contains("--settings-developer-probe") { _selection = State(initialValue: .developer) }
 #endif

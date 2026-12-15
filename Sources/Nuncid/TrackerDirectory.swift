@@ -349,10 +349,17 @@ final class TrackerDirectory: @unchecked Sendable {
     }
 
     func tracker(forBaseURL base: String) -> Tracker? {
+        let matches = Self.matchingConnections(forBaseURL: base, in: connections)
+        return matches.count == 1 ? matches[0].tracker : nil
+    }
+
+    /// Check the exact same addresses in Settings and during lookup.
+    /// Multiple aliases on a single profile still count as one match.
+    static func matchingConnections(forBaseURL base: String, in connections: [TrackerConnection]) -> [TrackerConnection] {
         guard let target = URLComponents(string: base), target.scheme?.lowercased() == "https",
               target.host?.isEmpty == false, target.user == nil, target.password == nil,
-              target.query == nil, target.fragment == nil else { return nil }
-        let matches = connections.filter { connection in
+              target.query == nil, target.fragment == nil else { return [] }
+        return connections.filter { connection in
             connection.endpoints.contains { endpoint in
                 guard let url = URLComponents(string: endpoint), url.scheme == "https",
                       url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
@@ -360,7 +367,6 @@ final class TrackerDirectory: @unchecked Sendable {
                     && url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == target.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             }
         }
-        return matches.count == 1 ? matches[0].tracker : nil
     }
 }
 
