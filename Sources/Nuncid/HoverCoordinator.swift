@@ -194,6 +194,13 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func connectNavigation() {
+        overlay.onConfirmGitHub = { [weak self] spec in
+            guard let self else { return }
+            exploration.holdPresentation()
+            directGeneration += 1
+            resetEditing()
+            resolveGitHub(spec)
+        }
         overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
         overlay.manualEntryState = { [weak self] in
             guard let self else { return (.none, nil) }
@@ -719,6 +726,58 @@ enum LookupSourceLifecyclePolicy {
         guard await reads.sent == expected, overlay.selectedLine?.key == "SAMPLE-56" else {
             return ["explicit key, deliberate project or visible ticket continuation changed"]
         }
+        let savedPin = PinnedTicketContext.load(defaults: defaults)
+        for (command, spec) in [("gh pr view 61 -Rexample/demo", CandidateSpec.pullRequest(number: 61, repo: "example/demo")),
+                                ("gh run view 62 --repo example/demo", .workflowRun(id: 62, repo: "example/demo"))] {
+            coordinator.handleInput(.paste(command))
+            guard let stale = overlay.debugHostAction, coordinator.editTask == nil, coordinator.currentContext == nil,
+                  overlay.debugVisibleStatus == GitHubHostConfirmation(spec)?.status,
+                  await reads.sent == expected else { return ["bare repository sent a lookup or lost its target"] }
+            coordinator.handleInput(.paste(command))
+            stale()
+            guard !overlay.isSticky, overlay.debugHostAction != nil, coordinator.editTask == nil else {
+                return ["missing temporary host choice or old host button stayed live"]
+            }
+            if case .pullRequest = spec { coordinator.togglePinFromOverlay() }
+            else { coordinator.performPinCommand() }
+            guard overlay.isSticky, let active = overlay.debugHostAction else { return ["pinning lost host choice"] }
+            active()
+            active()
+            guard overlay.debugVisibleStatus?.hasPrefix("Checking ") == true, overlay.debugHostAction == nil else {
+                return ["approved reference retained host prompt"]
+            }
+            await coordinator.editTask?.value
+            expected.append(spec)
+            guard await reads.sent == expected, overlay.debugHostAction == nil,
+                  PinnedTicketContext.load(defaults: defaults) == savedPin else {
+                return ["host choice must resolve only the displayed target once"]
+            }
+            coordinator.handleInput(.paste(command))
+            guard let repeated = overlay.debugHostAction, coordinator.editTask == nil else {
+                return ["host choice must not become a preference or a cached approval"]
+            }
+            coordinator.handleInput(.letters("S"))
+            repeated()
+            guard await reads.sent == expected, overlay.debugHostAction == nil else { return ["editing retained host choice"] }
+            coordinator.escapeInspection()
+            repeated()
+            guard overlay.debugVisibleStatus != GitHubHostConfirmation(spec)?.status,
+                  overlay.debugHostAction == nil, coordinator.currentContext == nil, await reads.sent == expected else {
+                return ["cancelling an edit orphaned or revived host choice"]
+            }
+            coordinator.handleInput(.paste(command))
+            overlay.debugHostAction?()
+            guard let pending = coordinator.editTask else { return ["missing confirmed read"] }
+            coordinator.escapeInspection()
+            await pending.value
+            guard pending.isCancelled, coordinator.editTask == nil, !overlay.hasGitHubDraft, overlay.isSticky,
+                  overlay.debugVisibleStatus == GitHubHostConfirmation.prompt, await reads.sent == expected else {
+                return ["Escape did not retire the approved read"]
+            }
+            overlay.unpin()
+        }
+        print("Pin button, shortcut, pending status and Escape preserved GitHub confirmation scope")
+        print("Bare GitHub commands waited for one target-specific click and retired stale choices")
         return []
     }
 
@@ -1852,7 +1911,7 @@ enum LookupSourceLifecyclePolicy {
 
     func escapeInspection() {
         if overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
-        if editState.hasInput || overlay.retryPending {
+        if editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft {
             directGeneration += 1; resetEditing(); overlay.setInput(nil)
         } else {
             overlay.dismissMiss()
@@ -2032,17 +2091,11 @@ enum LookupSourceLifecyclePolicy {
         let state = PanelInteractionState(visible: overlay.isVisible, pinned: overlay.isSticky, focused: overlay.isActive)
         let action = PinCommandPolicy.action(for: state)
         switch action {
-        case .closePinned:
+        case .closePinned, .pinTemporary:
             togglePinFromOverlay(); return
         case .focusPinned:
             overlay.focusPinned()
             activity.status(overlay.selectedLine.map { "Pinned · \($0.title)" } ?? "Pinned navigator")
-            return
-        case .pinTemporary:
-            resetEditing()
-            overlay.pin()
-            syncSelectionContext()
-            activity.status("Pinned")
             return
         case .openPinned:
             resetEditing()
@@ -2143,7 +2196,7 @@ enum LookupSourceLifecyclePolicy {
             activity.selected(overlay.selectedLine)
             return
         }
-        resetEditing()
+        if !overlay.hasHostChoice { resetEditing() }
         overlay.pin()
         syncSelectionContext()
         activity.status("Pinned")
@@ -2435,6 +2488,11 @@ enum LookupSourceLifecyclePolicy {
                           replacingProject: project == nil ? replacing : nil)
         case let .github(spec):
             resolveGitHub(spec)
+        case let .confirmGitHub(spec):
+            guard let confirmation = GitHubHostConfirmation(spec) else { return }
+            overlay.setInput(nil)
+            overlay.showGitHubConfirmation(confirmation)
+            activity.status(GitHubHostConfirmation.headline)
         }
     }
 

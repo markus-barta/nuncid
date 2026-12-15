@@ -1,14 +1,57 @@
 import Foundation
 
+/// Cards and source links are verified against github.com. Bind the read
+/// to the same host before gh can apply its own default to a bare slug.
+enum GitHubRead {
+    case pr, run
+
+    struct Request {
+        fileprivate let arguments: [String]
+
+        func configure(_ process: Process) {
+            process.arguments = arguments
+            var child = ProcessInfo.processInfo.environment
+            child["GH_HOST"] = "github.com"
+            child.removeValue(forKey: "GH_REPO")
+            process.environment = child
+        }
+    }
+
+    func request(id: Int, repo: String) -> Request? {
+        guard id > 0, let repo = CandidatePlanner.validatedGitHubRepo(repo) else { return nil }
+        switch self {
+        case .pr:
+            return Request(arguments: ["pr", "view", "https://github.com/\(repo)/pull/\(id)", "--json",
+                                       "author,body,isDraft,number,reviewDecision,state,title,url"])
+        case .run:
+            return Request(arguments: ["run", "view", String(id), "--repo", "github.com/\(repo)", "--json",
+                                       "databaseId,workflowName,displayTitle,status,conclusion,headBranch,headSha,createdAt,startedAt,updatedAt,url,event"])
+        }
+    }
+}
+
+/// The exact target of a single user decision. Never save a host preference
+/// from this confirmation or attach it to the worker queue.
+struct GitHubHostConfirmation: Equatable, Sendable {
+    let spec: CandidateSpec
+    let target: String
+    static let headline = "GitHub host not specified"
+    static let prompt = "Paste a GitHub link or command"
+    var status: String { "\(Self.headline) · \(target)" }
+
+    init?(_ spec: CandidateSpec) {
+        switch spec {
+        case let .pullRequest(number, repo): target = "PR \(number) in \(repo)"
+        case let .workflowRun(id, repo): target = "Run \(id) in \(repo)"
+        case .issue: return nil
+        }
+        self.spec = spec
+    }
+}
+
 /// A run is a different GitHub entity from a PR, even when their numeric IDs
 /// happen to match. No logs or artifacts are requested for this summary.
 enum GitHubRunPreview {
-    static func arguments(id: Int, repo: String) -> [String]? {
-        guard id > 0, let repo = CandidatePlanner.validatedGitHubRepo(repo) else { return nil }
-        return ["run", "view", String(id), "--repo", repo, "--json",
-                "databaseId,workflowName,displayTitle,status,conclusion,headBranch,headSha,createdAt,startedAt,updatedAt,url,event"]
-    }
-
     private struct Payload: Decodable {
         let databaseId: Int
         let workflowName: String?

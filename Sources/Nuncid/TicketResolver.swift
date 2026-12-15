@@ -272,16 +272,15 @@ actor TicketResolver {
                     line = Self.issueLine(data: data, tracker: tracker, key: key)
                 } else { line = nil }
             case let .pullRequest(number, repo):
-                guard number > 0, let requestedRepo = CandidatePlanner.validatedGitHubRepo(repo) else { return nil }
-                if let command = executable(.gh),
-                   let data = await Self.readPullRequest(command, number: number, repo: requestedRepo) {
+                guard let request = GitHubRead.pr.request(id: number, repo: repo) else { return nil }
+                if let command = executable(.gh), let data = await Self.run(command, gitHub: request) {
                     // A conflicting reply is not evidence that the requested PR is missing.
                     guard let pull = Self.pullRequestLine(data: data, number: number, repo: repo) else { return nil }
                     line = pull
                 } else { line = nil }
             case let .workflowRun(id, repo):
-                if let arguments = GitHubRunPreview.arguments(id: id, repo: repo),
-                   let command = executable(.gh), let data = await Self.run(command, arguments) {
+                if let request = GitHubRead.run.request(id: id, repo: repo),
+                   let command = executable(.gh), let data = await Self.run(command, gitHub: request) {
                     line = GitHubRunPreview.line(data: data, id: id, repo: repo)
                 } else { line = nil }
             }
@@ -397,11 +396,6 @@ actor TicketResolver {
         guard let key = TokenParser.canonicalIssueKey(requested),
               let result = TokenParser.canonicalIssueKey(returned) else { return false }
         return key == result || (key.hasPrefix("GLINT-") && result == "NUNCID-" + key.dropFirst(6))
-    }
-
-    private static func readPullRequest(_ executable: URL, number: Int, repo: String) async -> Data? {
-        return await run(executable, ["pr", "view", "\(number)", "--repo", repo, "--json",
-                                      "author,body,isDraft,number,reviewDecision,state,title,url"])
     }
 
     static func pullRequestLine(data: Data, number: Int, repo: String) -> TicketLine? {
@@ -819,13 +813,15 @@ actor TicketResolver {
     }
 
     private static func run(_ executable: URL, _ arguments: [String] = [], paimos: PaimosRead? = nil,
-                            timeout: TimeInterval = ProcessExecutionPolicy.timeout) async -> Data? {
+                            gitHub: GitHubRead.Request? = nil, timeout: TimeInterval = ProcessExecutionPolicy.timeout) async -> Data? {
         guard !Task.isCancelled else { return nil }
         let process = Process()
         let stdout = Pipe()
         let output = ProcessOutputBuffer()
         process.executableURL = executable
-        process.arguments = paimos?.arguments ?? arguments
+        if let gitHub {
+            gitHub.configure(process)
+        } else { process.arguments = paimos?.arguments ?? arguments }
         if paimos != nil {
             // An inherited process override must never send every named instance
             // to one URL or reuse one credential across namespaces.

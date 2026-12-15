@@ -937,6 +937,7 @@ struct SettingsConfirmation {
                     let target = state == "missing-gh" ? "Run 123456789 in example/demo" : "LONGPROJECT1-123456789 on sample-tracker"
                     let missingTool: LookupFailure.Tool? = state == "missing-gh" ? .gh : state == "missing-paimos" ? .paimos : nil
                     switch state {
+                    case "confirm-host": message = GitHubHostConfirmation.headline
                     case "reading": message = "Reading text… · Esc to cancel"
                     case "checking": message = "Checking LONGPROJECT1-123456789…"
                     case "link-miss":
@@ -948,7 +949,9 @@ struct SettingsConfirmation {
                     default: message = "Ready for a ticket number"
                     }
                     overlay.replacePinnedResults([], status: message)
-                    if state == "retry" || missingTool != nil {
+                    if state == "confirm-host", let choice = GitHubHostConfirmation(.pullRequest(number: 123456789, repo: "example/sample-project")) {
+                        overlay.showGitHubConfirmation(choice)
+                    } else if state == "retry" || missingTool != nil {
                         overlay.offerRetry(target, missingTool: missingTool) {}
                     } else if state == "retrying" {
                         overlay.retryStarted("LONGPROJECT1-123456789")

@@ -199,9 +199,9 @@ enum ScreenReferenceChecks {
         }
         let pastedPull = ScreenReferenceClassifier.Paste.github(.pullRequest(number: 7, repo: "example/project"))
         let run = ScreenReferenceClassifier.Paste.github(.workflowRun(id: 8, repo: "example/project"))
-        check(paste("gh pr view 7 -Rexample/project") == pastedPull && paste("https://github.com/example/project/pull/7/files") == pastedPull,
+        check(paste("gh pr view 7 -Rgithub.com/example/project") == pastedPull && paste("https://github.com/example/project/pull/7/files") == pastedPull,
               "pasted PR command and link")
-        check(paste("gh run view 8 --repo example/project --attempt 2") == run
+        check(paste("gh run view 8 --repo github.com/example/project --attempt 2") == run
             && paste("https://github.com/example/project/actions/runs/8/job/123") == run, "pasted run command and link")
         for bad in ["0", "#0", "SAMPLE-0", "SAMPLE-1 SAMPLE-2", "#2 3", "7.0.2", "issue_id: 7",
                     "https://pm.barta.cm/issues/CUSTOM-42!", "pm.barta.cm/issues/CUSTOM-42",
@@ -320,6 +320,38 @@ enum ScreenReferenceChecks {
             OCRContextFragment(text: text, lineIndex: index, order: index, confidence: 0.99,
                                region: OCRNormalizedRegion(x: x, y: y, width: width, height: 0.04), contextGroup: group)
         }
+        let pullSpec = CandidateSpec.pullRequest(number: 7, repo: "example/project")
+        let runSpec = CandidateSpec.workflowRun(id: 8, repo: "example/project")
+        for (command, spec) in [("gh pr view 7 -Rexample/project", pullSpec),
+                                ("gh run view 8 --repo example/project --attempt 2", runSpec)] {
+            let unresolved = classify(command)
+            check(paste(command) == .confirmGitHub(spec) && unresolved.flatMap(\.lookupSpecs).isEmpty &&
+                  unresolved.compactMap(\.gitHubConfirmation) == [spec], "bare gh repository needs the exact host decision")
+            let qualified = command.replacingOccurrences(of: "example/project", with: "github.com/example/project")
+            check(paste(qualified) == .github(spec) && classify(qualified).flatMap(\.lookupSpecs) == [spec],
+                  "explicit github.com scope authorizes one read")
+            for host in ["git.example", "github.com.example", "github.coℳ", "github.com:443"] {
+                let foreign = command.replacingOccurrences(of: "example/project", with: host + "/example/project")
+                check(classify(foreign).compactMap(\.spec).isEmpty, "foreign host cannot authorize a screen lookup")
+                if case .rejected = paste(foreign) {} else { failures.append("foreign host paste supplied a target") }
+            }
+        }
+        let knownSlug = "markus-barta/nuncid"
+        let knownPull = CandidateSpec.pullRequest(number: 7, repo: knownSlug)
+        for text in ["PR 7 " + knownSlug, "PR 7 --repo " + knownSlug, "gh pr view 7 -R" + knownSlug] {
+            let refs = classify(text)
+            check(refs.flatMap(\.lookupSpecs).isEmpty && refs.compactMap(\.gitHubConfirmation) == [knownPull],
+                  "a known repository slug alone cannot supply its host")
+        }
+        check(classify("NUNCID PR 7").flatMap(\.lookupSpecs) == [knownPull], "built-in project retains its public mapping")
+        let bare = fragment("gh pr view 7 --repo example/project", 0, 0.1, 0.2, 0.5)
+        let publicURL = "https://github.com/example/project/pull/7"
+        for group in [1, 2] {
+            let evidence = fragment(publicURL, 1, 0.1, 0.8, 0.6, group: group)
+            let refs = ScreenReferenceClassifier.classify(.init(fragments: [bare, evidence]))
+            check(refs.flatMap(\.lookupSpecs) == Array(repeating: pullSpec, count: group == 1 ? 2 : 1)
+                  && refs.compactMap(\.gitHubConfirmation).count == group - 1, "GitHub host evidence crossed a window")
+        }
         let target = fragment("PR42", 0, 0.1, 0.6, 0.1)
         let near = fragment("--repo example/project", 1, 0.1, 0.66, 0.3)
         let far = fragment("--repo example/project", 1, 0.7, 0.66, 0.25)
@@ -377,9 +409,22 @@ enum ScreenReferenceChecks {
                                   metadata: "example/project", destination: link, identity: "run:example/project:42")
             check(card.destinationURL == nil, "only the matching GitHub run can open from a card")
         }
-        let args = GitHubRunPreview.arguments(id: 42, repo: "example/project")!
-        check(args.prefix(5) == ["run", "view", "42", "--repo", "example/project"] && !args.contains("--log") && !args.last!.contains("jobs"), "fixed summary-only read arguments")
-        check(GitHubRunPreview.arguments(id: 42, repo: "evil/repo; rm") == nil, "no shell/unsafe repo arguments")
+        let pullFields = "author,body,isDraft,number,reviewDecision,state,title,url"
+        let runFields = "databaseId,workflowName,displayTitle,status,conclusion,headBranch,headSha,createdAt,startedAt,updatedAt,url,event"
+        for command in [GitHubRead.pr, .run] {
+            let process = Process()
+            command.request(id: 42, repo: "Example/Project.git")?.configure(process)
+            let expected = command == .pr
+                ? ["pr", "view", "https://github.com/example/project/pull/42", "--json", pullFields]
+                : ["run", "view", "42", "--repo", "github.com/example/project", "--json", runFields]
+            check(process.arguments == expected && process.environment?["GH_HOST"] == "github.com"
+                  && process.environment?["GH_REPO"] == nil, "fixed github.com summary read before launch")
+            for invalid in ["host/owner/repo", "github.com/example/project", "evil/repo; rm", "owner/..", "-Rowner/repo",
+                            "owner/demo.git.git", "owner/demo\n", "owner\r/demo"] {
+                check(command.request(id: 42, repo: invalid) == nil, "invalid repository cannot change the destination")
+            }
+            check(command.request(id: 0, repo: "example/project") == nil, "invalid GitHub reference number")
+        }
         check(GitHubRunPreview.cacheLifetime(for: .workflowRun(id: 42, repo: "example/project"), line: line) == 300, "completed run cache TTL")
         let running = TicketLine(key: "Run 42", state: "in-progress", title: "CI", source: "gh")
         check(GitHubRunPreview.cacheLifetime(for: .workflowRun(id: 42, repo: "example/project"), line: running) == 30, "active run freshness")
