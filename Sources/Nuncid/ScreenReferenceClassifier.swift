@@ -615,11 +615,14 @@ enum ScreenReferenceClassifier {
                 sawRepository = true
                 explicitHost = true
             }
+            // Only a known slug can supply scope. Check enclosing paths and
+            // URLs once per fragment, keeping the original UTF-16 ranges.
+            lazy var paths = containers.prefix(2).flatMap { $0.pattern.matches(in: line, range: fullRange(line)) }
             for match in slug.matches(in: line, range: fullRange(line)) {
                 let raw = ns.substring(with: match.range(at: 1)).lowercased()
-                let enclosing = containers.prefix(2).flatMap { $0.pattern.matches(in: line, range: fullRange(line)) }
-                    .contains { NSIntersectionRange($0.range, match.range).length > 0 && $0.range != match.range }
-                if complete(match.range), !enclosing, canonicalRepos.contains(raw) { repos.append(raw); sawRepository = true }
+                guard canonicalRepos.contains(raw), complete(match.range) else { continue }
+                let enclosing = paths.contains { NSIntersectionRange($0.range, match.range).length > 0 && $0.range != match.range }
+                if !enclosing { repos.append(raw); sawRepository = true }
             }
             for key in projectScopes(in: line, project: project, startClipped: fragment.startClipped, endClipped: fragment.endClipped) {
                 if let repo = CandidatePlanner.repo(for: key) { repos.append(repo); sawProject = true }
