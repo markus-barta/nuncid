@@ -116,7 +116,6 @@ private struct CopyMenu: ViewModifier {
     @ObservedObject var copy: ReferenceCopy
     let target: SourceReference
     let caption: SourceCaption
-    let bodyScale: CGFloat
     @State private var feedback: String?
     @State private var generation = 0
 
@@ -155,12 +154,9 @@ private struct CopyMenu: ViewModifier {
                 .accessibilityActions { commands }
                 .overlay(alignment: .trailing) {
                     if let notice {
-                        // This overlay has no layout cost. Keep the receipt readable
-                        // when the rest of the ticket is scaled down to fit.
-                        let scale = min(1, max(0.1, bodyScale))
-                        Text(notice).font(.system(size: 11 / scale, weight: .semibold).width(.condensed))
-                            .fixedSize().padding(.horizontal, 4 / scale).padding(.vertical, 2 / scale)
-                            .frame(minWidth: 44 / scale)
+                        Text(notice).font(.system(size: 11, weight: .semibold).width(.condensed))
+                            .fixedSize().padding(.horizontal, 4).padding(.vertical, 2)
+                            .frame(minWidth: 44)
                             .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
                             .measureForCardProbe("copyNotice")
                             .allowsHitTesting(false)
@@ -178,17 +174,47 @@ private struct CopyMenu: ViewModifier {
     }
 }
 
+/// Reserve the link's visible width before the card scales down. Keep
+/// the row's original height and center the link in its vertical padding.
+private struct SourceLinkLayout: Layout {
+    let scale: CGFloat
+
+    private func linkProposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: proposal.width.map { $0 * scale }, height: nil)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let link = subviews.first else { return .zero }
+        let size = link.sizeThatFits(linkProposal(proposal))
+        return CGSize(width: size.width / scale, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
+                              proposal: linkProposal(proposal))
+    }
+}
+
 struct SourceDestinationLink: View {
     let line: TicketLine
-    var bodyScale: CGFloat = 1
     @Environment(\.referenceCopy) private var copy
     @State private var hovering = false
 
+    var bodyScale: CGFloat = 1
+
     var body: some View {
+        let scale = min(1, max(0.1, bodyScale))
+        SourceLinkLayout(scale: scale) {
+            link.measureForCardProbe("source")
+                .scaleEffect(1 / scale, anchor: .trailing)
+        }
+    }
+
+    @ViewBuilder private var link: some View {
         let caption = SourceCaption(line)
         if let copy, let target = SourceReference(line) {
             label(caption, url: target.destination)
-                .modifier(CopyMenu(copy: copy, target: target, caption: caption, bodyScale: bodyScale))
+                .modifier(CopyMenu(copy: copy, target: target, caption: caption))
         } else {
             let url = line.destinationURL
             label(caption, url: url).help(caption.label(linked: url != nil))
