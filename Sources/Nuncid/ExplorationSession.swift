@@ -538,6 +538,7 @@ private final class ExplorationMarkerView: NSView {
         workers[id] = nil; manualRequests.remove(id)
         jobs[id] = nil
         occurrences.removeAll { $0.jobID == id }
+        if !automaticEnabled, !hasSourceAnchors { releaseSource() }
         previousNavigationIDs.removeAll { $0 == id }
         if promoted == id { promoted = nil }
         if selected == id {
@@ -1674,6 +1675,19 @@ private final class ExplorationMarkerView: NSView {
         if listeners != 1 { failures.append("last marker lost its input monitor") }
         send?(event)
         if listeners != 0 || session.hasSourceAnchors { failures.append("last marker did not release its monitor") }
+        // A manual revisit can retire a changed route without an input event.
+        session.automaticEnabled = true
+        session.installInputMonitor()
+        session.source = originalSource
+        for id in ["first", "last"] {
+            session.jobs[id] = ExplorationJob(id: id, literal: id, specs: [], contextReason: "Fixture", outcome: .queued)
+            session.occurrences.append(ExplorationOccurrence(jobID: id, anchor: ScanFeedbackAnchor(literal: id, bounds: sourceBounds), confidence: 1))
+        }
+        session.suspend()
+        session.retireChangedRoute(session.jobs["first"]!)
+        if listeners != 1 || session.source == nil { failures.append("another marker still needs its monitor") }
+        session.retireChangedRoute(session.jobs["last"]!)
+        if listeners != 0 || session.source != nil { failures.append("retired route kept its source or monitor") }
         session.automaticEnabled = true
         session.installInputMonitor()
         session.suspend(clearAnchors: true)
@@ -1681,7 +1695,7 @@ private final class ExplorationMarkerView: NSView {
         session.automaticEnabled = true
         session.installInputMonitor()
         session.end()
-        if listeners != 0 || peak != 1 || installs != 23 { failures.append("input monitor lifetime or duplicate registration") }
+        if listeners != 0 || peak != 1 || installs != 24 { failures.append("input monitor lifetime or duplicate registration") }
         if failures.isEmpty { print("Quiet pinned card released its input monitor and resumed once per activation") }
         return failures
     }
