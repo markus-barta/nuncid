@@ -735,16 +735,16 @@ enum LookupSourceLifecyclePolicy {
                   await reads.sent == expected else { return ["bare repository sent a lookup or lost its target"] }
             coordinator.handleInput(.paste(command))
             stale()
-            guard let confirm = overlay.debugHostAction, coordinator.editTask == nil else { return ["old host button stayed live"] }
-            if !overlay.isSticky {
-                coordinator.togglePinFromOverlay()
-                if !overlay.isSticky || overlay.debugHostAction == nil { failures.append("pinning lost host choice") }
+            guard !overlay.isSticky, overlay.debugHostAction != nil, coordinator.editTask == nil else {
+                return ["missing temporary host choice or old host button stayed live"]
             }
-            let active = overlay.debugHostAction ?? confirm
+            if case .pullRequest = spec { coordinator.togglePinFromOverlay() }
+            else { coordinator.performPinCommand() }
+            guard overlay.isSticky, let active = overlay.debugHostAction else { return ["pinning lost host choice"] }
             active()
             active()
             guard overlay.debugVisibleStatus?.hasPrefix("Checking ") == true, overlay.debugHostAction == nil else {
-                return failures + ["approved reference retained host prompt"]
+                return ["approved reference retained host prompt"]
             }
             await coordinator.editTask?.value
             expected.append(spec)
@@ -765,8 +765,18 @@ enum LookupSourceLifecyclePolicy {
                   overlay.debugHostAction == nil, coordinator.currentContext == nil, await reads.sent == expected else {
                 return ["cancelling an edit orphaned or revived host choice"]
             }
+            coordinator.handleInput(.paste(command))
+            overlay.debugHostAction?()
+            guard let pending = coordinator.editTask else { return ["missing confirmed read"] }
+            coordinator.escapeInspection()
+            await pending.value
+            guard pending.isCancelled, coordinator.editTask == nil, !overlay.hasGitHubDraft, overlay.isSticky,
+                  overlay.debugVisibleStatus == GitHubHostConfirmation.prompt, await reads.sent == expected else {
+                return ["Escape did not retire the approved read"]
+            }
+            overlay.unpin()
         }
-        guard failures.isEmpty else { return failures }
+        print("Pin button, shortcut, pending status and Escape preserved GitHub confirmation scope")
         print("Bare GitHub commands waited for one target-specific click and retired stale choices")
         return []
     }
@@ -1901,7 +1911,7 @@ enum LookupSourceLifecyclePolicy {
 
     func escapeInspection() {
         if overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
-        if editState.hasInput || overlay.retryPending {
+        if editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft {
             directGeneration += 1; resetEditing(); overlay.setInput(nil)
         } else {
             overlay.dismissMiss()
@@ -2081,17 +2091,11 @@ enum LookupSourceLifecyclePolicy {
         let state = PanelInteractionState(visible: overlay.isVisible, pinned: overlay.isSticky, focused: overlay.isActive)
         let action = PinCommandPolicy.action(for: state)
         switch action {
-        case .closePinned:
+        case .closePinned, .pinTemporary:
             togglePinFromOverlay(); return
         case .focusPinned:
             overlay.focusPinned()
             activity.status(overlay.selectedLine.map { "Pinned · \($0.title)" } ?? "Pinned navigator")
-            return
-        case .pinTemporary:
-            resetEditing()
-            overlay.pin()
-            syncSelectionContext()
-            activity.status("Pinned")
             return
         case .openPinned:
             resetEditing()
