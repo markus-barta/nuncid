@@ -155,14 +155,62 @@ actor TicketResolver {
         return await resolveEntry(spec, generation: cacheGeneration)?.line
     }
 
-    /// Return the original expiry with the exact result, even on a shared or persisted hit.
-    func resolveWithExpiry(_ spec: CandidateSpec, screenRead: ScreenSession.Read? = nil) async -> (line: TicketLine, expiresAt: Date)? {
-        applyPendingClear()
-        guard screenRead?.current != false,
-              let entry = await resolveEntry(spec, generation: cacheGeneration, screenRead: screenRead),
-              let line = entry.line else { return nil }
-        return (line, entry.expiresAt(key: spec.cacheKey))
+    struct ScreenMatch: Sendable {
+        let spec: CandidateSpec
+        let line: TicketLine
+        let expiresAt: Date
     }
+
+    /// The caller supplies only the already verified owners of one reference.
+    /// The sliding window bounds queued work for this job. TrackerReadBudget
+    /// still controls actual reads across jobs, manual entry and shared hits.
+    func resolveScreen(_ specs: [CandidateSpec], read: ScreenSession.Read) async -> [ScreenMatch] {
+        guard !specs.isEmpty, !Task.isCancelled, read.current else { return [] }
+        applyPendingClear()
+        let generation = cacheGeneration
+        if specs.count == 1 {
+            guard let match = await match(specs[0], generation: generation, read: read) else { return [] }
+            return [match]
+        }
+        let count = min(specs.count, ExplorationPreferences.load().parallelLookups)
+        return await withTaskGroup(of: (Int, ScreenMatch?).self) { group in
+            var results = [ScreenMatch?](repeating: nil, count: specs.count)
+            var next = 0
+            while next < count {
+                let index = next
+                group.addTask { (index, await self.match(specs[index], generation: generation, read: read)) }
+                next += 1
+            }
+            while let (index, value) = await group.next() {
+                guard !Task.isCancelled, generation == cacheGeneration, read.current else {
+                    group.cancelAll()
+                    return []
+                }
+                results[index] = value
+                if next < specs.count {
+                    let index = next
+                    group.addTask { (index, await self.match(specs[index], generation: generation, read: read)) }
+                    next += 1
+                }
+            }
+            return results.compactMap { $0 }
+        }
+    }
+
+    /// Return the original expiry with the exact result, even on a shared or persisted hit.
+    private func match(_ spec: CandidateSpec, generation: Int, read: ScreenSession.Read?) async -> ScreenMatch? {
+        guard read?.current != false,
+              let entry = await resolveEntry(spec, generation: generation, screenRead: read),
+              let line = entry.line, !Task.isCancelled, generation == cacheGeneration, read?.current != false else { return nil }
+        return ScreenMatch(spec: spec, line: line, expiresAt: entry.expiresAt(key: spec.cacheKey))
+    }
+
+#if DEBUG
+    func resolveWithExpiry(_ spec: CandidateSpec, screenRead: ScreenSession.Read? = nil) async -> ScreenMatch? {
+        applyPendingClear()
+        return await match(spec, generation: cacheGeneration, read: screenRead)
+    }
+#endif
 
     private func resolveEntry(_ spec: CandidateSpec, generation: Int, screenRead: ScreenSession.Read? = nil) async -> CacheEntry? {
         guard generation == cacheGeneration, !Task.isCancelled else { return nil }

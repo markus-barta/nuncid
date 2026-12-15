@@ -471,28 +471,20 @@ private final class ExplorationMarkerView: NSView {
             let read = screen.read
             workers[id] = Task { [weak self] in
                 guard let self else { return }
-                var lines: [TicketLine] = []
-                var matches: [CandidateSpec] = []
-                var expiry: Date?
-                // Revisits check only routes that previously matched. The resolver
-                // still serves any fresh siblings without launching another read.
-                for spec in job.matches.isEmpty ? job.specs : job.matches {
-                    guard !Task.isCancelled else { return }
-                    if let result = await resolver.resolveWithExpiry(spec, screenRead: read) {
-                        let line = result.line
-                        matches.append(spec)
-                        expiry = min(expiry ?? .distantFuture, result.expiresAt)
-                        lines.append(TicketLine(key: line.key, state: line.state, title: line.title,
-                            source: line.source, metadata: [line.metadata, "Matched: \(job.contextReason)"].filter { !$0.isEmpty }.joined(separator: " · "),
-                            detail: line.detail, destination: line.destination, identity: line.id))
-                    }
-                }
+                // Revisit only verified owners. Direct links always have a single target.
+                let results = await resolver.resolveScreen(job.matches.isEmpty ? job.specs : job.matches, read: read)
                 guard !Task.isCancelled, isActive, generation == sessionGeneration, mayContinue(read) else { return }
+                let lines = results.map { result in
+                    let line = result.line
+                    return TicketLine(key: line.key, state: line.state, title: line.title,
+                        source: line.source, metadata: [line.metadata, "Matched: \(job.contextReason)"].filter { !$0.isEmpty }.joined(separator: " · "),
+                        detail: line.detail, destination: line.destination, identity: line.id)
+                }
                 jobs[id]?.lines = lines
                 // A temporary failure on one verified route must not remove it
                 // from future revisits. A full miss allows explicit retry of all.
-                if job.matches.isEmpty || lines.isEmpty { jobs[id]?.matches = matches }
-                jobs[id]?.expiresAt = expiry
+                if job.matches.isEmpty || lines.isEmpty { jobs[id]?.matches = results.map(\.spec) }
+                jobs[id]?.expiresAt = results.map(\.expiresAt).min()
                 jobs[id]?.outcome = lines.isEmpty ? .missed : .matched
                 workers[id] = nil; manualRequests.remove(id)
                 refreshSelection()
@@ -1099,12 +1091,96 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    /// Drive the production dispatch loop with one reference and several
+    /// configured owners. Hold each read until every available slot is busy.
+    private static func checkOwnerDispatch(overlay: OverlayController) async -> [String] {
+        actor Probe {
+            private var waiting: [CandidateSpec: CheckedContinuation<Void, Never>] = [:]
+            private(set) var started: [CandidateSpec] = []
+            private(set) var finished: [CandidateSpec] = []
+            private(set) var cancelled = 0
+            private(set) var peak = 0
+            private var stopped = false
+
+            func lookup(_ spec: CandidateSpec) async -> TicketLine? {
+                started.append(spec)
+                guard waiting[spec] == nil, case let .issue(owner, key) = spec else { return nil }
+                if !stopped {
+                    await withCheckedContinuation { waiting[spec] = $0; peak = max(peak, waiting.count) }
+                }
+                if Task.isCancelled { cancelled += 1 }
+                finished.append(spec)
+                return TicketLine(key: key, state: "open", title: "Test", source: owner.rawValue)
+            }
+
+            func full(_ count: Int) async -> Bool {
+                let deadline = ContinuousClock.now + .seconds(2)
+                while waiting.count < count && ContinuousClock.now < deadline { await Task.yield() }
+                return waiting.count == count
+            }
+
+            func release(_ spec: CandidateSpec) { waiting.removeValue(forKey: spec)?.resume() }
+
+            func stop() {
+                stopped = true
+                waiting.values.forEach { $0.resume() }
+                waiting.removeAll()
+            }
+        }
+
+        let limit = ExplorationPreferences.load().parallelLookups
+        let owners = (0..<5).map { Tracker(rawValue: "test" + String($0))! }
+        let specs = owners.map { CandidateSpec.issue(tracker: $0, key: "SHARED-2") }
+        let count = min(limit, specs.count)
+        for pause in [false, true] {
+            let probe = Probe()
+            let screen = ScreenSession(probe: { true })
+            let resolver = TicketResolver(lookupForTesting: { await probe.lookup($0) })
+            let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(),
+                                             overlay: overlay, screen: screen)
+            session.isActive = true
+            session.automaticEnabled = true
+            session.jobs["shared"] = ExplorationJob(id: "shared", literal: "SHARED-2", specs: specs, contextReason: "Fixture")
+            session.cachedVisibleIDs = ["shared"]
+            session.pump()
+            guard let worker = session.workers["shared"], await probe.full(count) else {
+                session.suspend()
+                await probe.stop()
+                return ["a live multi-owner job did not fill its available slots"]
+            }
+            if pause {
+                screen.set(.locked, active: true)
+                session.suspend(clearAnchors: true)
+                await probe.stop()
+                await worker.value
+                guard await probe.cancelled == count, await probe.started.count == count,
+                      session.jobs["shared"]?.outcome == .queued, session.jobs["shared"]?.lines.isEmpty == true
+                else { return ["a locked owner group started another read or published late"] }
+            } else {
+                // Finish the last owner of the first batch before the first.
+                let first = specs[count - 1]
+                await probe.release(first)
+                let deadline = ContinuousClock.now + .seconds(2)
+                while await probe.finished.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
+                await probe.stop()
+                await worker.value
+                guard await probe.peak == count, await probe.started.count == specs.count,
+                      await probe.finished.first == first, session.jobs["shared"]?.matches == specs,
+                      session.jobs["shared"]?.lines.map(\.source) == owners.map(\.rawValue),
+                      session.jobs["shared"]?.expiresAt != nil
+                else { return ["owner concurrency, destination set, order or expiry changed"] }
+            }
+        }
+        return []
+    }
+
     /// Real queue/lifetime paths with synthetic jobs and an in-process resolver.
     /// No OCR, subprocess or network work is performed by this probe.
     static func checkInspectionLifetimes() async -> [String] {
         var failures = await checkInitialCatalog()
         failures += await checkRouteOrdering()
         let overlay = OverlayController(allowsCapture: true)
+        failures += await checkOwnerDispatch(overlay: overlay)
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
         let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay,
