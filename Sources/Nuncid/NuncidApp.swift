@@ -241,8 +241,9 @@ enum AutomatedWindowProbe {
             case .inspect: self.performActivationCommand()
             case .pin: self.coordinator.performPinCommand()
             case .cancel:
-                SettingsConfirmation.handleEscape(in: NSApp.isActive ? NSApp.keyWindow : nil,
-                                                  otherwise: self.coordinator.escapeInspection)
+                // The helper and setup card can be key without activating the app.
+                let focus = self.permissionFlow.focusedRemovalSheet ?? (NSApp.isActive ? NSApp.keyWindow : nil)
+                SettingsConfirmation.handleEscape(in: focus, otherwise: self.coordinator.escapeInspection)
             }
         }
         configureHotKeys()
@@ -257,6 +258,9 @@ enum AutomatedWindowProbe {
             }
         }
         if CommandLine.arguments.contains("--settings-probe") || CommandLine.arguments.contains("--settings-capture-probe") {
+            if AutomatedWindowProbe.active, CommandLine.arguments.contains("--permission-stale-probe") {
+                permissionFlow.record(preflightGranted: true, access: .stale)
+            }
             DispatchQueue.main.async { [weak self] in self?.openSettings() }
         }
         if CommandLine.arguments.contains("--about-probe") || CommandLine.arguments.contains("--about-capture-probe") {
@@ -510,7 +514,7 @@ struct SettingsConfirmation {
     private static let sheetID = NSUserInterfaceItemIdentifier("Nuncid.SettingsConfirmation")
 
     // Detection owns a global Escape shortcut. Give only the focused
-    // Settings confirmation priority, without changing registrations.
+    // confirmation priority, without changing registrations.
     @MainActor static func handleEscape(in keyWindow: NSWindow?, otherwise escapeInspection: () -> Void) {
         guard let sheet = keyWindow?.attachedSheet ?? keyWindow, sheet.identifier == sheetID,
               let parent = sheet.sheetParent else {

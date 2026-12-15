@@ -86,12 +86,15 @@ jobs:
               preview(f"about-{mode}", *flags, "--about-capture-probe")
               preview(f"setup-{mode}", *flags, "--permission-capture-probe")
               preview(f"setup-stale-{mode}", *flags, "--permission-stale-probe", "--permission-capture-probe")
+              preview(f"helper-stale-{mode}", *flags, "--permission-stale-probe", "--permission-helper-probe", "--permission-capture-probe")
           for pane in ("detection", "markers", "pinned", "appearance", "trackers", "updates", "privacy", "developer"):
               for mode in ("light", "dark"):
                   args = [] if pane == "detection" else [f"--settings-{pane}-probe"]
                   if mode == "dark":
                       args.append("--settings-dark-probe")
                   preview(f"{pane}-{mode}", *args, "--settings-capture-probe")
+                  if pane == "privacy":
+                      preview(f"privacy-stale-{mode}", *args, "--permission-stale-probe", "--settings-capture-probe")
                   if pane in ("privacy", "trackers"):
                       for state in (("pending", "success", "failure") if pane == "privacy" else ("failure",)):
                           preview(f"{pane}-{state}-{mode}", *args, f"--forget-{state}-probe", "--settings-capture-probe")

@@ -81,6 +81,7 @@ import SwiftUI
     }
 
     func pauseChecks() {
+        invalidateRemoval()
         lastDetail = nil
         consecutiveStaleSamples = 0
     }
@@ -122,23 +123,106 @@ import SwiftUI
         let previouslyAllowed = captureAllowed
         if access != next, next == .stale || next == .missing, verification != nil { verification = nil }
         if granted != preflightGranted { granted = preflightGranted }
-        if access != next { access = next }
+        if access != next {
+            invalidateRemoval()
+            access = next
+        }
         if next == .ready, restartRequired { restartRequired = false }
         if previouslyAllowed != captureAllowed { onCaptureChange?(captureAllowed) }
     }
 
-    func removeStaleApproval() {
-        guard access == .stale, !removingApproval else { return }
+    private var approvalRevision = 0
+    private weak var approvalSheet: NSWindow?
+
+    var focusedRemovalSheet: NSWindow? {
+        guard let sheet = approvalSheet, sheet.isVisible, let parent = sheet.sheetParent,
+              sheet.isKeyWindow || parent.isKeyWindow else { return nil }
+        return sheet
+    }
+
+    func cancelRemoval(on window: NSWindow) {
+        if approvalSheet?.sheetParent === window { invalidateRemoval() }
+    }
+
+    private func invalidateRemoval() {
+        approvalRevision += 1
+        if let sheet = approvalSheet, let parent = sheet.sheetParent {
+            parent.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        }
+        approvalSheet = nil
+    }
+
+    static let removalConfirmation = SettingsConfirmation(
+        title: "Remove Nuncid’s Screen Recording approval?",
+        message: "Only Nuncid’s approval will be removed. Add Nuncid again in System Settings and restart the app to use detection.",
+        action: "Remove Approval", destructive: true)
+
+    /// A button can outlive the sample that made it visible. Check before
+    /// presenting the question and again when the user confirms.
+    func prepareRemoval(read: ScreenSession.Read, preflight: @escaping () -> Bool,
+                        windows: @escaping () -> [ScreenCaptureWindowRecord]) -> (() -> Bool)? {
+        let stillStale = { [weak self] in
+            guard let self, !removingApproval, !restarting, access == .stale,
+                  checkAccess(.verify, read: read, preflight: preflight, windows: windows),
+                  access == .stale, read.current else { return false }
+            return true
+        }
+        guard stillStale() else { return nil }
+        approvalRevision += 1
+        let expected = approvalRevision
+        return { [weak self] in
+            guard let self, approvalRevision == expected else { return false }
+            approvalRevision += 1
+            guard stillStale() else { return false }
+            removingApproval = true
+            return true
+        }
+    }
+
+    func requestRemoval(on window: NSWindow?) {
+        guard let window, window.isVisible, window.attachedSheet == nil, approvalSheet?.sheetParent == nil,
+              !removingApproval, !restarting, access == .stale else { return }
+#if DEBUG
+        guard !AutomatedWindowProbe.active else { return }
+#endif
+        guard AppRelaunch.bundleURL() != nil else {
+            error = "Open the installed Nuncid.app to remove its approval."
+            return
+        }
         error = nil
-        removingApproval = true
-        let bundleIdentifier = Bundle.main.bundleIdentifier ?? AppIdentity.bundleIdentifier
-        Task { [weak self] in
-            let outcome = await Task.detached {
-                ScreenRecordingApprovalReset.run(bundleIdentifier: bundleIdentifier)
-            }.value
+        let read = ScreenSession.shared.read
+        guard let authorize = prepareRemoval(read: read, preflight: CGPreflightScreenCaptureAccess,
+                                             windows: ScreenCaptureAccessProbe.currentWindows) else {
+            if access == .stale { error = "Approval unchanged. Verify access again." }
+            return
+        }
+        approvalSheet = Self.removalConfirmation.present(on: window) { [weak self] in
             guard let self else { return }
-            self.removingApproval = false
+            guard authorize() else {
+                if !removingApproval { error = "Approval unchanged. Verify access again." }
+                return
+            }
+            removeStaleApproval(read: read)
+        }?.window
+    }
+
+    private func removeStaleApproval(read: ScreenSession.Read) {
+        Task { [weak self] in
+            guard let self else { return }
+            guard read.current, access == .stale, !restarting else {
+                removingApproval = false
+                error = "Approval unchanged. Verify access again."
+                return
+            }
+            let outcome = await Task.detached {
+                ScreenRecordingApprovalReset.run(read: read)
+            }.value
+            removingApproval = false
+            guard read.current else { return }
             switch outcome {
+            case .cancelled:
+                checkAccess(.verify, read: read)
+                error = "Approval unchanged. Verify access again."
             case .removed:
                 self.record(preflightGranted: false, access: .missing)
                 self.openSystemSettings()
@@ -150,6 +234,8 @@ import SwiftUI
     }
 
     func openSystemSettings() {
+        guard !removingApproval else { return }
+        invalidateRemoval()
         error = nil
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"),
               NSWorkspace.shared.open(url) else {
@@ -167,12 +253,40 @@ import SwiftUI
     }
 
     func restart() {
-        guard !restarting else { return }
+        guard !restarting, !removingApproval else { return }
+        invalidateRemoval()
         error = nil; restarting = true
         restarter.restart { [weak self] message in
             self?.restarting = false
             self?.error = message
         }
+    }
+}
+
+/// Attach the sheet to the invoking Settings window, helper or card,
+/// including a click in a nonactivating panel.
+private struct ApprovalRemovalButton: NSViewRepresentable {
+    @ObservedObject var flow: ScreenRecordingPermissionFlow
+
+    final class Control: NSButton {
+        weak var flow: ScreenRecordingPermissionFlow?
+        @objc func request() {
+            guard isEnabled, !isHiddenOrHasHiddenAncestor else { return }
+            flow?.requestRemoval(on: window)
+        }
+    }
+
+    func makeNSView(context: Context) -> Control {
+        let button = Control(title: "Remove old approval…", target: nil, action: #selector(Control.request))
+        button.bezelStyle = .rounded
+        button.target = button
+        return button
+    }
+
+    func updateNSView(_ button: Control, context: Context) {
+        button.flow = flow
+        button.title = flow.removingApproval ? "Removing…" : "Remove old approval…"
+        button.isEnabled = !flow.removingApproval && !flow.restarting && flow.access == .stale
     }
 }
 
@@ -202,11 +316,10 @@ struct PermissionGuideView: View {
                 }
                 if flow.access == .stale {
                     step(1, title: "Remove the old approval") {
-                        Text("The old approval no longer works. Select Nuncid in Screen Recording and click the minus button.")
+                        Text("Nuncid can’t see other windows. Confirm removal below, or remove Nuncid in System Settings.")
                             .foregroundStyle(.secondary)
                         HStack {
-                            Button(flow.removingApproval ? "Removing…" : "Remove old approval") { flow.removeStaleApproval() }
-                                .disabled(flow.removingApproval)
+                            ApprovalRemovalButton(flow: flow).fixedSize()
                             Button("Open System Settings…") { flow.openSystemSettings() }
                         }
                     }
@@ -220,7 +333,7 @@ struct PermissionGuideView: View {
                             .foregroundStyle(.secondary)
                         HStack {
                             Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
-                                .buttonStyle(.bordered).controlSize(.large).disabled(flow.restarting)
+                                .buttonStyle(.bordered).controlSize(.large).disabled(flow.restarting || flow.removingApproval)
                             Button("Verify access") { flow.verifyAccess() }
                                 .buttonStyle(.bordered).controlSize(.large)
                         }
@@ -239,7 +352,7 @@ struct PermissionGuideView: View {
                         Text(flow.granted ? "Access detected. Restart to finish setup." : "After enabling access, restart to apply it.")
                             .foregroundStyle(.secondary)
                         Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
-                            .buttonStyle(.bordered).controlSize(.large).disabled(flow.restarting)
+                            .buttonStyle(.bordered).controlSize(.large).disabled(flow.restarting || flow.removingApproval)
                     }
                 }
                 if let verification = flow.verification {
@@ -412,15 +525,19 @@ private struct PermissionHelperView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(flow.access == .stale ? "Remove Nuncid, then drag it back in" : "Drag Nuncid into Screen Recording").font(.headline)
             PermissionAppTile(appURL: flow.appURL)
-            HStack {
-                Text(flow.access == .stale ? "Remove the old row, turn the switch on, then restart." : "Turn its switch on, then restart.")
+            if flow.access == .stale {
+                Text("After adding Nuncid again, turn its switch on and restart.")
                     .font(.callout).foregroundStyle(.secondary)
-                Spacer()
+            }
+            HStack {
                 if flow.access == .stale {
-                    Button(flow.removingApproval ? "Removing…" : "Remove old approval") { flow.removeStaleApproval() }
-                        .disabled(flow.removingApproval)
+                    ApprovalRemovalButton(flow: flow).fixedSize()
+                } else {
+                    Text("Turn its switch on, then restart.").font(.callout).foregroundStyle(.secondary)
                 }
-                Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }.disabled(flow.restarting)
+                Spacer()
+                Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
+                    .disabled(flow.restarting || flow.removingApproval)
             }
             if let error = flow.error { Text(error).font(.caption).foregroundStyle(.red) }
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -444,11 +561,10 @@ struct PermissionPrivacyStatus: View {
                     if flow.needsGuidance {
                         Button("Open System Settings…") { flow.openSystemSettings() }
                         if flow.access == .stale {
-                            Button(flow.removingApproval ? "Removing…" : "Remove old approval") { flow.removeStaleApproval() }
-                                .disabled(flow.removingApproval)
+                            ApprovalRemovalButton(flow: flow).fixedSize()
                         }
                         if flow.restartRequired {
-                            Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }.disabled(flow.restarting)
+                            Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }.disabled(flow.restarting || flow.removingApproval)
                         }
                     }
                     if flow.access != .missing {
