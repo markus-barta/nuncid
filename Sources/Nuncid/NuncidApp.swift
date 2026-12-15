@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreGraphics
 import SwiftUI
 
@@ -232,6 +233,10 @@ enum AutomatedWindowProbe {
         coordinator = HoverCoordinator(appState: self)
         hotKeyMonitor.onCommand = { [weak self] command in
             guard let self else { return }
+            // Carbon can consume the combination before the focused recorder
+            // gets keyDown. Never perform the action it is trying to record.
+            if ShortcutRecorderButton.consume(command, in: NSApp.isActive ? NSApp.keyWindow : nil,
+                                              inspect: self.inspectHotKey, pin: self.pinHotKey) { return }
             switch command {
             case .inspect: self.performActivationCommand()
             case .pin: self.coordinator.performPinCommand()
@@ -1074,61 +1079,129 @@ struct SettingsConfirmation {
 #endif
 }
 
-private final class ShortcutRecorderButton: NSButton {
+final class ShortcutRecorderButton: NSButton {
     var hotKey: HotKey?
     var forbiddenHotKey: HotKey?
     var onChange: ((HotKey?) -> Void)?
     var onFeedback: ((PreferenceFeedback?) -> Void)?
-    private var recording = false
+    var windowNotifications = NotificationCenter.default
+    private var focusWatch: AnyCancellable?
+    var recording: Bool { focusWatch != nil }
     override var acceptsFirstResponder: Bool { true }
 
     override func resignFirstResponder() -> Bool {
         let didResign = super.resignFirstResponder()
-        if didResign, recording { cancelRecording() }
+        if didResign, recording { endRecording(nil) }
         return didResign
     }
 
-    override func mouseDown(with event: NSEvent) {
-        recording = true
+    static func consume(_ command: GlobalHotKeyMonitor.Command, in window: NSWindow?,
+                        inspect: HotKey?, pin: HotKey?) -> Bool {
+        guard let window, window.isVisible, window.attachedSheet == nil,
+              let button = window.firstResponder as? ShortcutRecorderButton,
+              button.window === window, button.recording, button.isEnabled, !button.isHiddenOrHasHiddenAncestor else { return false }
+        switch command {
+        case .cancel: button.capture(.cancel)
+        case .inspect: if let inspect { button.record(inspect) }
+        case .pin: if let pin { button.record(pin) }
+        }
+        return true
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        beginRecording()
+        return recording
+    }
+
+    @objc func beginRecording() {
+        guard isEnabled, !recording, !isHiddenOrHasHiddenAncestor, let window,
+              window.makeFirstResponder(self), window.firstResponder === self else { return }
+        focusWatch = windowNotifications.publisher(for: NSWindow.didResignKeyNotification, object: window)
+            .merge(with: windowNotifications.publisher(for: NSWindow.willCloseNotification, object: window))
+            .sink { [weak self] _ in self?.endRecording(nil) }
         title = "Press shortcut…"
         bezelColor = .controlAccentColor
         contentTintColor = .white
-        window?.makeFirstResponder(self)
+        announce("Press a shortcut. Escape cancels.")
     }
+
     override func keyDown(with event: NSEvent) {
-        guard recording else { return super.keyDown(with: event) }
-        let candidate = HotKey(keyCode: UInt32(event.keyCode), modifiers: Self.modifiers(from: event.modifierFlags), keyLabel: Self.label(for: event))
-        switch ShortcutCapturePolicy.decision(for: candidate, forbiddenHotKey: forbiddenHotKey) {
+        let modifiers = Self.modifiers(from: event.modifierFlags)
+        guard recording else {
+            if modifiers.isEmpty, [36, 49, 76].contains(event.keyCode) {
+                if !event.isARepeat { beginRecording() }
+                return
+            }
+            return super.keyDown(with: event)
+        }
+        if event.keyCode == 48, modifiers.isEmpty || modifiers == .shift {
+            endRecording(nil)
+            if modifiers == .shift { window?.selectPreviousKeyView(self) }
+            else { window?.selectNextKeyView(self) }
+            return
+        }
+        guard !event.isARepeat else { return }
+        record(HotKey(keyCode: UInt32(event.keyCode), modifiers: modifiers, keyLabel: Self.label(for: event)))
+    }
+
+    private func record(_ candidate: HotKey) {
+        capture(ShortcutCapturePolicy.decision(for: candidate, forbiddenHotKey: forbiddenHotKey))
+    }
+
+    private func capture(_ decision: ShortcutCaptureDecision) {
+        switch decision {
         case .cancel:
-            cancelRecording()
+            endRecording(nil)
             window?.makeFirstResponder(nil)
         case .clear:
             finish(nil, feedback: .success("Shortcut cleared."))
         case .rejectUnsafe:
-            onFeedback?(.problem("Use ⌘, ⌥, or ⌃ with regular keys. Function keys may be used alone.")); NSSound.beep(); return
+            reject("Use ⌘, ⌥, or ⌃ with regular keys. Function keys may be used alone.")
         case .rejectDuplicate:
-            onFeedback?(.problem("Detection and Pinned Card need different shortcuts.")); NSSound.beep(); return
-        case .accept(let hotKey):
-            finish(hotKey, feedback: .success("Shortcut updated."))
+            reject("Detection and Pinned Card need different shortcuts.")
+        case .accept(let candidate):
+            if candidate.conflicts(with: hotKey) {
+                endRecording(nil)
+                window?.makeFirstResponder(nil)
+            } else {
+                finish(candidate, feedback: .success("Shortcut updated."))
+            }
         }
     }
+
+    private func reject(_ message: String) {
+        onFeedback?(.problem(message))
+        announce(message)
+#if DEBUG
+        guard !AutomatedWindowProbe.active else { return }
+#endif
+        NSSound.beep()
+    }
+
+    private func announce(_ message: String) {
+#if DEBUG
+        guard !AutomatedWindowProbe.active else { return }
+#endif
+        NSAccessibility.post(element: self, notification: .announcementRequested,
+            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    }
+
     private func finish(_ value: HotKey?, feedback: PreferenceFeedback) {
-        recording = false
         hotKey = value
-        title = value?.label ?? "Not set"
-        bezelColor = nil
-        contentTintColor = nil
-        onFeedback?(feedback)
+        endRecording(feedback)
         onChange?(value)
         window?.makeFirstResponder(nil)
     }
-    private func cancelRecording() {
-        recording = false
+
+    private func endRecording(_ feedback: PreferenceFeedback?) {
+        focusWatch = nil
         title = hotKey?.label ?? "Not set"
         bezelColor = nil
         contentTintColor = nil
-        onFeedback?(nil)
+        onFeedback?(feedback)
+        if let feedback { announce(feedback.message) }
     }
+
     private static func modifiers(from flags: NSEvent.ModifierFlags) -> HotKeyModifiers {
         var result: HotKeyModifiers = []
         if flags.contains(.command) { result.insert(.command) }
@@ -1174,6 +1247,9 @@ private struct ShortcutRecorder: NSViewRepresentable {
     @Binding var feedback: PreferenceFeedback?
     func makeNSView(context: Context) -> ShortcutRecorderButton {
         let button = ShortcutRecorderButton(title: hotKey?.label ?? "Not set", target: nil, action: nil)
+        button.target = button
+        button.action = #selector(ShortcutRecorderButton.beginRecording)
+        button.setAccessibilityHelp("Press to record a shortcut. Escape cancels.")
         button.bezelStyle = .rounded
         button.controlSize = .large
         button.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
@@ -1184,7 +1260,7 @@ private struct ShortcutRecorder: NSViewRepresentable {
     func updateNSView(_ button: ShortcutRecorderButton, context: Context) {
         button.hotKey = hotKey
         button.forbiddenHotKey = forbiddenHotKey
-        if button.window?.firstResponder !== button {
+        if !button.recording {
             button.title = hotKey?.label ?? "Not set"
         }
     }

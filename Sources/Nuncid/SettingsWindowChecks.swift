@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Carbon
 import SwiftUI
 
 @MainActor enum SettingsWindowChecks {
@@ -64,6 +65,27 @@ import SwiftUI
         }
         state.checkProbeIsolation()
         print("Settings browser link removal cancellation and confirmation passed")
+        guard checkShortcutRecording(in: reopened) else {
+            fputs("self-test failed: shortcut recording and registered commands\n", stderr)
+            Darwin.exit(1)
+        }
+        state.checkProbeIsolation()
+        print("Settings shortcut recorder command routing and keyboard checks passed")
+        // Exercise delivered callbacks only. Never change secure input on a
+        // developer's desktop or depend on synthetic system-wide key events.
+        if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+           ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted" {
+            guard EnableSecureEventInput() == noErr else {
+                fputs("self-test failed: could not enter secure input\n", stderr); Darwin.exit(1)
+            }
+            // Balance exactly our own request, even on a failed assertion.
+            let passed = IsSecureEventInputEnabled() && checkShortcutRecording(in: reopened)
+            guard DisableSecureEventInput() == noErr, passed else {
+                fputs("self-test failed: secure input recorder callbacks\n", stderr); Darwin.exit(1)
+            }
+            state.checkProbeIsolation()
+            print("Settings shortcut recorder callbacks passed with secure input enabled")
+        }
         // A local probe must not animate a window to another display's Dock.
         if NuncidWindowPlacement.probeScreen == nil {
             reopened.miniaturize(nil)
@@ -154,6 +176,72 @@ import SwiftUI
         }
         SettingsConfirmation.handleEscape(in: window) { detection.stop() }
         return !detection.enabled
+    }
+
+    /// Exercise the actual Settings button with in-process commands and a
+    /// local sink. Never register shortcuts, type globally or start capture.
+    private static func checkShortcutRecording(in window: NSWindow) -> Bool {
+        func find(_ view: NSView) -> ShortcutRecorderButton? {
+            if let button = view as? ShortcutRecorderButton { return button }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        guard let content = window.contentView, let button = find(content) else { return false }
+        let change = button.onChange, feedback = button.onFeedback
+        let saved = button.hotKey, forbidden = button.forbiddenHotKey
+        let notifications = button.windowNotifications
+        button.windowNotifications = NotificationCenter()
+        defer {
+            button.windowNotifications = notifications
+            window.makeFirstResponder(nil)
+            button.onChange = change; button.onFeedback = feedback
+            button.hotKey = saved; button.forbiddenHotKey = forbidden
+            button.title = saved?.label ?? "Not set"
+        }
+        var writes: [HotKey?] = [], latest: PreferenceFeedback?
+        button.onChange = { writes.append($0) }
+        button.onFeedback = { latest = $0 }
+        button.hotKey = .inspect; button.forbiddenHotKey = .pin
+        func send(_ command: GlobalHotKeyMonitor.Command, to target: NSWindow?) -> Bool {
+            ShortcutRecorderButton.consume(command, in: target, inspect: .inspect, pin: .pin)
+        }
+        func press(_ code: UInt16) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: code)!
+            button.keyDown(with: event)
+        }
+        guard window.makeFirstResponder(button), !send(.inspect, to: window),
+              button.accessibilityPerformPress(), button.recording, !send(.inspect, to: nil),
+              send(.pin, to: window), latest?.severity == .problem, button.recording,
+              send(.cancel, to: window), !button.recording, !send(.cancel, to: window) else { return false }
+        for key: UInt16 in [36, 49] {
+            press(key)
+            guard button.recording, send(.inspect, to: window), !button.recording, writes.isEmpty else { return false }
+        }
+        button.performClick(nil)
+        guard button.recording, window.makeFirstResponder(nil), !button.recording,
+              !send(.pin, to: window), writes.isEmpty else { return false }
+        button.performClick(nil)
+        press(48)
+        guard !button.recording, writes.isEmpty else { return false }
+        // Keep simulated lifecycle notifications private to the recorder.
+        for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+            button.beginRecording()
+            guard button.recording else { return false }
+            button.windowNotifications.post(name: name, object: window)
+            guard !button.recording, !send(.inspect, to: window), writes.isEmpty else { return false }
+        }
+        button.hotKey = .pin; button.forbiddenHotKey = .inspect
+        button.beginRecording()
+        guard send(.inspect, to: window), latest?.severity == .problem, button.recording,
+              send(.pin, to: window), !button.recording, writes.isEmpty else { return false }
+        button.beginRecording()
+        press(111) // F12
+        let function = HotKey(keyCode: 111, modifiers: [], keyLabel: "F12")
+        guard !button.recording, writes == [function], latest?.severity == .success else { return false }
+        button.beginRecording()
+        press(51)
+        return !button.recording && writes == [function, nil] && latest?.severity == .success
     }
 
     private static func lookupButton(in view: NSView) -> NSButton? {
