@@ -72,7 +72,9 @@ enum ScreenReferenceClassifier {
     // Detect a hint even when truncation hides the entire repository or
     // part of its owner. Such hints must veto scope inherited from elsewhere.
     private static let originFragment = regex(#"(?i)\bh[a-z:/.]{0,17}?(?=…|\.{2}|\s|$)"#)
-    private static let pathFragment = regex(#"(?:^|[\s(\[<"'‘“])(?:…|\.{2,})[^\s]*/"#)
+    private static let markupOpeners = "([{<\"'`“‘«„‚»‹*|"
+    // Two dots followed by a slash are a relative path, not an ellipsis.
+    private static let pathFragment = regex(#"(?:^|[\s\#(NSRegularExpression.escapedPattern(for: markupOpeners))])(?:…|\.{2}(?!/))\S*/"#)
     private static let repoStart = regex(#"(?i)https?://github\.com(?=[/?#\s…]|\.\.|$)"#)
     private static let repoURL = regex(#"(?i)https?://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)"#)
     private static let slug = regex(#"(?<![\w./-])([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)(?![\w./-])"#)
@@ -606,7 +608,7 @@ enum ScreenReferenceClassifier {
         }
         for c in before.reversed() {
             if c.isWhitespace { break }
-            guard "([{<\"'`“‘«„‚»‹*|".contains(c) else { return nil }
+            guard markupOpeners.contains(c) else { return nil }
         }
         guard let container = containers[0].pattern.matches(in: text, range: fullRange(text))
                 .first(where: { $0.range.location == prefix.location }),

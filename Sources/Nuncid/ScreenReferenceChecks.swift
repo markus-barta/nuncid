@@ -476,6 +476,18 @@ enum ScreenReferenceChecks {
         let cutLeft = OCRContextFragment(text: "b.com/inspr-at/paimos/pull/722", lineIndex: 2, order: 2,
             region: .init(x: 0.1, y: 0.24, width: 0.6, height: 0.04), contextGroup: 1, startClipped: true)
         withheld(.init(fragments: [url, fragment("PR #722", 1, 0.1, 0.20, 0.55), cutLeft]), "cropped origin on neighbor")
+        for opener in "([{<\"'`“‘«„‚»‹*|" {
+            for mark in ["…", "..", "..."] {
+                check(pulls(.init(lines: ["PAI PR #722 \(opener)\(mark)hub.com/other/repo"])).isEmpty,
+                      "shortened host inside markup borrowed a project")
+            }
+        }
+        let adjacentPath = fragment("cd ../nixcfg", 2, 0.1, 0.24, 0.3)
+        for mention in ["gh pr view 722", "Deployment PR #722 touches ../shared/x"] {
+            let references = pulls(.init(fragments: [url, adjacentPath, fragment(mention, 1, 0.1, 0.20, 0.4)]))
+            check(references == Array(repeating: .pullRequest(number: 722, repo: "markus-barta/nixcfg"), count: 2),
+                  "ordinary relative paths must preserve window scope")
+        }
         for path in ["…hub.com/inspr-at/paimos", "...com/inspr-at/paimos",
                      gitHubOrigin + "/inspr-at/paimos/blob/" + String(repeating: "a", count: 72)] {
             withheld(.init(fragments: [url, fragment(path + " PR #722", 1, 0.1, 0.20, 0.7)]),
