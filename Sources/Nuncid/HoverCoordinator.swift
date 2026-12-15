@@ -1081,6 +1081,31 @@ enum LookupSourceLifecyclePolicy {
             return ["refocused number skipped the original route check"]
         }
         coordinator.handleInput(.escape)
+        for pinning in [true, false] {
+            if pinning { overlay.unpin() }
+            refresh([sand, salt])
+            coordinator.handleInput(.letters("salt"))
+            coordinator.commitEditing(automatic: true)
+            coordinator.handleInput(.digits("41"))
+            coordinator.leaveInput()
+            if pinning { coordinator.togglePinFromOverlay() }
+            else { coordinator.toggleDetection(at: center, waitForTarget: true) }
+            guard overlay.debugInput == "SALT-41", overlay.debugKeyHint == .submit,
+                  coordinator.editTask == nil, coordinator.editState.appliedProject == "SALT" else {
+                return ["changing mode detached the number from its project"]
+            }
+            coordinator.handleInput(.digits("2"))
+            guard overlay.debugInput == "SALT-412", overlay.debugReturn(), overlay.debugReturn(release: true),
+                  let submitted = coordinator.editTask, !coordinator.editState.hasInput,
+                  overlay.debugInput == "SALT-412" else { return ["mode change retargeted the next digit or Return"] }
+            coordinator.leaveInput()
+            guard !submitted.isCancelled else { return ["focus change cancelled a submitted number"] }
+            coordinator.resetEditing() // Retire the submitted lookup before yielding.
+            overlay.clearUnconfirmedInput()
+            if !pinning { coordinator.stopDetection() }
+            await submitted.value
+            guard await reads.sent.isEmpty else { return ["mode change ran a cancelled lookup"] }
+        }
         print("Number pause cancelled on focus loss and kept its draft and route for Return")
         for initial in [[sand], [sand, moved], []] {
             for event in [nil, .submit, .digits("2"), .backspace, .paste("73")] as [PinnedInputEvent?] {
@@ -2181,7 +2206,7 @@ enum LookupSourceLifecyclePolicy {
         if requiresAccess && (screenPaused || appState?.canDetect != true) { return }
         detection.toggle(); detectionOrigin = point
         directGeneration += 1
-        resetEditing()
+        prepareForModeChange()
         if !overlay.isVisible { overlay.showExploration([], status: "Detection on · Point at an ID", near: point) }
         if screenPaused || waitForTarget || !eligibleDetectionTarget(point) { armDetectionTarget() }
         else { resumeDetectionIfAvailable() }
@@ -2396,7 +2421,7 @@ enum LookupSourceLifecyclePolicy {
             activity.selected(overlay.selectedLine)
             return
         }
-        if !overlay.hasHostChoice { resetEditing() }
+        if !overlay.hasHostChoice { prepareForModeChange() }
         overlay.pin()
         syncSelectionContext()
         activity.status("Pinned")
@@ -2451,6 +2476,17 @@ enum LookupSourceLifecyclePolicy {
     private func syncSelectionContext() {
         guard let (project, number) = overlay.selectedLine.flatMap({ Self.projectAndNumber(from: $0.key) }) else { return }
         PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults)
+    }
+
+    // Pinning and enabling detection reuse the card. Keep an unfinished
+    // entry paired with its displayed destination until a result replaces it.
+    private func prepareForModeChange() {
+        if overlay.isVisible, editState.hasInput {
+            leaveInput()
+        } else {
+            resetEditing()
+            overlay.clearUnconfirmedInput()
+        }
     }
 
     private func leaveInput() {
