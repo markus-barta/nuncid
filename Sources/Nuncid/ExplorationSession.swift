@@ -733,9 +733,8 @@ private final class ExplorationMarkerView: NSView {
                 // Navigation can precede geometry during a rescan. Do not
                 // strand a selection on the last job we are about to retire.
                 let retired = !occurrences.contains { $0.jobID == previous.jobID }
-                if selected == previous.jobID, retired || selectedBounds.map({
-                    ExplorationPolicy.sameOccurrence($0, previous.anchor.bounds)
-                }) != false {
+                let atSelection = selectedBounds.map { ExplorationPolicy.sameOccurrence($0, previous.anchor.bounds) }
+                if selected == previous.jobID, retired || atSelection == true {
                     selected = id
                     selectedBounds = anchor.bounds
                     refreshSelection()
@@ -1268,10 +1267,24 @@ private final class ExplorationMarkerView: NSView {
             // Only the occurrence at the link's position may change selection.
             let repeatBounds = lower.offsetBy(dx: 0, dy: -45)
             publish(key, repeatBounds)
+            // Navigation can precede this scan. Without bounds, keep the
+            // selected job as long as a plain occurrence is still visible.
+            session.selectedBounds = linkFirst ? nil : lower
             publish(link, repeatBounds)
             publish(key, upper)
             guard session.selected == multi, session.occurrences.filter({ $0.jobID == single }).count == 2,
                   session.jobs.count == 2 else { return ["overlapping tiles displaced an explicit URL or moved selection"] }
+            // The selected occurrence becomes a URL while another plain
+            // one still exists. Now the known position must follow the URL.
+            let exact = lower.offsetBy(dx: 0, dy: -90)
+            publish(key, exact)
+            session.selectedBounds = exact
+            publish(link, exact)
+            guard session.selected == single, session.selectedBounds == exact, overlay.selectedLine == nil,
+                  session.occurrences.contains(where: { $0.jobID == multi })
+            else { return ["the URL at the selected position lost to another occurrence"] }
+            session.select(multi, retry: false, near: point)
+            guard overlay.selectedLine?.source == "pma" else { return ["the other plain key lost its result"] }
             // Simulate navigation before geometry arrives, and a stale
             // selection rectangle from a previous scan.
             session.selectedBounds = linkFirst ? nil : repeatBounds
