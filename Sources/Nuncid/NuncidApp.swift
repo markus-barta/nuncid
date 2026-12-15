@@ -840,6 +840,7 @@ struct SettingsConfirmation {
         if CommandLine.arguments.contains("--inspection-state-self-test") {
             Task { @MainActor in
                 var failures = await ExplorationSession.checkInspectionLifetimes() + HoverCoordinator.checkTimers()
+                failures += MenuBarClickRoutingProbe.checkDispatch()
                 failures += await HoverCoordinator.checkManualPrivacy()
                 failures += await TrackerReadBudget().checkHandoffs()
                 failures += await TicketResolver.checkSharedReads()
@@ -2123,7 +2124,7 @@ private struct AboutView: View {
         }
 #endif
         if AppRelaunch.runHelperIfRequested() { return }
-        let application = NSApplication.shared
+        let application = NuncidApplication.shared
         let delegate = AppDelegate()
         application.setActivationPolicy(.accessory)
         application.delegate = delegate
