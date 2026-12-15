@@ -234,12 +234,17 @@ enum AutomatedWindowProbe {
 #endif
         presentationPreferences = presentation
         inspectHotKey = preferences.inspectHotKey
+        pinHotKey = preferences.pinHotKey
 #if DEBUG
         if AutomatedWindowProbe.active, CommandLine.arguments.contains("--settings-no-shortcut-probe") {
             inspectHotKey = nil
         }
+        if AutomatedWindowProbe.active, CommandLine.arguments.contains("--settings-conflict-probe") {
+            // Restoring the default would conflict with the current pin shortcut.
+            inspectHotKey = .pin
+            pinHotKey = .inspect
+        }
 #endif
-        pinHotKey = preferences.pinHotKey
         hotKeyMonitor = GlobalHotKeyMonitor()
         permissionFlow = ScreenRecordingPermissionFlow(updater: updater)
         permissionFlow.openUpdates = { [weak self] in
