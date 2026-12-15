@@ -3,6 +3,47 @@ import Foundation
 
 /// Synthetic fixtures only. No screenshot, private transcript or tracker call.
 enum ScreenReferenceChecks {
+    private static func checkAnchorPositions() -> [String] {
+        let start = CGRect(x: -920, y: -224, width: 110, height: 22)
+        let end = start.offsetBy(dx: 160, dy: 0)
+        let line = start.union(end)
+        func fragment(_ text: String, _ spans: [RecognizedTextSpan]) -> RecognizedTextFragment {
+            .init(text: text, confidence: 1, normalizedBounds: .zero, screenBounds: line, spans: spans)
+        }
+        for (earlier, other) in [("NUNCID-142", "NUNCID-142"), ("PR #42", "#42"), ("PR #142", "#142"),
+                                 ("0.42.8", "0.42.8"), ("42 tests", "42"),
+                                 ("https://github.com/example/demo/pull/42", "42")] {
+            let text = "🔎 Überblick \(earlier) then PR #42"
+            let last = (text as NSString).range(of: "#42", options: .backwards)
+            let refs = ScreenReferenceClassifier.classify(.init(lines: [text])).filter(\.isVisibleCandidate)
+            guard let token = refs.last?.token, token.raw == "42", token.characterOffset == last.location + 1
+            else { return ["missing attached PR label for repeated number"] }
+            let first = RecognizedTextSpan(literal: other, utf16Range: (text as NSString).range(of: other),
+                                           normalizedBounds: .zero, screenBounds: start)
+            let second = RecognizedTextSpan(literal: "#42", utf16Range: last,
+                                            normalizedBounds: .zero, screenBounds: end)
+            func anchor(_ spans: [RecognizedTextSpan]) -> CGRect? {
+                ScanFeedbackAnchor(token: token, fragments: [fragment(text, spans)])?.bounds
+            }
+            guard anchor([first, second]) == end, anchor([second, first]) == end,
+                  anchor([second]) == end, anchor([first]) == nil, anchor([]) == nil,
+                  anchor([second, second]) == nil else { return ["PR label borrowed another position"] }
+            if earlier == "NUNCID-142" {
+                guard let issue = refs.first?.token, issue.raw == earlier,
+                      ScanFeedbackAnchor(token: issue, fragments: [fragment(text, [first, second])])?.bounds == start
+                else { return ["an exact key lost its position next to a shorter number"] }
+            }
+        }
+        let unique = fragment("PR #42", [])
+        guard unique.screenBounds(forUTF16Range: NSRange(location: 4, length: 2), literal: "42") == line,
+              unique.screenBounds(forUTF16Range: NSRange(location: 4, length: 2), literal: "43") == nil,
+              unique.screenBounds(forUTF16Range: NSRange(location: 5, length: 1), literal: "2") == nil,
+              unique.screenBounds(forUTF16Range: NSRange(location: NSNotFound, length: 2), literal: "42") == nil
+        else { return ["ambiguous or invalid line fallback"] }
+        print("Repeated identifiers retained their own boxes and rejected ambiguous line highlights")
+        return []
+    }
+
     private static func checkCapturedWindows() -> [String] {
         let frame = CGRect(x: -600, y: 0, width: 600, height: 300)
         let plan = CapturePlan(rect: frame, displayBounds: frame, screenFrame: frame)
@@ -443,6 +484,7 @@ enum ScreenReferenceChecks {
         let moved = filter(recognized, blocking: 0)
         check(snapshots == 2 && moved.0.first == recognized[1], "the next tile reads fresh blockers")
         failures += checkCapturedWindows()
+        failures += checkAnchorPositions()
         check(!ScreenContextGeometry.isCompleteIdentifier(CGRect(x: 0, y: 20, width: 20, height: 10), in: CGRect(x: 0, y: 0, width: 100, height: 100)), "crop-edge token rejected")
 
         let payload = #"{"databaseId":42,"workflowName":"CI","displayTitle":"Build main","status":"completed","conclusion":"success","headBranch":"main","headSha":"abcdef1234567890","createdAt":"2026-09-07T10:00:00Z","startedAt":"2026-09-07T10:00:02Z","updatedAt":"2026-09-07T10:02:05Z","url":"https://github.com/example/project/actions/runs/42","event":"push"}"#
