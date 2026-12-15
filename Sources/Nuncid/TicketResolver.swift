@@ -317,6 +317,15 @@ actor TicketResolver {
             return nil
         }
 
+        // A retired owner must wake waiters for a fresh read, never
+        // publish its own failure through the deferred finishLookup.
+        func transient(_ reason: ManualLookupProblem) -> CacheEntry? {
+            guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false,
+                  access?.permits(spec) != false else { return nil }
+            end = .transient(reason)
+            return CacheEntry(line: nil, savedAt: Date(), problem: reason)
+        }
+
         // Only a successful command reaches a decoder, even for an empty reply.
         // Never diagnose an ordinary miss from command text.
         func verified(_ decoded: TicketLine?) throws -> TicketLine {
@@ -356,23 +365,18 @@ actor TicketResolver {
             line = nil
             problem = .timedOut
         } catch ReadFailure.oversized {
-            line = nil
-            end = .transient(.oversized)
+            return transient(.oversized)
         } catch ReadFailure.unverified {
             line = nil
             // Keep the existing cooldown for issues and runs. A rejected
             // PR has never been cached, so only share it with current waiters.
-            if case .pullRequest = spec { end = .transient(.unverified) }
-            else { problem = .unverified }
+            if case .pullRequest = spec { return transient(.unverified) }
+            problem = .unverified
         } catch {
             return nil
         }
         // Cancellation is not a negative lookup and must never poison the miss cache.
         guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false else { return nil }
-        if case let .transient(reason) = end {
-            guard access?.permits(spec) != false else { return nil }
-            return CacheEntry(line: nil, savedAt: Date(), problem: reason)
-        }
         if let access {
             guard access.performIfAllowed(spec, { remember(line, for: key, problem: problem) }) else { return nil }
         } else { remember(line, for: key, problem: problem) }
@@ -636,76 +640,66 @@ actor TicketResolver {
             }
             guard await fixture.calls == 2, await resolver.inFlight.isEmpty else { return ["duplicate reads or stranded waiters"] }
         }
-        let errors = await checkOversizedWaiters(spec)
+        let errors = await checkTransientWaiters(spec, error: .oversized, expected: .oversized)
         guard errors.isEmpty else { return errors }
-
-        let pull = CandidateSpec.pullRequest(number: 42, repo: "example/demo")
-        let fixture = SharedReadFixture()
-        defer { fixture.old.continuation.finish() }
-        fixture.fresh.continuation.finish()
-        let resolver = TicketResolver(lookupForTesting: { _ in
-            _ = await fixture.read()
-            throw ReadFailure.unverified
-        })
-        let owner = Task { await resolver.resolveManual(pull) }
-        for await _ in fixture.started.stream {}
-        let waiting = Task { await resolver.resolveManual(pull) }
-        guard await resolver.waitForDuplicates(pull.cacheKey, count: 1) else { return ["PR waiter did not join"] }
-        fixture.old.continuation.finish()
-        guard await owner.value.problem == .unverified, await waiting.value.problem == .unverified,
-              await fixture.calls == 1, await resolver.cache.isEmpty,
-              await resolver.resolveManual(pull).problem == .unverified, await fixture.calls == 2,
-              await resolver.inFlight.isEmpty else { return ["rejected PR repeated, cached or lost its reason"] }
-        return []
+        print("Oversized lookup shared only with current waiters and allowed fresh reads after cancellation, pause and clear")
+        return await checkTransientWaiters(.pullRequest(number: 42, repo: "example/demo"),
+                                           error: .unverified, expected: .unverified)
     }
 
-    private static func checkOversizedWaiters(_ spec: CandidateSpec) async -> [String] {
-        enum Outcome { case shared, cancelled, paused, cleared }
-        for outcome in [Outcome.shared, .cancelled, .paused, .cleared] {
+    private static func checkTransientWaiters(_ spec: CandidateSpec, error: ReadFailure,
+                                              expected: ManualLookupProblem) async -> [String] {
+        enum Outcome { case shared, cancelled, paused, revoked, cleared }
+        for outcome in [Outcome.shared, .cancelled, .paused, .revoked, .cleared] {
             let fixture = SharedReadFixture()
             let old = fixture.old.continuation
             defer { old.finish() }
             fixture.fresh.continuation.finish()
             let resolver = TicketResolver(lookupForTesting: { _ in
                 let line = await fixture.read()
-                if line.title == "Old" { throw ReadFailure.oversized }
+                if line.title == "Old" { throw error }
                 return line
             })
-            let session = ScreenSession(probe: { true })
+            let permitted = OSAllocatedUnfairLock(initialState: true)
+            let session = ScreenSession(probe: { permitted.withLock { $0 } })
             let read = session.read
             let owner = Task { await resolver.resolveWithExpiry(spec, screenRead: read) }
             for await _ in fixture.started.stream {}
             let waiting = Task { await resolver.resolveManual(spec) }
             let directory = TrackerDirectory(connections: TrackerConnection.defaults, projects: [], persists: false)
             let access = TrackerDirectory.IssueAccess(.continuation, directory: directory)
-            let retired = Task { await resolver.resolveManual(spec, access: access) }
-            guard await resolver.waitForDuplicates(spec.cacheKey, count: 2) else { return ["oversize waiters did not join"] }
+            // Only Paimos waiters lose access on a directory change.
+            let issue = if case .issue = spec { true } else { false }
+            let retired = issue ? Task { await resolver.resolveManual(spec, access: access) } : nil
+            guard await resolver.waitForDuplicates(spec.cacheKey, count: issue ? 2 : 1) else {
+                return ["transient waiters did not join"]
+            }
             directory.replace(connections: [], projects: [], persist: false)
             switch outcome {
             case .shared: break
             case .cancelled: owner.cancel()
             case .paused: session.set(.asleep, active: true)
+            case .revoked: permitted.withLock { $0 = false }
             case .cleared: _ = await resolver.clearCache().value
             }
             old.finish()
-            let stale = await retired.value
+            let stale = await retired?.value
             let result = await waiting.value
-            guard await owner.value == nil, stale.problem == nil, stale.line == nil else {
-                return ["a retired read received an oversized result"]
+            guard await owner.value == nil, stale?.problem == nil, stale?.line == nil else {
+                return ["a retired read received a transient result"]
             }
             switch outcome {
             case .shared:
-                guard result.problem == .oversized, result.line == nil, await fixture.calls == 1,
-                      await resolver.cache.isEmpty else { return ["oversized reply reread or cached"] }
-            case .cancelled, .paused:
+                guard result.problem == expected, result.line == nil, await fixture.calls == 1,
+                      await resolver.cache.isEmpty else { return ["transient reply reread or cached"] }
+            case .cancelled, .paused, .revoked:
                 guard result.line?.title == "Fresh", result.problem == nil else { return ["surviving waiter lost its read"] }
             case .cleared:
-                guard result.line == nil, result.problem == nil else { return ["oversize waiter crossed Forget"] }
+                guard result.line == nil, result.problem == nil else { return ["transient waiter crossed Forget"] }
             }
             guard await resolver.resolve(spec)?.title == "Fresh", await fixture.calls == 2,
-                  await resolver.inFlight.isEmpty else { return ["oversized lookup left a stale result or waiter"] }
+                  await resolver.inFlight.isEmpty else { return ["transient lookup left a stale result or waiter"] }
         }
-        print("Oversized lookup shared only with current waiters and allowed fresh reads after cancellation, pause and clear")
         return []
     }
 
