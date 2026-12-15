@@ -81,6 +81,7 @@ import SwiftUI
     }
 
     func pauseChecks() {
+        if verification != nil { verification = nil }
         invalidateRemoval()
         lastDetail = nil
         consecutiveStaleSamples = 0
@@ -111,19 +112,21 @@ import SwiftUI
     }
 
     func noteVerification() {
+        let result: ScreenRecordingVerification?
         switch access {
-        case .ready: verification = .confirmed
-        case .unconfirmed: verification = .needAnotherWindow
-        case .stale: verification = .stillBlocked
-        case .missing: verification = nil
+        case .ready: result = .confirmed
+        case .unconfirmed: result = .needAnotherWindow
+        case .stale: result = .stillBlocked
+        case .missing: result = nil
         }
+        if verification != result { verification = result }
     }
 
     func record(preflightGranted: Bool, access next: ScreenRecordingAccess) {
         let previouslyAllowed = captureAllowed
-        if access != next, next == .stale || next == .missing, verification != nil { verification = nil }
         if granted != preflightGranted { granted = preflightGranted }
         if access != next {
+            if verification != nil { verification = nil }
             invalidateRemoval()
             access = next
         }
@@ -248,7 +251,8 @@ import SwiftUI
 
     func settingsOpened() {
         let previouslyAllowed = captureAllowed
-        restartRequired = true
+        if verification != nil { verification = nil }
+        if !restartRequired { restartRequired = true }
         if previouslyAllowed { onCaptureChange?(false) }
     }
 
@@ -547,15 +551,22 @@ private struct PermissionHelperView: View {
 
 struct PermissionPrivacyStatus: View {
     @ObservedObject var flow: ScreenRecordingPermissionFlow
+    private var icon: (name: String, color: Color) {
+        if flow.needsGuidance { return ("exclamationmark.shield.fill", .orange) }
+        if flow.access == .ready { return ("checkmark.shield.fill", .green) }
+        return ("shield", .secondary)
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: flow.needsGuidance ? "exclamationmark.shield.fill" : "checkmark.shield.fill")
+            Image(systemName: icon.name)
                 .font(.system(size: 34)).symbolRenderingMode(.hierarchical)
-                .foregroundStyle(flow.needsGuidance ? Color.orange : Color.green)
+                .foregroundStyle(icon.color)
             VStack(alignment: .leading, spacing: 8) {
                 Text(ScreenRecordingAccessCopy.settingsTitle(access: flow.access, restartRequired: flow.restartRequired))
                     .font(.headline)
-                Text(ScreenRecordingAccessCopy.settingsDetail(access: flow.access, restartRequired: flow.restartRequired))
+                Text(ScreenRecordingAccessCopy.settingsDetail(access: flow.access, restartRequired: flow.restartRequired,
+                                                           verification: flow.verification))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     if flow.needsGuidance {
@@ -572,7 +583,7 @@ struct PermissionPrivacyStatus: View {
                             .help("Check whether Nuncid can see other windows, not only the Screen Recording switch.")
                     }
                 }
-                if let verification = flow.verification {
+                if let verification = flow.verification, flow.needsGuidance || verification != .needAnotherWindow {
                     Text(verification.message).font(.callout)
                         .foregroundStyle(verification == .confirmed ? Color.green : Color.secondary)
                 }

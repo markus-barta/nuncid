@@ -197,8 +197,46 @@ import Darwin
         return []
     }
 
+    static func checkVerification() -> [String] {
+        let cases: [(ScreenRecordingAccess, ScreenRecordingVerification?)] = [
+            (.missing, nil), (.ready, .confirmed), (.unconfirmed, .needAnotherWindow), (.stale, .stillBlocked)
+        ]
+        for (start, result) in cases {
+            for (end, _) in cases {
+                let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
+                flow.record(preflightGranted: start != .missing, access: start)
+                flow.noteVerification()
+                var changes = 0
+                let listener = flow.objectWillChange.sink { changes += 1 }
+                flow.noteVerification()
+                listener.cancel()
+                guard changes == 0, flow.verification == result else { return ["repeated verification changed feedback"] }
+                flow.record(preflightGranted: end != .missing, access: end)
+                guard flow.verification == (start == end ? result : nil),
+                      flow.captureAllowed == (end == .ready || end == .unconfirmed) else {
+                    return ["access change retained old feedback or changed detection"]
+                }
+                flow.noteVerification()
+                flow.pauseChecks()
+                guard flow.verification == nil else { return ["verification crossed a session boundary"] }
+                flow.noteVerification()
+                flow.settingsOpened()
+                guard flow.verification == nil, !flow.captureAllowed, flow.restartRequired else {
+                    return ["verification crossed a new setup"]
+                }
+            }
+        }
+        let hint = ScreenRecordingAccessCopy.settingsDetail(access: .unconfirmed, restartRequired: false)
+        let retry = ScreenRecordingAccessCopy.settingsDetail(access: .unconfirmed, restartRequired: false,
+                                                             verification: .needAnotherWindow)
+        guard hint.contains("another app’s window"), retry.contains("try again"), hint != retry,
+              ScreenRecordingAccessCopy.settingsTitle(access: .unconfirmed, restartRequired: true) == "Restart to finish setup"
+        else { return ["unconfirmed access must explain the next step"] }
+        return []
+    }
+
     static func run() -> [String] {
-        var failures = checkSession() + checkIdleAccess() + checkRemoval()
+        var failures = checkSession() + checkIdleAccess() + checkRemoval() + checkVerification()
         func check(_ value: Bool, _ name: String) { if !value { failures.append(name) } }
         let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
         check(flow.needsGuidance, "denied permission gates detection")
@@ -284,17 +322,6 @@ import Darwin
               "confirmed access keeps the allowed title")
         check(ScreenRecordingAccessCopy.settingsDetail(access: .ready, restartRequired: false) == "Nuncid is ready to recognize references on your screen.",
               "confirmed access keeps the ready detail")
-        let unconfirmed = ScreenRecordingPermissionFlow(granted: true, appURL: nil)
-        unconfirmed.record(preflightGranted: true, access: .unconfirmed)
-        unconfirmed.noteVerification()
-        check(unconfirmed.verification == .needAnotherWindow, "verify asks for another window when nothing can be compared")
-        unconfirmed.record(preflightGranted: true, access: .ready)
-        unconfirmed.noteVerification()
-        check(unconfirmed.verification == .confirmed, "verify confirms a live grant")
-        unconfirmed.record(preflightGranted: true, access: .stale)
-        check(unconfirmed.verification == nil, "a stale result clears a previous confirmation")
-        unconfirmed.noteVerification()
-        check(unconfirmed.verification == .stillBlocked, "verify explains a confirmed stale grant")
         let held = ScreenRecordingPermissionFlow(granted: true, appURL: nil)
         held.record(preflightGranted: true, access: .ready)
         held.applyLiveVerdict(.stale, preflightGranted: true, confirmStaleImmediately: false)

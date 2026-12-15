@@ -95,6 +95,12 @@ jobs:
                   preview(f"{pane}-{mode}", *args, "--settings-capture-probe")
                   if pane == "privacy":
                       preview(f"privacy-stale-{mode}", *args, "--permission-stale-probe", "--settings-capture-probe")
+                      unconfirmed = [*args, "--permission-unconfirmed-probe"]
+                      preview(f"privacy-unconfirmed-{mode}", *unconfirmed, "--settings-capture-probe")
+                      preview(f"privacy-restart-{mode}", *unconfirmed, "--permission-restart-probe", "--settings-capture-probe")
+                      for state in ("unconfirmed", "ready"):
+                          preview(f"privacy-{state}-verified-{mode}", *args, f"--permission-{state}-probe",
+                                  "--permission-verified-probe", "--settings-capture-probe")
                   if pane in ("privacy", "trackers"):
                       for state in (("pending", "success", "failure") if pane == "privacy" else ("failure",)):
                           preview(f"{pane}-{state}-{mode}", *args, f"--forget-{state}-probe", "--settings-capture-probe")

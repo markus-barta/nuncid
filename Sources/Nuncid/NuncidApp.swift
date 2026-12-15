@@ -258,8 +258,15 @@ enum AutomatedWindowProbe {
             }
         }
         if CommandLine.arguments.contains("--settings-probe") || CommandLine.arguments.contains("--settings-capture-probe") {
-            if AutomatedWindowProbe.active, CommandLine.arguments.contains("--permission-stale-probe") {
-                permissionFlow.record(preflightGranted: true, access: .stale)
+            if AutomatedWindowProbe.active {
+                let args = CommandLine.arguments
+                if args.contains("--permission-stale-probe") {
+                    permissionFlow.record(preflightGranted: true, access: .stale)
+                } else if args.contains("--permission-unconfirmed-probe") || args.contains("--permission-ready-probe") {
+                    permissionFlow.record(preflightGranted: true, access: args.contains("--permission-ready-probe") ? .ready : .unconfirmed)
+                }
+                if args.contains("--permission-restart-probe") { permissionFlow.settingsOpened() }
+                if args.contains("--permission-verified-probe") { permissionFlow.noteVerification() }
             }
             DispatchQueue.main.async { [weak self] in self?.openSettings() }
         }
