@@ -461,6 +461,26 @@ enum ScreenReferenceChecks {
         let croppedURL = OCRContextFragment(text: "PR #722 https://github.com/inspr-at/pai", lineIndex: 5, order: 5, confidence: 0.99,
             region: OCRNormalizedRegion(x: 0.1, y: 0.20, width: 0.7, height: 0.04), contextGroup: 1, endClipped: true)
         withheld(.init(fragments: [url, croppedURL]), "cropped repository URL")
+        let gitHubOrigin = "https://github.com"
+        for end in 1...gitHubOrigin.count {
+            let prefix = String(gitHubOrigin.prefix(end))
+            let cropped = OCRContextFragment(text: "PR #722 at " + prefix, lineIndex: 1, order: 1, confidence: 0.99,
+                region: .init(x: 0.1, y: 0.20, width: 0.7, height: 0.04), contextGroup: 1, endClipped: true)
+            withheld(.init(fragments: [url, cropped]), "cropped host")
+            for mark in ["…", "..."] {
+                check(pulls(.init(lines: ["PAI PR #722 at " + prefix + mark])).isEmpty,
+                      "shortened host borrowed a project")
+            }
+        }
+        check(pulls(.init(lines: ["PAI PR #722 https://"])).isEmpty, "a missing host inherited a repository")
+        let cutLeft = OCRContextFragment(text: "b.com/inspr-at/paimos/pull/722", lineIndex: 2, order: 2,
+            region: .init(x: 0.1, y: 0.24, width: 0.6, height: 0.04), contextGroup: 1, startClipped: true)
+        withheld(.init(fragments: [url, fragment("PR #722", 1, 0.1, 0.20, 0.55), cutLeft]), "cropped origin on neighbor")
+        for path in ["…hub.com/inspr-at/paimos", "...com/inspr-at/paimos",
+                     gitHubOrigin + "/inspr-at/paimos/blob/" + String(repeating: "a", count: 72)] {
+            withheld(.init(fragments: [url, fragment(path + " PR #722", 1, 0.1, 0.20, 0.7)]),
+                     "clipped origin on the left")
+        }
         for tail in ["inspr-at/…", "inspr-at/...", "insp…", "insp...", "…/paimos/pull/722",
                      ".../paimos/pull/722", "inspr-at/", "inspr-at", ""] {
             let partial = "https://github.com/" + tail

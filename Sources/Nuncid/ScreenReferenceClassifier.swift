@@ -71,6 +71,8 @@ enum ScreenReferenceClassifier {
     private static let repoFlag = regex(#"(?<!\S)(?:(?:--|[—–−]-?)repo(?:=|\s+)|-R\s*)([^\s;&|]+)"#)
     // Detect a hint even when truncation hides the entire repository or
     // part of its owner. Such hints must veto scope inherited from elsewhere.
+    private static let originFragment = regex(#"(?i)\bh[a-z:/.]{0,17}?(?=…|\.{2}|\s|$)"#)
+    private static let pathFragment = regex(#"(?:^|[\s(\[<"'‘“])(?:…|\.{2,})[^\s]*/"#)
     private static let repoStart = regex(#"(?i)https?://github\.com(?=[/?#\s…]|\.\.|$)"#)
     private static let repoURL = regex(#"(?i)https?://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)"#)
     private static let slug = regex(#"(?<![\w./-])([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)(?![\w./-])"#)
@@ -510,6 +512,19 @@ enum ScreenReferenceClassifier {
             let ns = line as NSString
             func complete(_ range: NSRange) -> Bool {
                 !clippedStart(range, in: ns, clipped: fragment.startClipped) && !clippedEnd(range, in: ns, clipped: fragment.endClipped)
+            }
+            // The context window may cut through the host itself. Never
+            // widen the lookup radius to complete it or borrow another URL.
+            if fragment.startClipped && line.prefix(while: { !$0.isWhitespace }).contains("/") ||
+                pathFragment.firstMatch(in: line, range: fullRange(line)) != nil {
+                invalid = true
+            }
+            for match in originFragment.matches(in: line, range: fullRange(line)) {
+                let piece = ns.substring(with: match.range).lowercased()
+                if (piece.contains("://") || clippedEnd(match.range, in: ns, clipped: fragment.endClipped)),
+                   "https://github.com".hasPrefix(piece) || "http://github.com".hasPrefix(piece) {
+                    invalid = true
+                }
             }
             for match in repoFlag.matches(in: line, range: fullRange(line)) {
                 guard complete(match.range) else { invalid = true; continue }
