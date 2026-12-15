@@ -20,6 +20,8 @@ struct OCRContextFragment: Hashable, Sendable {
     let startClipped: Bool
     let endClipped: Bool
 
+    var hasASCIIDigit: Bool { text.utf8.contains { (48...57).contains($0) } }
+
     init(
         text: String,
         lineIndex: Int,
@@ -122,6 +124,7 @@ enum TokenParser {
     static func parse(_ input: OCRContextInput) -> [NearbyToken] {
         var result: [NearbyToken] = []
         for (fragmentIndex, fragment) in input.fragments.enumerated() {
+            guard fragment.hasASCIIDigit else { continue }
             let string = fragment.text
             let ns = string as NSString
             var occupied: [NSRange] = []
