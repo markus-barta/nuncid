@@ -247,6 +247,12 @@ enum SignedUpdatePolicy {
 #endif
         return updater != nil
     }
+    // A background installer can outlive its Sparkle session. Conversely a
+    // session can start before its first download/status callback.
+    var blocksSetupRestart: Bool {
+        state == .ready || state.busy || staged != nil || updater?.sessionInProgress == true
+    }
+
     var canAct: Bool {
         guard !state.busy, requestedRestart == nil else { return false }
         if state == .ready { return staged != nil && staged == candidate && (installReply != nil || available) }
@@ -262,7 +268,8 @@ enum SignedUpdatePolicy {
         super.init()
         if !developerMode, cadence.isTestingOnly { cadence = .daily }
 #if DEBUG
-        if CommandLine.arguments.contains("--settings-updates-probe") {
+        if CommandLine.arguments.contains("--settings-updates-probe") ||
+            CommandLine.arguments.contains("--setup-update-probe") {
             settingsPreview = true
             candidate = NuncidBrand.versionScheme.flatMap {
                 ReleaseIdentity(rawVersion: NuncidBrand.version, scheme: $0, sequence: NuncidBrand.releaseSequence)

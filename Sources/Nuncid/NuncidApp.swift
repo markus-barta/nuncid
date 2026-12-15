@@ -192,7 +192,8 @@ enum AutomatedWindowProbe {
     }
     @Published var hotKeyError: String?
     let updater = AppUpdater()
-    let permissionFlow = ScreenRecordingPermissionFlow()
+    let permissionFlow: ScreenRecordingPermissionFlow
+    fileprivate let settingsNavigation = SettingsNavigation()
     var canDetect: Bool { permissionFlow.captureAllowed }
     var settingsWindow: NSWindow? { settingsWindowController?.window }
     var settingsVisible: Bool { settingsWindow?.isVisible == true }
@@ -230,6 +231,11 @@ enum AutomatedWindowProbe {
         inspectHotKey = preferences.inspectHotKey
         pinHotKey = preferences.pinHotKey
         hotKeyMonitor = GlobalHotKeyMonitor()
+        permissionFlow = ScreenRecordingPermissionFlow(updater: updater)
+        permissionFlow.openUpdates = { [weak self] in
+            self?.settingsNavigation.selection = .updates
+            self?.openSettings()
+        }
         coordinator = HoverCoordinator(appState: self)
         hotKeyMonitor.onCommand = { [weak self] command in
             guard let self else { return }
@@ -757,7 +763,8 @@ struct SettingsConfirmation {
            CommandLine.arguments.indices.contains(index + 2) {
             let output = URL(fileURLWithPath: CommandLine.arguments[index + 1])
             let appURL = URL(fileURLWithPath: CommandLine.arguments[index + 2])
-            let flow = ScreenRecordingPermissionFlow(granted: false, appURL: appURL)
+            let flow = ScreenRecordingPermissionFlow(granted: false, appURL: appURL,
+                                                     updater: AppUpdater(startingUpdater: false))
             if CommandLine.arguments.contains("--permission-stale-probe") {
                 flow.applyLiveVerdict(.stale, preflightGranted: true, confirmStaleImmediately: true)
             }
@@ -871,7 +878,11 @@ struct SettingsConfirmation {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 statusItemController.checkManualCommand()
                 state.finishManualProbe()
-                Task { await SettingsWindowChecks.run(state) }
+                Task {
+                    await SettingsWindowChecks.run(state) {
+                        statusItemController.checkSetupRestart() && state.settingsNavigation.selection == .updates
+                    }
+                }
             }
             return
         }
@@ -1324,10 +1335,14 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     }
 }
 
+@MainActor private final class SettingsNavigation: ObservableObject {
+    @Published var selection: SettingsPane = .scanning
+}
+
 struct SettingsView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var permissionFlow: ScreenRecordingPermissionFlow
-    @State private var selection: SettingsPane = .scanning
+    @ObservedObject private var navigation: SettingsNavigation
     @StateObject private var signIn = GitHubSignIn()
     private static let defaultShortcutConflict = PreferenceFeedback.problem(
         "Pinned Card uses \(HotKey.inspect.label). Change its shortcut before restoring detection defaults."
@@ -1341,18 +1356,19 @@ struct SettingsView: View {
     init(state: AppState) {
         self.state = state
         self.permissionFlow = state.permissionFlow
+        self.navigation = state.settingsNavigation
         self.forgetFeedback = state.forgetFeedback
 #if DEBUG
         if CommandLine.arguments.contains("--settings-capture-probe"),
            CommandLine.arguments.contains("--settings-conflict-probe") {
             _recorderFeedback = State(initialValue: Self.defaultShortcutConflict)
         }
-        if CommandLine.arguments.contains("--settings-appearance-probe") { _selection = State(initialValue: .appearance) }
-        else if CommandLine.arguments.contains("--settings-pinned-probe") { _selection = State(initialValue: .pinned) }
-        else if CommandLine.arguments.contains("--settings-markers-probe") { _selection = State(initialValue: .markers) }
-        else if CommandLine.arguments.contains("--settings-updates-probe") { _selection = State(initialValue: .updates) }
+        if CommandLine.arguments.contains("--settings-appearance-probe") { navigation.selection = .appearance }
+        else if CommandLine.arguments.contains("--settings-pinned-probe") { navigation.selection = .pinned }
+        else if CommandLine.arguments.contains("--settings-markers-probe") { navigation.selection = .markers }
+        else if CommandLine.arguments.contains("--settings-updates-probe") { navigation.selection = .updates }
         else if CommandLine.arguments.contains("--settings-trackers-probe") {
-            _selection = State(initialValue: .trackers)
+            navigation.selection = .trackers
             if CommandLine.arguments.contains("--settings-capture-probe"),
                CommandLine.arguments.contains("--shared-address-probe") {
                 var sample = TrackerSetup(connections: [
@@ -1369,8 +1385,8 @@ struct SettingsView: View {
                 _trackerSetup = State(initialValue: sample)
             }
         }
-        else if CommandLine.arguments.contains("--settings-privacy-probe") { _selection = State(initialValue: .privacy) }
-        else if CommandLine.arguments.contains("--settings-developer-probe") { _selection = State(initialValue: .developer) }
+        else if CommandLine.arguments.contains("--settings-privacy-probe") { navigation.selection = .privacy }
+        else if CommandLine.arguments.contains("--settings-developer-probe") { navigation.selection = .developer }
 #endif
     }
 
@@ -1404,8 +1420,8 @@ struct SettingsView: View {
             VStack(spacing: 4) {
                 ForEach(SettingsPane.allCases) { pane in
                     Button {
-                        if selection != pane { recorderFeedback = nil }
-                        selection = pane
+                        if navigation.selection != pane { recorderFeedback = nil }
+                        navigation.selection = pane
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: pane.icon)
@@ -1413,16 +1429,16 @@ struct SettingsView: View {
                                 .frame(width: 16, height: 18)
                             Text(pane.title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         }
-                        .font(.body.weight(selection == pane ? .semibold : .regular))
+                        .font(.body.weight(navigation.selection == pane ? .semibold : .regular))
                         .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                         .padding(.horizontal, 10)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(selection == pane ? Color.white : Color.primary)
-                    .background(selection == pane ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .foregroundStyle(navigation.selection == pane ? Color.white : Color.primary)
+                    .background(navigation.selection == pane ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                     .accessibilityLabel(pane.title)
-                    .accessibilityAddTraits(selection == pane ? .isSelected : [])
+                    .accessibilityAddTraits(navigation.selection == pane ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 10)
@@ -1457,7 +1473,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var detail: some View {
-        switch selection {
+        switch navigation.selection {
         case .scanning: scanningPage
         case .markers: markersPage
         case .pinned: pinnedPage
@@ -1469,7 +1485,7 @@ struct SettingsView: View {
         case .privacy: privacyPage
         case .developer:
             DeveloperSettingsPage(updater: state.updater, log: state.updater.developerLog, signIn: signIn,
-                                  settingsWindow: { state.settingsWindow }) { selection = .updates }
+                                  settingsWindow: { state.settingsWindow }) { navigation.selection = .updates }
         }
     }
 

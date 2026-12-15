@@ -86,6 +86,10 @@ jobs:
               preview(f"about-{mode}", *flags, "--about-capture-probe")
               preview(f"setup-{mode}", *flags, "--permission-capture-probe")
               preview(f"setup-stale-{mode}", *flags, "--permission-stale-probe", "--permission-capture-probe")
+              for label, extra in [("setup", []), ("setup-stale", ["--permission-stale-probe"]),
+                                   ("helper", ["--permission-helper-probe"]),
+                                   ("helper-stale", ["--permission-helper-probe", "--permission-stale-probe"])]:
+                  preview(f"{label}-update-{mode}", *flags, *extra, "--setup-update-probe", "--permission-capture-probe")
               preview(f"helper-stale-{mode}", *flags, "--permission-stale-probe", "--permission-helper-probe", "--permission-capture-probe")
           for pane in ("detection", "markers", "pinned", "appearance", "trackers", "updates", "privacy", "developer"):
               for mode in ("light", "dark"):
@@ -95,6 +99,8 @@ jobs:
                   preview(f"{pane}-{mode}", *args, "--settings-capture-probe")
                   if pane == "privacy":
                       preview(f"privacy-stale-{mode}", *args, "--permission-stale-probe", "--settings-capture-probe")
+                      preview(f"privacy-update-{mode}", *args, "--permission-stale-probe",
+                              "--permission-restart-probe", "--setup-update-probe", "--settings-capture-probe")
                       preview(f"privacy-stale-restart-idle-{mode}", *args, "--permission-stale-probe",
                               "--permission-restart-probe", "--settings-capture-probe")
                       preview(f"privacy-stale-restart-{mode}", *args, "--permission-stale-probe",

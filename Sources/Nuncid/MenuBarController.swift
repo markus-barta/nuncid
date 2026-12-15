@@ -194,7 +194,7 @@ enum MenuBarClickRouter {
         }
         if !state.canDetect {
             addActionItem(state.permissionFlow.menuActionTitle, to: menu) { [weak state] in state?.requestScreenRecording() }
-            if state.permissionFlow.restartRequired {
+            if state.permissionFlow.restartRequired && state.permissionFlow.canRestart {
                 addActionItem("Restart Nuncid", to: menu) { [weak state] in state?.permissionFlow.restart() }
             }
         }
@@ -206,6 +206,27 @@ enum MenuBarClickRouter {
     }
 
 #if DEBUG
+    func checkSetupRestart() -> Bool {
+        let flow = state.permissionFlow
+        let driver = state.updater
+        flow.settingsOpened()
+        let previous = makeMenu()
+        guard AppRelaunch.bundleURL() == nil, flow.canRestart,
+              let index = previous.items.firstIndex(where: { $0.title == "Restart Nuncid" }),
+              let release = ReleaseIdentity(rawVersion: "260919120000.0.0", scheme: .calVer3, sequence: 33)
+        else { return false }
+        driver.noteCandidate(release)
+        var installs = 0
+        driver.showReady { _ in installs += 1 }
+        previous.performActionForItem(at: index)
+        let current = makeMenu()
+        guard !flow.canRestart, !flow.restarting, flow.error == nil, flow.restartRequired,
+              current.item(withTitle: "Restart Nuncid") == nil,
+              current.item(withTitle: "Restart to Update (Release 33)")?.isEnabled == true else { return false }
+        flow.openUpdates?()
+        return installs == 0 && driver.state == .ready && driver.canAct
+    }
+
     func checkManualCommand() {
         let menu = makeMenu()
         let restore = state.popupInteractionPreferences.restorePinned

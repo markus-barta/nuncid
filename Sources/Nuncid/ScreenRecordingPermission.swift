@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor final class ScreenRecordingPermissionFlow: ObservableObject {
@@ -15,6 +16,10 @@ import SwiftUI
     private var consecutiveStaleSamples = 0
     private var helper: PermissionHelperController?
     private let restarter = PermissionRestarter()
+    private let updater: AppUpdater?
+    private var updateObservation: AnyCancellable?
+    var openUpdates: (() -> Void)?
+    var canRestart: Bool { updater?.blocksSetupRestart != true }
     var needsGuidance: Bool { !granted || access == .stale || restartRequired }
     var captureAllowed: Bool { !needsGuidance }
     var blockedStatus: String {
@@ -28,10 +33,12 @@ import SwiftUI
         access == .stale ? "Allow Screen Recording Again…" : "Grant Screen Recording…"
     }
 
-    init(granted: Bool = false, appURL: URL? = AppRelaunch.bundleURL()) {
+    init(granted: Bool = false, appURL: URL? = AppRelaunch.bundleURL(), updater: AppUpdater? = nil) {
+        self.updater = updater
         self.granted = granted
         self.access = granted ? .unconfirmed : .missing
         self.appURL = appURL
+        updateObservation = updater?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
 
     var targetActivity: String {
@@ -271,12 +278,29 @@ import SwiftUI
 
     func restart() {
         guard !restarting, !removingApproval else { return }
+        guard canRestart else { objectWillChange.send(); return }
         invalidateRemoval()
         error = nil; restarting = true
-        restarter.restart { [weak self] message in
+        restarter.restart(allowed: { [weak self] in self?.canRestart == true }) { [weak self] message in
             self?.restarting = false
             self?.error = message
         }
+    }
+}
+
+private struct PermissionRestartButton: View {
+    @ObservedObject var flow: ScreenRecordingPermissionFlow
+
+    var body: some View {
+        Group {
+            if flow.canRestart {
+                Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
+            } else {
+                Button("Open Updates") { flow.openUpdates?() }
+                    .help("Review the update before restarting Nuncid to finish setup.")
+            }
+        }
+        .disabled(flow.restarting || flow.removingApproval)
     }
 }
 
@@ -349,8 +373,8 @@ struct PermissionGuideView: View {
                         Text("After restarting, verify that Nuncid can see other windows.")
                             .foregroundStyle(.secondary)
                         HStack {
-                            Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
-                                .buttonStyle(.bordered).controlSize(.large).disabled(flow.restarting || flow.removingApproval)
+                            PermissionRestartButton(flow: flow)
+                                .buttonStyle(.bordered).controlSize(.large)
                             Button("Verify access") { flow.verifyAccess() }
                                 .buttonStyle(.bordered).controlSize(.large)
                         }
@@ -368,8 +392,8 @@ struct PermissionGuideView: View {
                     step(3, title: "Restart Nuncid") {
                         Text(flow.granted ? "Access detected. Restart to finish setup." : "After enabling access, restart to apply it.")
                             .foregroundStyle(.secondary)
-                        Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
-                            .buttonStyle(.bordered).controlSize(.large).disabled(flow.restarting || flow.removingApproval)
+                        PermissionRestartButton(flow: flow)
+                            .buttonStyle(.bordered).controlSize(.large)
                     }
                 }
                 PermissionFeedback(error: flow.error, message: flow.verification?.message)
@@ -549,8 +573,7 @@ private struct PermissionHelperView: View {
                     Text("Turn its switch on, then restart.").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
-                    .disabled(flow.restarting || flow.removingApproval)
+                PermissionRestartButton(flow: flow)
             }
             PermissionFeedback(error: flow.error)
         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -609,8 +632,7 @@ struct PermissionPrivacyStatus: View {
                     if flow.needsGuidance {
                         Button("Open System Settings…") { flow.openSystemSettings() }
                         if flow.restartRequired {
-                            Button(flow.restarting ? "Restarting…" : "Restart Nuncid") { flow.restart() }
-                                .disabled(flow.restarting || flow.removingApproval)
+                            PermissionRestartButton(flow: flow)
                         }
                     }
                 }

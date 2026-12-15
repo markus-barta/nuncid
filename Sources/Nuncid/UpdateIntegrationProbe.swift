@@ -45,6 +45,13 @@ import Combine
                     guard let restart = driver.presentation.action, case .restart = restart else {
                         record("missing-restart"); Darwin.exit(1)
                     }
+                    let setup = ScreenRecordingPermissionFlow(appURL: nil, updater: driver)
+                    setup.settingsOpened()
+                    guard !setup.canRestart else { record("competing-restart"); Darwin.exit(1) }
+                    setup.restart()
+                    guard !setup.restarting, setup.error == nil, driver.state == .ready, driver.canAct else {
+                        record("setup-changed-staged-update"); Darwin.exit(1)
+                    }
                     if normalQuit {
                         record("quitting-with-update")
                         NSApp.terminate(nil)

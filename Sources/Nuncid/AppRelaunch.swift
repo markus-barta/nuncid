@@ -21,6 +21,12 @@ import Darwin
               parent == getppid(), let app = bundleURL() else { Darwin.exit(2) }
         // Signal readiness only after validating the parent and launch target.
         FileHandle.standardOutput.write(Data("ready\n".utf8))
+        // The parent might quit for another reason (including Sparkle)
+        // while we prepare. EOF or a timeout is never consent to relaunch.
+        var request = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        var proceed: UInt8 = 0
+        guard poll(&request, 1, 10_000) > 0, Darwin.read(STDIN_FILENO, &proceed, 1) == 1,
+              proceed == 1 else { Darwin.exit(5) }
         let deadline = Date().addingTimeInterval(20)
         while kill(parent, 0) == 0 {
             guard Date() < deadline else { Darwin.exit(3) }
@@ -50,10 +56,9 @@ import Darwin
 
 @MainActor final class PermissionRestarter {
     private var helper: Process?
-    private var pipe: Pipe?
     private var timeout: DispatchWorkItem?
 
-    func restart(onFailure: @escaping (String) -> Void) {
+    func restart(allowed: @escaping @MainActor () -> Bool, onFailure: @escaping (String?) -> Void) {
         guard helper == nil else { return }
         guard AppRelaunch.bundleURL() != nil, let executable = Bundle.main.executableURL else {
             onFailure("Open the installed Nuncid.app to restart automatically."); return
@@ -63,11 +68,25 @@ import Darwin
         }
         let process = Process()
         let output = Pipe()
+        let request = Pipe()
+        let writer = request.fileHandleForWriting
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            onFailure("Restart couldn’t be prepared. Please try again."); return
+        }
+        process.standardInput = request
         process.executableURL = executable
         process.arguments = [AppRelaunch.helperFlag, String(getpid())]
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        helper = process; pipe = output
+        helper = process
+        func cancel(_ message: String?) {
+            self.timeout?.cancel(); self.timeout = nil
+            output.fileHandleForReading.readabilityHandler = nil
+            try? writer.close()
+            if process.isRunning { process.terminate() }
+            helper = nil
+            onFailure(message)
+        }
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty else { handle.readabilityHandler = nil; return }
@@ -76,16 +95,18 @@ import Darwin
                 if String(data: data, encoding: .utf8) == "ready\n" {
                     self.timeout?.cancel(); self.timeout = nil
                     handle.readabilityHandler = nil
+                    // Recheck on the main actor immediately before committing
+                    // to the restart. Only one process should own reopening.
+                    guard allowed() else { cancel(nil); return }
+                    do { try writer.write(contentsOf: Data([1])) }
+                    catch { cancel("The restart helper stopped. Please try again."); return }
                     NSApp.terminate(nil)
                 }
             }
         }
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.helper === process else { return }
-            output.fileHandleForReading.readabilityHandler = nil
-            if process.isRunning { process.terminate() }
-            self.helper = nil; self.pipe = nil
-            onFailure("Restart couldn’t be prepared. Nuncid is still open; please try again.")
+            cancel("Restart couldn’t be prepared. Nuncid is still open. Please try again.")
         }
         self.timeout = timeout
         do {
