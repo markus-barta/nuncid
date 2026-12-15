@@ -231,19 +231,10 @@ struct ResolutionContext: Equatable, Sendable {
         return additionalProjects[tracker.rawValue]
     }
 
-    mutating func saw(project: String, on tracker: Tracker, defaults: UserDefaults = .standard) {
-        lastSeenTracker = tracker
+    /// The pin already records the project. Keep the legacy project
+    /// fields readable for compatibility, but never extend that history.
+    static func recordConfirmedTracker(_ tracker: Tracker, defaults: UserDefaults) {
         defaults.set(tracker.rawValue, forKey: "lastSeenTracker")
-        if tracker == .ppm {
-            ppmProject = project
-            defaults.set(project, forKey: "lastPPMProject")
-        } else if tracker == .pma {
-            pmaProject = project
-            defaults.set(project, forKey: "lastPMAProject")
-        } else {
-            additionalProjects[tracker.rawValue] = project
-            defaults.set(additionalProjects, forKey: "lastAdditionalProjects")
-        }
     }
 }
 

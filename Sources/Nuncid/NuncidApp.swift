@@ -1546,7 +1546,7 @@ struct SettingsView: View {
                         } else {
                             Text("Cached titles & recent choices").fontWeight(.medium)
                         }
-                        Text("Forget clears cached titles, your pinned number, project, tracker and old per-app history. Changing a profile or link does the same. Both clear Developer notes, kept in memory only while Developer mode is on.")
+                        Text("Forget clears cached titles, your pinned ticket, the last tracker and old project history for apps and profiles. Changing a profile or link does the same. Both clear in-memory Developer notes.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()

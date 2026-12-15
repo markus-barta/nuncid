@@ -455,10 +455,14 @@ enum LookupSourceLifecyclePolicy {
         let history = Data([0, 7, 9])
         defaults.set(history, forKey: "applicationResolutionHistoryV1")
         let project = ProjectDescriptor(key: "SAMPLE", name: "Synthetic", aliases: [], tracker: .pma)
-        let directory = TrackerDirectory(connections: TrackerConnection.defaults, projects: [project], persists: false)
+        let extra = Tracker(rawValue: "local-demo")!
+        let connections = TrackerConnection.defaults + [TrackerConnection(tracker: extra, endpoints: [])]
+        let directory = TrackerDirectory(connections: connections, projects: [project], persists: false)
         let ticket = TicketLine(key: "SAMPLE-42", state: "open", title: "Synthetic", source: Tracker.pma.rawValue)
+        let another = TicketLine(key: "OTHER-43", state: "open", title: "Synthetic", source: extra.rawValue)
         let resolver = TicketResolver(lookupForTesting: { spec in
-            spec == .issue(tracker: .pma, key: ticket.key) ? ticket : nil
+            if spec == .issue(tracker: .pma, key: ticket.key) { return ticket }
+            return spec == .issue(tracker: extra, key: another.key) ? another : nil
         }, cacheSuiteForTesting: suite)
         let coordinator = HoverCoordinator(testResolver: resolver, defaults: defaults)
         let center = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
@@ -471,10 +475,24 @@ enum LookupSourceLifecyclePolicy {
               defaults.data(forKey: "applicationResolutionHistoryV1") == history else {
             return ["manual entry must resolve without window metadata or per-app history"]
         }
-        let context = ResolutionContext.load(defaults: defaults)
-        guard context.lastSeenTracker == .pma, context.pmaProject == project.key,
-              PinnedTicketContext.load(defaults: defaults) == .init(project: project.key, number: 42) else {
-            return ["manual entry must remember the pinned key and confirmed route"]
+        guard defaults.string(forKey: "lastSeenTracker") == "pma",
+              PinnedTicketContext.load(defaults: defaults) == .init(project: project.key, number: 42),
+              ["lastPPMProject", "lastPMAProject", "lastAdditionalProjects"].allSatisfy({
+                  defaults.object(forKey: $0) == nil
+              }) else { return ["manual entry must remember the pin and route without per-profile history"] }
+
+        let oldProjects = [extra.rawValue: "PREVIOUS", "another": "OLD"]
+        defaults.set(oldProjects, forKey: "lastAdditionalProjects")
+        defaults.set("FIRST", forKey: "lastPPMProject")
+        defaults.set("SECOND", forKey: "lastPMAProject")
+        coordinator.resolveDirect(project: "OTHER", number: 43, explicitTracker: extra, directory: directory)
+        await coordinator.editTask?.value
+        guard coordinator.overlay.selectedLine == another, LookupSourceSnapshot.captureCount == before,
+              PinnedTicketContext.load(defaults: defaults) == .init(project: "OTHER", number: 43),
+              ResolutionContext.load(defaults: defaults) == ResolutionContext(lastSeenTracker: extra,
+                  ppmProject: "FIRST", pmaProject: "SECOND", additionalProjects: oldProjects),
+              defaults.data(forKey: "applicationResolutionHistoryV1") == history else {
+            return ["a verified profile choice must preserve existing history without updating it"]
         }
 
         // A callback queued before Clear notes must stay retired. Release it
@@ -516,7 +534,7 @@ enum LookupSourceLifecyclePolicy {
               !coordinator.overlay.isVisible, coordinator.overlay.selectedLine == nil,
               coordinator.activity.text == "Ready",
               ["resolutionCacheV1", "applicationResolutionHistoryV1", "lastSeenTracker", "lastPMAProject",
-               "pinnedProject", "pinnedNumber"].allSatisfy({ defaults.object(forKey: $0) == nil }) else {
+               "lastPPMProject", "lastAdditionalProjects", "pinnedProject", "pinnedNumber"].allSatisfy({ defaults.object(forKey: $0) == nil }) else {
             return ["changing trackers must clear cached titles, hints and old per-app history"]
         }
         guard let afterEdit = DeveloperObservation(defaults: defaults) else { return ["developer mode changed"] }
@@ -760,6 +778,7 @@ enum LookupSourceLifecyclePolicy {
             await pending.value
             coordinator.performManualLookup()
             guard overlay.debugNavigation == .all, overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
+                  defaults.string(forKey: "lastSeenTracker") == "ppm", defaults.object(forKey: "lastPPMProject") == nil,
                   await reads.sent == [.issue(tracker: .ppm, key: "SHARED-42")], pinWrites == 0, pasteReads == 0,
                   LookupSourceSnapshot.captureCount == captures, !coordinator.exploration.automaticEnabled else {
                 return ["manual result or lookup scope changed"]
@@ -2363,8 +2382,7 @@ enum LookupSourceLifecyclePolicy {
                 if let line {
                     overlay.replacePinnedResults([line], selecting: line.key)
                     PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults)
-                    var context = ResolutionContext.load(defaults: entryDefaults)
-                    context.saw(project: project, on: tracker, defaults: entryDefaults)
+                    ResolutionContext.recordConfirmedTracker(tracker, defaults: entryDefaults)
                     activity.selected(line)
                 } else {
                     overlay.showPinnedStatus("No verified match for \(key) on \(tracker.rawValue)",
