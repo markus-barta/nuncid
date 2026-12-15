@@ -1816,7 +1816,7 @@ private struct OverlayRootView: View {
         }
         let copy = viewState.referenceCopy
         var writes = 0
-        func perform(_ action: SourceReference.Action, _ target: SourceReference) -> String? {
+        func perform(_ action: SourceReference.Action, _ target: SourceReference) -> String {
             copy.perform(action, on: target) { text in
                 writes += 1
                 return ReferenceCopy.write(text, to: board)
@@ -1841,22 +1841,22 @@ private struct OverlayRootView: View {
         else { return ["reference copy did not isolate the validated key and current primary link"] }
         let previous = board.changeCount
         setInput(line.key)
-        guard perform(.key, ticket) == nil else { return ["copy allowed a pending lookup of the same key"] }
+        guard perform(.key, ticket) == "Not copied" else { return ["copy allowed a pending lookup of the same key"] }
         replacePinnedResults([line], selecting: line.key)
         guard copy.perform(.key, on: ticket, write: { _ in false }) == "Copy failed" else {
             return ["a confirmed lookup lost copy or reported false success"]
         }
         showGuidance(.number)
-        guard perform(.key, ticket) == nil else { return ["a prompt allowed copy"] }
+        guard perform(.key, ticket) == "Not copied" else { return ["a prompt allowed copy"] }
         dismissGuidance()
         guard chooseTracker(for: line.key, options: [.ppm, .pma], verified: true, completion: { _ in }),
-              perform(.link, ticket) == nil, cancelTrackerChoice() else { return ["choice allowed copy"] }
+              perform(.link, ticket) == "Not copied", cancelTrackerChoice() else { return ["choice allowed copy"] }
         replacePinnedResults([updated])
-        guard perform(.key, ticket) == nil else { return ["copy accepted a stale menu after refresh"] }
+        guard perform(.key, ticket) == "Not copied" else { return ["copy accepted a stale menu after refresh"] }
         replacePinnedResults([line])
         configure([])
-        guard perform(.link, ticket) == nil, perform(.key, ticket) == nil,
-              let offline = SourceReference(line), perform(.link, offline) == nil, writes == 2,
+        guard perform(.link, ticket) == "Not copied", perform(.key, ticket) == "Not copied",
+              let offline = SourceReference(line), perform(.link, offline) == "Not copied", writes == 2,
               board.changeCount == previous, perform(.key, offline) == "Copied",
               board.string(forType: .string) == line.key else { return ["copy ignored a removed endpoint"] }
         for (key, identity, path) in [("#42", "pr:example/project:42", "pull/42"),
@@ -1865,10 +1865,10 @@ private struct OverlayRootView: View {
             let result = TicketLine(key: key, state: "open", title: "Not copied", source: "gh",
                                     metadata: "example/project · extra", destination: url, identity: identity)
             showExploration([result], status: nil, near: point)
-            guard let target = SourceReference(result), perform(.key, target) == nil, perform(.link, target) == "Copied",
+            guard let target = SourceReference(result), perform(.key, target) == "Not copied", perform(.link, target) == "Copied",
                   board.string(forType: .string) == url else { return ["GitHub copy must keep the validated repository"] }
             hide()
-            guard perform(.link, target) == nil else { return ["hidden result still allowed copy"] }
+            guard perform(.link, target) == "Not copied" else { return ["hidden result still allowed copy"] }
         }
         return writes == 5 ? [] : ["unexpected pasteboard write count"]
     }

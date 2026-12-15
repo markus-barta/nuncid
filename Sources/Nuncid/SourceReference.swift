@@ -45,9 +45,9 @@ struct SourceReference: Equatable {
 
     @discardableResult
     func perform(_ action: SourceReference.Action, on target: SourceReference,
-                 write: (String) -> Bool = { ReferenceCopy.write($0, to: .general) }) -> String? {
+                 write: (String) -> Bool = { ReferenceCopy.write($0, to: .general) }) -> String {
         guard !editing, isCurrent(target.line), SourceReference(target.line) == target,
-              let text = target.text(for: action) else { return nil }
+              let text = target.text(for: action) else { return "Not copied" }
         return write(text) ? "Copied" : "Copy failed"
     }
 
@@ -82,7 +82,7 @@ private struct CopyMenu: ViewModifier {
 
     private func command(_ action: SourceReference.Action) -> some View {
         Button(action.rawValue) {
-            guard let message = copy.perform(action, on: target) else { return }
+            let message = copy.perform(action, on: target)
             feedback = message
             generation += 1
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
