@@ -175,7 +175,7 @@ jobs:
                       compare(empty, sample, ("close", "navigation", "pin", "zoom"))
                       if action != "confirm-project":
                           check_choice(name, sample, zoom, 9 if action == "replaced-project" else 19)
-                  for state in ("ready", "reading", "checking", "miss", "context", "typing", "guidance", "retry", "retrying"):
+                  for state in ("ready", "reading", "checking", "miss", "link-miss", "context", "typing", "guidance", "retry", "retrying"):
                       name = f"status-{state}-{mode}-{zoom}"
                       flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]
                       if mode == "dark":
