@@ -5,12 +5,22 @@ import Foundation
 enum GitHubRead {
     case pr, run
 
+    /// Only affect gh children launched by Nuncid. Keep terminal settings,
+    /// account selection and all other CLI configuration intact.
+    static var childEnvironment: [String: String] {
+        var child = ProcessInfo.processInfo.environment
+        child["GH_TELEMETRY"] = "false"
+        child["GH_NO_UPDATE_NOTIFIER"] = "1"
+        child["GH_PROMPT_DISABLED"] = "1"
+        return child
+    }
+
     struct Request {
         fileprivate let arguments: [String]
 
         func configure(_ process: Process) {
             process.arguments = arguments
-            var child = ProcessInfo.processInfo.environment
+            var child = GitHubRead.childEnvironment
             child["GH_HOST"] = "github.com"
             child.removeValue(forKey: "GH_REPO")
             process.environment = child

@@ -411,12 +411,18 @@ enum ScreenReferenceChecks {
         }
         let pullFields = "author,body,isDraft,number,reviewDecision,state,title,url"
         let runFields = "databaseId,workflowName,displayTitle,status,conclusion,headBranch,headSha,createdAt,startedAt,updatedAt,url,event"
+        func quiet(_ child: [String: String]?) -> Bool {
+            child?["GH_TELEMETRY"] == "false" && child?["GH_NO_UPDATE_NOTIFIER"] == "1"
+                && child?["GH_PROMPT_DISABLED"] == "1"
+        }
+        check(quiet(GitHubRead.childEnvironment), "Developer checks suppress optional CLI activity")
         for command in [GitHubRead.pr, .run] {
             let process = Process()
             command.request(id: 42, repo: "Example/Project.git")?.configure(process)
             let expected = command == .pr
                 ? ["pr", "view", "https://github.com/example/project/pull/42", "--json", pullFields]
                 : ["run", "view", "42", "--repo", "github.com/example/project", "--json", runFields]
+            check(quiet(process.environment), "GitHub lookups suppress optional CLI activity")
             check(process.arguments == expected && process.environment?["GH_HOST"] == "github.com"
                   && process.environment?["GH_REPO"] == nil, "fixed github.com summary read before launch")
             for invalid in ["host/owner/repo", "github.com/example/project", "evil/repo; rm", "owner/..", "-Rowner/repo",
