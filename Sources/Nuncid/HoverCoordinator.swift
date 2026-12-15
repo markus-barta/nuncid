@@ -571,6 +571,8 @@ enum LookupSourceLifecyclePolicy {
         guard refreshFailures.isEmpty else { return refreshFailures }
         let navigationFailures = await checkEntryCancellation(near: center, defaults: defaults)
         guard navigationFailures.isEmpty else { return navigationFailures }
+        let escapeFailures = await checkTicketEscape(near: center, defaults: defaults)
+        guard escapeFailures.isEmpty else { return escapeFailures }
         let pasteFailures = await checkPaste(near: center, defaults: defaults)
         guard pasteFailures.isEmpty else { return pasteFailures }
         return await checkManualRetry(near: center, defaults: defaults)
@@ -1661,6 +1663,85 @@ enum LookupSourceLifecyclePolicy {
         return []
     }
 
+    private static func checkTicketEscape(near center: CGPoint, defaults: UserDefaults) async -> [String] {
+        let started = AsyncStream<Void>.makeStream()
+        let finish = AsyncStream<Void>.makeStream()
+        defer { finish.continuation.finish() }
+        let directory = TrackerDirectory(connections: TrackerConnection.defaults, projects: [], persists: false)
+        let resolver = TicketResolver(lookupForTesting: { spec in
+            guard case let .issue(tracker, key) = spec else { return nil }
+            if key == "NEXT-2" {
+                started.continuation.finish()
+                for await _ in finish.stream {}
+            }
+            return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
+        })
+        let coordinator = HoverCoordinator(testResolver: resolver, defaults: defaults)
+        let card = coordinator.overlay
+        let first = TicketLine(key: "VIEW-1", state: "open", title: "First result", source: "ppm")
+        card.showExploration([first], status: nil, near: center)
+        card.pin()
+        defer { card.hide() }
+        let pin = PinnedTicketContext(project: "VIEW", number: 1)
+        pin.persist(defaults: defaults)
+        ResolutionContext.recordConfirmedTracker(.ppm, defaults: defaults)
+        for number in [1, 2] {
+            coordinator.detection.toggle()
+            coordinator.resolveDirect(project: "NEXT", number: number, explicitTracker: .pma, directory: directory)
+            guard let task = coordinator.editTask, card.debugKeyHint == .resolving else {
+                return ["missing pending ticket cue"]
+            }
+            if number == 1 { coordinator.handleInput(.escape) } // Before dispatch.
+            else {
+                for await _ in started.stream {}
+                coordinator.escapeInspection() // Global shortcut during the read.
+                finish.continuation.finish()
+            }
+            await task.value
+            guard task.isCancelled, !coordinator.detection.enabled, coordinator.editTask == nil,
+                  card.isSticky, card.isVisible, card.selectedLine == first, card.debugInput == nil,
+                  coordinator.currentContext == pin, PinnedTicketContext.load(defaults: defaults) == pin,
+                  ResolutionContext.load(defaults: defaults).lastSeenTracker == .ppm else {
+                return ["Escape let a pending ticket replace the pin or kept detection on"]
+            }
+        }
+        coordinator.resolveDirect(project: "NEXT", number: 2, explicitTracker: .pma, directory: directory)
+        await coordinator.editTask?.value
+        coordinator.escapeInspection()
+        guard card.selectedLine?.key == "NEXT-2", card.debugKeyHint == nil,
+              PinnedTicketContext.load(defaults: defaults) == .init(project: "NEXT", number: 2),
+              ResolutionContext.load(defaults: defaults).lastSeenTracker == .pma else {
+            return ["Escape disturbed a fresh, completed ticket"]
+        }
+        // A current reply may arrive while the panel is temporarily
+        // ordered out. Bringing it back must not restore a loading cue.
+        coordinator.resolveDirect(project: "NEXT", number: 3, explicitTracker: .pma, directory: directory)
+        card.debugOrderOutWithoutClosing()
+        guard !card.isVisible else { return ["ticket panel did not order out"] }
+        await coordinator.editTask?.value
+        card.focusPinned()
+        guard card.isVisible, card.debugKeyHint == nil, card.debugInput == nil,
+              coordinator.previewedNumber == nil, card.selectedLine?.key == "NEXT-2" else {
+            return ["hidden completion retained a pending ticket or replaced the pin"]
+        }
+        let owner = ProjectDescriptor(key: "NEXT", name: "Synthetic", aliases: [], tracker: .pma)
+        let moved = ProjectDescriptor(key: "NEXT", name: "Synthetic", aliases: [], tracker: .ppm)
+        directory.replace(connections: TrackerConnection.defaults, projects: [owner], persist: false)
+        coordinator.resolveDirect(project: "NEXT", number: 4, directory: directory)
+        guard card.debugKeyHint == .resolving else { return ["missing cue before tracker change"] }
+        let flow = ScreenRecordingPermissionFlow(granted: false, appURL: nil)
+        flow.record(preflightGranted: false, access: .missing)
+        card.configurePermissionGuide(flow)
+        directory.replace(connections: TrackerConnection.defaults, projects: [moved], persist: false)
+        await coordinator.editTask?.value
+        guard !card.isChoosingTracker, card.debugKeyHint == nil, card.debugInput == nil,
+              coordinator.previewedNumber == nil, card.selectedLine?.key == "NEXT-2" else {
+            return ["blocked tracker choice retained a pending ticket"]
+        }
+        print("Escape cancelled queued and active tickets, stopped detection and preserved the old pin")
+        return []
+    }
+
     private static func checkPaste(near center: CGPoint, defaults: UserDefaults) async -> [String] {
         // Intercept the request at the resolver's read boundary, before any
         // tracker command. No probe may inherit the operator's connections.
@@ -2131,7 +2212,15 @@ enum LookupSourceLifecyclePolicy {
         if editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft {
             directGeneration += 1; resetEditing(); overlay.setInput(nil)
         } else {
-            overlay.dismissMiss()
+            // A submitted ticket has no typing buffer. Stopping detection
+            // keeps a pin open, so retire the pending read explicitly.
+            if previewedNumber != nil, editTask != nil {
+                directGeneration += 1
+                resetEditing()
+                overlay.setInput(nil)
+            } else {
+                overlay.dismissMiss()
+            }
             stopDetection()
         }
     }
@@ -2749,6 +2838,19 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
+    private func acceptManualReply(_ generation: Int) -> Bool {
+        guard !Task.isCancelled, generation == directGeneration else { return false }
+        guard overlay.isVisible else {
+            // AppKit can order the panel out without calling hide(). Drop
+            // this result and its progress, never a later request's draft.
+            editTask = nil
+            resetEditing()
+            overlay.setInput(nil)
+            return false
+        }
+        return true
+    }
+
     private func resolveGitHub(_ spec: CandidateSpec, retry: Bool = false) {
         let label, repository: String
         switch spec {
@@ -2764,7 +2866,7 @@ enum LookupSourceLifecyclePolicy {
         editTask = Task { [weak self] in
             guard let self, !Task.isCancelled, generation == directGeneration else { return }
             let (line, problem) = await resolver.resolveManual(spec, retryMiss: retry)
-            guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
+            guard acceptManualReply(generation) else { return }
             overlay.setInput(nil)
             if let line {
                 overlay.replacePinnedResults([line], selecting: line.key)
@@ -2843,7 +2945,12 @@ enum LookupSourceLifecyclePolicy {
                 previewedNumber = NumberPreview(project: project, revision: revision, route: route)
                 editState.rememberProject(project)
                 activity.entry(prompt)
-            } else { activity.selected(overlay.selectedLine) }
+            } else {
+                // A permission guide can prevent a new choice after the
+                // original lookup lost its owner. No lookup is pending now.
+                overlay.setInput(nil)
+                activity.selected(overlay.selectedLine)
+            }
         case let .direct(tracker):
             // A replacement number can cancel this read before the resolver
             // rechecks ownership. Keep even an explicit choice until it lands.
@@ -2857,7 +2964,7 @@ enum LookupSourceLifecyclePolicy {
             else { origin = bareNumber ? .number : .manual }
             let access = TrackerDirectory.IssueAccess(origin, directory: directory, revision: revision,
                                                       preview: explicitTracker == nil ? preview : nil)
-            overlay.setInput(key)
+            overlay.setInput(key, keyHint: retry ? nil : .resolving)
             if retry { overlay.retryStarted(key) }
             activity.entry("Resolving \(key)…")
             editTask = Task { [weak self] in
@@ -2869,7 +2976,7 @@ enum LookupSourceLifecyclePolicy {
                     return
                 }
                 let (line, problem) = await resolver.resolveManual(spec, retryMiss: retry, access: access)
-                guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
+                guard acceptManualReply(generation) else { return }
                 previewedNumber = nil
                 guard access.permits(spec) else {
                     if explicitTracker != nil {
@@ -2888,6 +2995,7 @@ enum LookupSourceLifecyclePolicy {
                     return
                 }
                 editState.finishedProjectLookup()
+                if !retry { overlay.setInput(key) } // Retain the key without the pending cue.
                 if let line {
                     overlay.replacePinnedResults([line], selecting: line.key)
                     PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults)

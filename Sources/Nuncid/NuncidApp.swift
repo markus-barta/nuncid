@@ -1082,6 +1082,9 @@ struct SettingsConfirmation {
             if CommandLine.arguments.contains("--overlay-typed-key-probe") {
                 overlay.setInput("SAMPLE2-42", keyHint: .submit)
             }
+            if CommandLine.arguments.contains("--overlay-pending-ticket-probe") {
+                overlay.setInput("WWWWWWWWWWWW-9223372036854775807", keyHint: .resolving)
+            }
             if CommandLine.arguments.contains("--overlay-confirm-project-probe") {
                 overlay.setInput("SAND → SALT", keyHint: .confirmProject)
             }

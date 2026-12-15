@@ -854,7 +854,7 @@ private struct TrackerChoiceView: View {
 }
 
 enum LiteralKeyHint: Equatable {
-    case incomplete, submit, confirmProject, reviewProject, invalidKey
+    case incomplete, submit, confirmProject, reviewProject, invalidKey, resolving
     case invalidNumber(PinnedEditState.NumberProblem)
 
     var isCorrection: Bool {
@@ -865,6 +865,7 @@ enum LiteralKeyHint: Equatable {
     var label: String {
         switch self {
         case .incomplete: return "Enter a full ticket key"
+        case .resolving: return "Checking ticket. Escape cancels this lookup and turns off detection."
         case .invalidKey: return "Fix key"
         case let .invalidNumber(problem): return problem.rawValue
         case .submit: return "Press Return to look up this ticket"
@@ -939,7 +940,18 @@ private struct PinnedContext: View {
                         .background(Color.accentColor.opacity(0.12), in: Capsule())
                         .measureForCardProbe("chip")
                 }
-                if let keyHint, keyHint.isCorrection {
+                if keyHint == .resolving {
+                    HStack(spacing: 3) {
+                        Image(systemName: "hourglass")
+                        Text("Esc")
+                    }
+                    .font(.caption.weight(.medium))
+                    .fixedSize().layoutPriority(2)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(LiteralKeyHint.resolving.label)
+                    .help(LiteralKeyHint.resolving.label)
+                    .measureForCardProbe("pendingTicket")
+                } else if let keyHint, keyHint.isCorrection {
                     Text(keyHint.label)
                         .font(.caption.weight(.medium))
                         .fixedSize()
@@ -1717,6 +1729,7 @@ struct AppearanceCardPreview: View {
     private func status(for draft: OverlayEntry.Draft) -> String? {
         if let retry, retry.pending { return "Checking \(retry.target)…" }
         if let choice = retry?.confirmation { return choice.status }
+        if draft.hint == .resolving, let key = draft.text { return "Checking \(key)…" }
         if draft.gitHub, let label = draft.text, label.hasPrefix("Checking ") { return label }
         if let manualProject, !draft.active, guidance == nil, trackerChoice == nil, retry == nil {
             return "Numbers use \(manualProject)"
@@ -1950,6 +1963,7 @@ private struct OverlayRootView: View {
         return nil
     }
 
+    func debugOrderOutWithoutClosing() { panel.orderOut(nil) }
     var debugKeyHint: LiteralKeyHint? { viewState.entry.draft.hint }
     var debugInput: String? { viewState.entry.draft.text }
     var debugGuidance: EntryGuidance? { viewState.guidance }
