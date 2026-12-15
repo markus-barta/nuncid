@@ -535,11 +535,12 @@ struct SettingsConfirmation {
     }
 
     @MainActor @discardableResult
-    func present(on window: NSWindow?, confirm: @escaping () -> Void) -> NSAlert? {
+    func present(on window: NSWindow?, accessory: NSView? = nil, confirm: @escaping () -> Void) -> NSAlert? {
         guard let window, window.isVisible, window.attachedSheet == nil else { return nil }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
+        alert.accessoryView = accessory
         let cancel = alert.addButton(withTitle: "Cancel")
         cancel.keyEquivalent = "\u{1b}"
         let accept = alert.addButton(withTitle: action)
@@ -958,7 +959,7 @@ struct SettingsConfirmation {
                     default: problem = nil
                     }
                     switch state {
-                    case "confirm-host": message = GitHubHostConfirmation.headline
+                    case "confirm-host", "confirm-wrap", "confirm-long": message = GitHubHostConfirmation.headline
                     case "reading": message = "Reading text… · Esc to cancel"
                     case "checking": message = "Checking LONGPROJECT1-123456789…"
                     case "link-miss":
@@ -970,8 +971,17 @@ struct SettingsConfirmation {
                     default: message = "Ready for a ticket number"
                     }
                     overlay.replacePinnedResults([], status: message)
-                    if state == "confirm-host", let choice = GitHubHostConfirmation(.pullRequest(number: 123456789, repo: "example/sample-project")) {
-                        overlay.showGitHubConfirmation(choice)
+                    if ["confirm-host", "confirm-wrap", "confirm-long"].contains(state) {
+                        let spec: CandidateSpec
+                        switch state {
+                        case "confirm-wrap":
+                            spec = .pullRequest(number: 123456789, repo: "example/" + String(repeating: "sample-", count: 8) + "project")
+                        case "confirm-long":
+                            spec = .workflowRun(id: 123456789, repo: String(repeating: "w", count: 39) + "/"
+                                + String(repeating: "m", count: 49) + "42" + String(repeating: "m", count: 49))
+                        default: spec = .pullRequest(number: 123456789, repo: "example/sample-project")
+                        }
+                        overlay.showGitHubConfirmation(GitHubHostConfirmation(spec)!)
                     } else if state == "retry" || problem != nil {
                         overlay.offerRetry(target, problem: problem) {}
                     } else if state == "retrying" {

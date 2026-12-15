@@ -56,15 +56,18 @@ enum GitHubRead {
 /// from this confirmation or attach it to the worker queue.
 struct GitHubHostConfirmation: Equatable, Sendable {
     let spec: CandidateSpec
-    let target: String
+    let reference: String
+    let repository: String
+    var target: String { "\(reference) in \(repository)" }
+    var destination: String { "github.com/\(repository)" }
     static let headline = "GitHub host not specified"
     static let prompt = "Paste a GitHub link or command"
     var status: String { "\(Self.headline) · \(target)" }
 
     init?(_ spec: CandidateSpec) {
         switch spec {
-        case let .pullRequest(number, repo): target = "PR \(number) in \(repo)"
-        case let .workflowRun(id, repo): target = "Run \(id) in \(repo)"
+        case let .pullRequest(number, repo): reference = "PR \(number)"; repository = repo
+        case let .workflowRun(id, repo): reference = "Run \(id)"; repository = repo
         case .issue: return nil
         }
         self.spec = spec

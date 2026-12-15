@@ -1942,7 +1942,7 @@ enum LookupSourceLifecyclePolicy {
     func endExploration() { closePinned() }
 
     func escapeInspection() {
-        if overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
+        if overlay.cancelHostReview() || overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
         if editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft {
             directGeneration += 1; resetEditing(); overlay.setInput(nil)
         } else {
@@ -2147,6 +2147,7 @@ enum LookupSourceLifecyclePolicy {
     private func pauseScreen(_ reason: ExplorationSession.Pause = .desktop) {
         guard !screenPaused else { return }
         screenPaused = true
+        _ = overlay.cancelHostReview()
         appState?.permissionFlow.pauseChecks()
         pauseTargetSelection()
         exploration.pauseForDesktop()
