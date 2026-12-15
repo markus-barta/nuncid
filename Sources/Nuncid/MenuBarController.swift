@@ -595,9 +595,28 @@ enum MenuBarFeedback: String, CaseIterable {
         button.action = #selector(ButtonTarget.pressed(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         let ready = ContinuousClock.now + .seconds(2)
-        while button.window == nil && ContinuousClock.now < ready { await Task.yield() }
+        repeat {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            button.window?.contentView?.layoutSubtreeIfNeeded()
+            if let window = button.window, window.isVisible, !button.visibleRect.isEmpty { break }
+        } while ContinuousClock.now < ready
         guard let window = button.window else { return ["missing hosted status window"] }
         let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        let hit = window.contentView?.hitTest(center)
+        if !window.isVisible { print("hosted status window hidden") }
+        if button.visibleRect.isEmpty { print("hosted status button empty") }
+        if hit == nil { print("hosted status center did not hit") }
+        else if hit === button || hit?.isDescendant(of: button) == true { print("hosted hit status button") }
+        else { print("hosted center hit another view") }
+        var downs = 0, ups = 0
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]) { event in
+            if event.window === window {
+                if event.type == .leftMouseDown || event.type == .rightMouseDown { downs += 1 }
+                else { ups += 1 }
+            }
+            return event
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         for (index, kind) in ["left", "control", "right"].enumerated() {
             let time = ProcessInfo.processInfo.systemUptime
             func event(_ type: NSEvent.EventType, _ time: TimeInterval) -> NSEvent {
@@ -611,7 +630,12 @@ enum MenuBarFeedback: String, CaseIterable {
             while target.received.count <= index && ContinuousClock.now < deadline {
                 try? await Task.sleep(nanoseconds: 5_000_000)
             }
-            guard target.received.count == index + 1 else { return ["hosted status dispatch count for \(kind)"] }
+            guard target.received.count == index + 1 else {
+                if downs <= index { print("hosted status missed down") }
+                if ups <= index { print("hosted status missed up") }
+                if target.received.count > index + 1 { print("hosted status duplicate") }
+                return ["hosted status dispatch count for \(kind)"]
+            }
             guard target.received[index] == (index == 0 ? .toggleDetection : .openMenu) else {
                 return ["hosted status route for \(kind)"]
             }
