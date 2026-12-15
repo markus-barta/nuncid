@@ -1567,8 +1567,12 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(navigation.selection == pane ? Color.white : Color.primary)
-                    .background(navigation.selection == pane ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .foregroundStyle(Color.primary)
+                    .background {
+                        if navigation.selection == pane {
+                            SettingsSelection().allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     .accessibilityLabel(pane.title)
                     .accessibilityAddTraits(navigation.selection == pane ? .isSelected : [])
                 }
@@ -2054,6 +2058,21 @@ struct SettingsCard<Content: View>: View {
             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 11))
             .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.primary.opacity(0.10)))
             .shadow(color: Color.black.opacity(0.035), radius: 2, y: 1)
+    }
+}
+
+/// Keep labels independent of both the desktop behind the sidebar and
+/// the user's accent. The leading mark also identifies selection in grayscale.
+struct SettingsSelection: View {
+    static let tintOpacity = 0.16
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7)
+        shape.fill(Color(nsColor: .controlBackgroundColor))
+            .overlay(shape.fill(Color.accentColor.opacity(Self.tintOpacity)))
+            .overlay(alignment: .leading) {
+                Capsule().fill(.primary).frame(width: 3, height: 18).padding(.leading, 4)
+            }
     }
 }
 
