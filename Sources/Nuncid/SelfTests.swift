@@ -258,21 +258,31 @@ private actor ResolverConcurrencyProbe {
             let parallelProbe = ResolverConcurrencyProbe()
             let parallelResolver = TicketResolver(lookupForTesting: { await parallelProbe.lookup($0) })
             let specs = ScreenReferenceClassifier.classify(.init(lines: ["SHARED-111"])).flatMap(\.lookupSpecs)
-            let proposals = specs.enumerated().map { index, spec in
-                CandidateProposal(spec: spec, score: 100, reasons: [], sourceOrder: index,
-                                  inferredProject: "SHARED", learningEligibility: .explicit)
-            }
             guard specs == [.issue(tracker: .ppm, key: "SHARED-111"), .issue(tracker: .pma, key: "SHARED-111")] else { return }
             checking("profile overlap")
-            let fanout = Task { await parallelResolver.resolve(ResolutionPlan(proposals: proposals)) }
-            await parallelProbe.releaseBatch(reads: 2, limit: limit)
+            let screen = ScreenSession(probe: { true })
+            let fanout = Task { await parallelResolver.resolveScreen(specs, read: screen.read) }
+            await parallelProbe.releaseBatch(reads: min(2, limit), limit: limit)
             let resolved = await fanout.value
             guard await parallelProbe.peak == min(2, limit) else { return }
             checking("profile result order")
-            guard resolved.map(\.proposal.spec) == specs else { return }
+            guard resolved.map(\.spec) == specs else { return }
             checking("profile read counts")
             let parallelCalls = await parallelProbe.calls
             guard specs.allSatisfy({ parallelCalls[$0.cacheKey] == 1 }) else { return }
+            checking("profile cache and exact destinations")
+            let cached = await parallelResolver.resolveScreen(specs, read: screen.read)
+            guard resolved.map(\.expiresAt) == cached.map(\.expiresAt), await parallelProbe.calls == parallelCalls else { return }
+            let explicit = ScreenReferenceClassifier.classify(.init(lines: ["https://pm.barta.cm/issues/SHARED-112"]))
+                .flatMap(\.lookupSpecs)
+            guard explicit == [.issue(tracker: .ppm, key: "SHARED-112")],
+                  await parallelResolver.resolveScreen(explicit, read: screen.read).map(\.spec) == explicit else { return }
+            TrackerDirectory.shared.replace(connections: [TrackerConnection.defaults[1]],
+                                            projects: TrackerDirectory.shared.projects, persist: false)
+            let current = ScreenReferenceClassifier.classify(.init(lines: ["SHARED-113"])).flatMap(\.lookupSpecs)
+            guard current == [.issue(tracker: .pma, key: "SHARED-113")],
+                  await parallelResolver.resolveScreen(current, read: screen.read).map(\.spec) == current,
+                  await parallelProbe.calls.count == 4 else { return }
             checking("")
         }
         let timedOut = finished.wait(timeout: .now() + 5) == .timedOut
@@ -1133,13 +1143,6 @@ private actor ResolverConcurrencyProbe {
               stableAnchor.id != ScanFeedbackAnchorID(literal: stableAnchor.literal, bounds: stableAnchor.bounds.offsetBy(dx: 1, dy: 0)),
               scannedSource != movedSource else {
             fputs("self-test failed: stable anchor identity and source movement\n", stderr); exit(1)
-        }
-        guard ResolutionLookupPolicy.initialCount(total: 16) == 4,
-              ResolutionLookupPolicy.initialCount(total: 2) == 2,
-              ResolutionLookupPolicy.shouldLaunchNext(launched: 4, total: 16, resolvedCount: 2, maximumResults: 12),
-              !ResolutionLookupPolicy.shouldLaunchNext(launched: 4, total: 16, resolvedCount: 12, maximumResults: 12),
-              !ResolutionLookupPolicy.shouldLaunchNext(launched: 16, total: 16, resolvedCount: 0, maximumResults: 12) else {
-            fputs("self-test failed: bounded lookup scheduling policy\n", stderr); exit(1)
         }
         let owners = [Tracker.ppm, .pma].map { ProjectDescriptor(key: "NUNCID", name: "Synthetic", aliases: [], tracker: $0) }
         let manualDirectory = TrackerDirectory(connections: TrackerConnection.defaults, projects: owners, persists: false)

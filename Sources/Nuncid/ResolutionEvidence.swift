@@ -75,8 +75,7 @@ struct ResolutionProposalPhases: Hashable, Sendable {
 
 struct ResolutionPlan: Hashable, Sendable {
     static let closeScoreThreshold = 120
-    // Keep enough evidence-ranked collision alternatives for the pinned navigator;
-    // TicketResolver still runs no more than four external lookups concurrently.
+    // Historical proposal fixtures only. Live discovery uses the configured lookup limit.
     static let maximumCandidates = 16
 
     let proposals: [CandidateProposal]
@@ -798,12 +797,6 @@ enum ResolverDeterministicChecks {
             !barePhases.fallback.contains(where: { $0.spec == .issue(tracker: .ppm, key: "PHAROS-300") }) {
             failures.append("lazy fallback phase split")
         }
-        if ResolutionLookupPolicy.shouldResolveFallback(primaryResolvedCount: 1) ||
-            !ResolutionLookupPolicy.shouldResolveFallback(primaryResolvedCount: 0) ||
-            ResolutionLookupPolicy.shouldResolveFallback(primaryResolvedCount: 0, isCancelled: true) {
-            failures.append("lazy fallback launch policy")
-        }
-
         let alias = EvidenceCandidatePlanner.plan(input: .init(lines: ["Pharos issue 203"]), context: context)
         if alias.proposals.first?.inferredProject != "PHAROS" { failures.append("nearby alias") }
 
