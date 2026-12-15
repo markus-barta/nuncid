@@ -388,6 +388,8 @@ import Darwin
         check(urls == [url], "drag payload is the exact file URL, including spaces")
         if let executable = Bundle.main.executableURL, AppRelaunch.bundleURL() != nil {
             let child = Process(); let pipe = Pipe()
+            let request = Pipe()
+            child.standardInput = request
             child.executableURL = executable
             child.arguments = [AppRelaunch.helperFlag, String(getpid())]
             child.standardOutput = pipe; child.standardError = FileHandle.nullDevice
@@ -396,7 +398,9 @@ import Darwin
                 let ready = pipe.fileHandleForReading.availableData
                 check(String(data: ready, encoding: .utf8) == "ready\n", "packaged relaunch helper handshake")
                 check(child.isRunning, "helper waits while original app lives")
-                if child.isRunning { child.terminate(); child.waitUntilExit() }
+                try request.fileHandleForWriting.close()
+                child.waitUntilExit()
+                check(child.terminationStatus == 5, "a helper without authorization cannot reopen the app")
             } catch { failures.append("relaunch helper starts from packaged executable") }
         }
         return failures

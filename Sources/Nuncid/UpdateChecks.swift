@@ -122,13 +122,17 @@ import Sparkle
         expect(defaults.string(forKey: "unrelated.preference") == "preserved", "update preference preserves other settings")
         let release = ReleaseIdentity(rawVersion: version, scheme: .calVer3, sequence: 33)!
         driver.noteCandidate(release)
+        let setup = ScreenRecordingPermissionFlow(appURL: nil, updater: driver)
+        expect(setup.canRestart, "standalone setup can restart without an updater")
         driver.showDownloadInitiated(cancellation: {})
+        expect(!setup.canRestart, "setup must wait for an update download")
         expect(driver.state == .downloading && !driver.canAct, "download is not ready")
         driver.showDownloadDidStartExtractingUpdate()
-        expect(driver.state == .verifying && !driver.canAct, "unverified archive is not ready")
+        expect(driver.state == .verifying && !driver.canAct && !setup.canRestart, "unverified archive is not ready")
         var installs = 0
         driver.showReady(toInstallAndRelaunch: { if $0 == .install { installs += 1 } })
-        expect(driver.state == .ready && driver.canAct && installs == 0, "verified update waits for the user")
+        expect(driver.state == .ready && driver.canAct && installs == 0 && !setup.canRestart,
+               "verified update waits for a versioned choice")
         let restart = UpdatePresentation.Action.restart(version: version, sequence: 33)
         expect(driver.presentation.action == restart && restart.title == "Restart to Update (Release 33)", "staged target in menu")
         let stale: [UpdatePresentation.Action] = [.check, .retryCheck, .retryDownload,
@@ -139,13 +143,13 @@ import Sparkle
         }
         let changed = ReleaseIdentity(rawVersion: version, scheme: .calVer3, sequence: 34)!
         driver.noteCandidate(changed)
-        expect(!driver.canAct && !driver.performAction(restart)
+        expect(!setup.canRestart && !driver.canAct && !driver.performAction(restart)
                && !driver.performAction(.restart(version: version, sequence: 34)) && installs == 0,
                "a new feed candidate cannot take over an older installation callback")
         driver.noteCandidate(release)
         expect(driver.performAction(restart) && installs == 1 && driver.state == .installing, "menu action installs once")
         driver.performAction(restart)
-        expect(installs == 1, "double click cannot restart twice")
+        expect(installs == 1 && !setup.canRestart, "double click or setup cannot restart twice")
         // Sparkle also stages updates for normal quit without holding an
         // install reply. Exercise that path without starting a real updater.
         func deferred(_ change: (AppUpdater) -> Void) -> Int {
@@ -176,10 +180,11 @@ import Sparkle
         expect(deferred { $0.notePresentation(userInitiated: true) } == 1, "matching foreground resume was blocked")
         var acknowledged = false
         driver.showUpdaterError(NSError(domain: "test", code: 1), acknowledgement: { acknowledged = true })
-        expect(acknowledged && driver.state == .failed && !driver.canAct, "failure discards stale install callback")
+        expect(acknowledged && driver.state == .failed && !driver.canAct && setup.canRestart,
+               "failure discards stale install callback and restores setup restart")
         driver.showReady(toInstallAndRelaunch: { _ in installs += 1 })
         driver.dismissUpdateInstallation()
-        expect(!driver.canAct, "dismissed session cannot invoke stale callback")
+        expect(!driver.canAct && !setup.canRestart, "dismissed session cannot invoke stale callback or setup restart")
         expect(!DownloadUpdateState.failed.busy, "failure permits retry on active updater")
         let offlineDriver = AppUpdater(startingUpdater: false, defaults: defaults)
         offlineDriver.showUpdateNotFoundWithError(NSError(domain: SUSparkleErrorDomain, code: 1001), acknowledgement: {})

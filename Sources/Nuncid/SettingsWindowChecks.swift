@@ -4,7 +4,7 @@ import Carbon
 import SwiftUI
 
 @MainActor enum SettingsWindowChecks {
-    static func run(_ state: AppState) async {
+    static func run(_ state: AppState, checkSetupRestart: () -> Bool) async {
         guard settingsWindows().isEmpty else {
             fputs("self-test failed: settings window opened at startup\n", stderr); Darwin.exit(1)
         }
@@ -124,6 +124,12 @@ import SwiftUI
         guard settingsWindows().count == 1, settingsWindows().first === window, window.isVisible else {
             fputs("self-test failed: reopening settings must reuse its populated window\n", stderr); Darwin.exit(1)
         }
+        guard checkSetupRestart(), settingsWindows().count == 1, state.settingsWindow === window,
+              window.contentView === content, window.isVisible, lookupButton(in: content) != nil else {
+            fputs("self-test failed: competing setup restart or update navigation\n", stderr)
+            Darwin.exit(1)
+        }
+        print("Setup restart retired for staged update, stale click ignored, existing Settings opened Updates")
         guard await checkSignIn(in: window) else {
             fputs("self-test failed: Developer sign-in lifetime\n", stderr)
             Darwin.exit(1)
