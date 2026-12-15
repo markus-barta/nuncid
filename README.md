@@ -159,8 +159,9 @@ Intentional pinned number entry remains separate and keeps its explicit project.
 GitHub lookups use github.com. A full GitHub link, a host-qualified repository flag
 or a built-in project mapping supplies that destination. If a command or label gives
 only an owner and repository, Nuncid waits for you to choose **Look up on github.com**
-unless a matching GitHub link establishes the host. This choice applies to the
-displayed reference only. For a repository on another host, leave the card
+unless a matching GitHub link establishes the host. Check the full destination on
+the card. If the address is too long to fit, **Review Target…** shows it in full
+before you decide. This choice applies to the displayed reference only. For a repository on another host, leave the card
 unconfirmed and use that host directly.
 
 GitHub Actions runs have their own identities and read-only summary adapter.
