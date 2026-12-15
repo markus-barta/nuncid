@@ -371,6 +371,20 @@ enum ScreenReferenceChecks {
             check(refs.flatMap(\.lookupSpecs).isEmpty && refs.compactMap(\.gitHubConfirmation) == [knownPull],
                   "a known repository slug alone cannot supply its host")
         }
+        let labels = ["PR 7 https://github.com/" + knownSlug, "PR 8", "PR 9 inspr-at/paimos"]
+        for pieces in [labels, Array(labels.reversed())] {
+            let input = OCRContextInput(lines: [knownSlug, pieces.joined(separator: gap)])
+            let refs = ScreenReferenceClassifier.classify(input)
+            check(refs.flatMap(\.lookupSpecs) == [knownPull]
+                  && refs.compactMap(\.gitHubConfirmation) == [.pullRequest(number: 8, repo: knownSlug)]
+                  && refs.contains { $0.token.raw == "9" && $0.scopeWithheld && $0.spec == nil },
+                  "a local host or conflict cannot affect another label sharing a neighbor")
+        }
+        let separateIssues = OCRContextInput(lines: ["PAI", "issue 71 NUNCID" + gap + "issue 72"])
+        let issues = ScreenReferenceClassifier.classify(separateIssues)
+        check(issues.contains { $0.token.raw == "71" && $0.decision == .unresolved }
+              && issues.contains { $0.token.raw == "72" && $0.lookupSpecs == [.issue(tracker: .ppm, key: "PAI-72")] },
+              "neighbor projects are shared while local conflicts stay within the label window")
         let embedded = "https://example.invalid/?ref=" + knownSlug
         let paths = "src/App.swift docs/guide.md " + embedded
         check(classify("PR 7 " + paths).compactMap(\.spec).isEmpty,

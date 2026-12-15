@@ -377,20 +377,25 @@ enum ScreenReferenceClassifier {
                     append(range, kind: original.kind, category: .issue, decision: .unresolved, reason: "Project routing needed")
                 }
             }
-            // Labels sharing the entire line share the exact same scope.
-            // A narrower UTF-16 window must keep its own clipping checks.
-            func context(in window: NSRange) -> [OCRContextFragment] {
-                let local = OCRContextFragment(text: ns.substring(with: window), lineIndex: fragment.lineIndex, order: fragment.order,
+            // Only the local UTF-16 window changes between labels on this
+            // fragment. Neighbor evidence is identical to that for commands.
+            func local(_ window: NSRange) -> OCRContextFragment {
+                OCRContextFragment(text: ns.substring(with: window), lineIndex: fragment.lineIndex, order: fragment.order,
                     startClipped: window.location > 0 || (prefix.isEmpty && fragment.startClipped),
                     endClipped: fragment.endClipped || NSMaxRange(window) < ns.length)
-                return [local] + neighbors
+            }
+            func repositories(in window: NSRange) -> RepositoryScopes {
+                repositoryScopes(in: [local(window)], project: project, startingWith: inferred)
+            }
+            lazy var neighborProjects = neighbors.flatMap {
+                projectScopes(in: $0.text, project: project, startClipped: $0.startClipped, endClipped: $0.endClipped)
             }
             func projects(in window: NSRange) -> [String] {
-                context(in: window).flatMap {
-                    projectScopes(in: $0.text, project: project, startClipped: $0.startClipped, endClipped: $0.endClipped)
-                }
+                let row = local(window)
+                return projectScopes(in: row.text, project: project, startClipped: row.startClipped, endClipped: row.endClipped)
+                    + neighborProjects
             }
-            lazy var lineRepos = repositoryScopes(in: context(in: fullRange(text)), project: project)
+            lazy var lineRepos = repositories(in: fullRange(text))
             lazy var lineProjects = projects(in: fullRange(text))
             for pattern in labels {
                 for match in pattern.matches(in: text, range: fullRange(text)) {
@@ -409,7 +414,7 @@ enum ScreenReferenceClassifier {
                     let start = max(0, range.location - 100)
                     let window = NSRange(location: start, length: min(ns.length, NSMaxRange(range) + 100) - start)
                     if category == .pullRequest {
-                        let repos = window.length == ns.length ? lineRepos : repositoryScopes(in: context(in: window), project: project)
+                        let repos = window.length == ns.length ? lineRepos : repositories(in: window)
                         resolve(range, category: category, number: number, scopes: repos.scopes, invalid: repos.invalid, reason: "Attached PR label and local repository context", projectInferred: repos.projectOnly, explicitHost: repos.explicitHost)
                     } else {
                         let scopes = window.length == ns.length ? lineProjects : projects(in: window)
@@ -561,12 +566,23 @@ enum ScreenReferenceClassifier {
 
     private static let canonicalRepos = Set(ProjectDescriptor.presentationHints.compactMap { CandidatePlanner.repo(for: $0.key) })
 
-    private static func repositoryScopes(in lines: [OCRContextFragment], project: NSRegularExpression?) -> (scopes: [String], invalid: Bool, projectOnly: Bool, explicitHost: Bool) {
-        var repos: [String] = []
-        var explicitHost = false
+    private struct RepositoryScopes {
+        var scopes: [String] = []
         var invalid = false
-        var sawRepository = false
-        var sawProject = false
+        var explicitHost = false
+        private var sawRepository = false
+        var projectOnly: Bool { !scopes.isEmpty && !sawRepository }
+
+        mutating func addRepository(_ name: String, explicitHost: Bool) {
+            scopes.append(name)
+            sawRepository = true
+            self.explicitHost = self.explicitHost || explicitHost
+        }
+    }
+
+    private static func repositoryScopes(in lines: [OCRContextFragment], project: NSRegularExpression?,
+                                         startingWith neighbors: RepositoryScopes = RepositoryScopes()) -> RepositoryScopes {
+        var result = neighbors
         for fragment in lines {
             let line = fragment.text
             let ns = line as NSString
@@ -577,23 +593,21 @@ enum ScreenReferenceClassifier {
             // widen the lookup radius to complete it or borrow another URL.
             if fragment.startClipped && line.prefix(while: { !$0.isWhitespace }).contains("/") ||
                 pathFragment.firstMatch(in: line, range: fullRange(line)) != nil {
-                invalid = true
+                result.invalid = true
             }
             for match in originFragment.matches(in: line, range: fullRange(line)) {
                 let piece = ns.substring(with: match.range).lowercased()
                 if (piece.contains("://") || clippedEnd(match.range, in: ns, clipped: fragment.endClipped)),
                    "https://github.com".hasPrefix(piece) || "http://github.com".hasPrefix(piece) {
-                    invalid = true
+                    result.invalid = true
                 }
             }
             for match in repoFlag.matches(in: line, range: fullRange(line)) {
-                guard complete(match.range) else { invalid = true; continue }
+                guard complete(match.range) else { result.invalid = true; continue }
                 let raw = unquote(ns.substring(with: match.range(at: 1)))
                 if let flag = repositoryFlag(raw, pasted: false) {
-                    repos.append(flag.repo)
-                    sawRepository = true
-                    explicitHost = explicitHost || flag.explicitHost
-                } else { invalid = true }
+                    result.addRepository(flag.repo, explicitHost: flag.explicitHost)
+                } else { result.invalid = true }
             }
             for match in repoStart.matches(in: line, range: fullRange(line)) {
                 guard complete(match.range),
@@ -601,19 +615,17 @@ enum ScreenReferenceClassifier {
                       let scope = repoURL.firstMatch(in: line, options: .anchored, range: path),
                       complete(scope.range), completeGitHubSegment(scope.range, path: path, in: ns),
                       let repo = repository(ns.substring(with: scope.range(at: 1))) else {
-                    invalid = true
+                    result.invalid = true
                     continue
                 }
                 // A broken pull/run link cannot supply the scope for a
                 // different mention in the same window either.
                 if let reference = url.firstMatch(in: line, options: .anchored, range: path),
                    !completeGitHubSegment(reference.range, path: path, in: ns) {
-                    invalid = true
+                    result.invalid = true
                     continue
                 }
-                repos.append(repo)
-                sawRepository = true
-                explicitHost = true
+                result.addRepository(repo, explicitHost: true)
             }
             // Only a known slug can supply scope. Check enclosing paths and
             // URLs once per fragment, keeping the original UTF-16 ranges.
@@ -622,13 +634,13 @@ enum ScreenReferenceClassifier {
                 let raw = ns.substring(with: match.range(at: 1)).lowercased()
                 guard canonicalRepos.contains(raw), complete(match.range) else { continue }
                 let enclosing = paths.contains { NSIntersectionRange($0.range, match.range).length > 0 && $0.range != match.range }
-                if !enclosing { repos.append(raw); sawRepository = true }
+                if !enclosing { result.addRepository(raw, explicitHost: false) }
             }
             for key in projectScopes(in: line, project: project, startClipped: fragment.startClipped, endClipped: fragment.endClipped) {
-                if let repo = CandidatePlanner.repo(for: key) { repos.append(repo); sawProject = true }
+                if let repo = CandidatePlanner.repo(for: key) { result.scopes.append(repo) }
             }
         }
-        return (repos, invalid, !sawRepository && sawProject, explicitHost)
+        return result
     }
 
     private static func repositoryFlag(_ raw: String, pasted: Bool) -> (repo: String, explicitHost: Bool)? {
