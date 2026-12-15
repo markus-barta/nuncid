@@ -360,7 +360,7 @@ final class TrackerDirectory: @unchecked Sendable {
     /// A number may continue the visible result's project and tracker. A
     /// remembered preference or a fuzzy match is never consent to pick an owner.
     func manualRoute(for project: String, continuing tracker: Tracker? = nil,
-                     afterMissOn previous: Tracker? = nil, confirmOwner: Bool = false,
+                     previousTracker previous: Tracker? = nil, confirmOwner: Bool = false,
                      requireOwner: Bool = false) -> ManualRoute {
         guard project.containsOnlyASCII else { return .unavailable }
         let key = project.uppercased()

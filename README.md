@@ -256,7 +256,7 @@ Both shortcuts are fully configurable. F1 through F20 work without modifiers; re
 | --- | --- |
 | Mouse wheel | Browse matches and untried/queued/checking IDs; skip unsuccessful IDs. |
 | `⌥` + mouse wheel | Also include unsuccessful IDs and deliberately retry a selected miss. |
-| `⇧` + mouse wheel | Keep the number and try another project. |
+| `⇧` + mouse wheel or project arrows | Keep the number and try another project. If you wrap back to the same ticket on a different tracker, confirm the tracker first. |
 | Chosen modifier + wheel, anywhere | Select another result while any app remains active. |
 | Type digits | Pause briefly to look up that number in the current project. If you switch windows mid-entry, the card keeps your draft. Click back and press Return or keep typing. A comma or period pauses lookup. Backspace corrects the draft and Escape clears it. Holding Command, Option, Control or Shift with Delete pauses automatic lookup and keeps the draft intact. |
 | Type a complete key such as `SAMPLE2-42` | The hyphen switches to exact entry. Press Return to look up the whole key or Escape to cancel. |

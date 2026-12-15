@@ -1457,6 +1457,48 @@ enum LookupSourceLifecyclePolicy {
         await coordinator.editTask?.value
         guard pauses == [250_000_000], overlay.selectedLine?.key == "SAND-50",
               overlay.selectedLine?.source == "pma" else { return ["visible number continuation was redirected"] }
+        // Discovery now lists only ppm for the visible ticket on pma.
+        // Project arrows can wrap to the exact same key, even after removal.
+        let beforeWrap = await reads.sent
+        let visible = overlay.selectedLine
+        for connections in [TrackerConnection.defaults, TrackerConnection.defaults.filter { $0.tracker == .ppm }] {
+            shared.replace(connections: connections, projects: [sand], persist: false)
+            for direction in [-1, 1] {
+                coordinator.cycleProject(direction)
+                guard let choice = overlay.debugChoice, choice.key == "SAND-50", choice.highlighted == nil,
+                      choice.previousTracker == .pma, choice.options == [.ppm], choice.verified,
+                      coordinator.editTask == nil, overlay.cancelTrackerChoice() else {
+                    return ["project wrap did not ask before changing the visible tracker"]
+                }
+                choice.answer(choice.id, .ppm)
+                guard overlay.selectedLine == visible, coordinator.editTask == nil, await reads.sent == beforeWrap,
+                      ResolutionContext.load(defaults: defaults).lastSeenTracker == .pma else {
+                    return ["cancelled project wrap replaced the visible ticket"]
+                }
+            }
+        }
+        refresh([sand, moved])
+        coordinator.cycleProject(-1)
+        guard let sharedChoice = overlay.debugChoice, sharedChoice.options == [.ppm, .pma],
+              sharedChoice.highlighted == nil, overlay.cancelTrackerChoice() else {
+            return ["shared project wrap lost its tracker options"]
+        }
+        refresh([sand])
+        coordinator.cycleProject(1)
+        guard let confirmed = overlay.debugChoice, confirmed.options == [.ppm] else {
+            return ["missing tracker change after cancellation"]
+        }
+        confirmed.answer(confirmed.id, .ppm)
+        await coordinator.editTask?.value
+        refresh([sand, salt])
+        coordinator.cycleProject(1)
+        await coordinator.editTask?.value
+        guard await reads.sent == beforeWrap + [.issue(tracker: .ppm, key: "SAND-50"),
+                                                .issue(tracker: .pma, key: "SALT-50")],
+              overlay.selectedLine?.key == "SALT-50", overlay.selectedLine?.source == "pma" else {
+            return ["confirmed tracker or ordinary project change failed"]
+        }
+        print("Project arrows asked before switching the same ticket to a new tracker")
         print("Unrelated project guesses waited for Return and a transposition applied after 320 ms")
         print("Project preview refresh: 8 changed or missing routes, zero automatic reads, stable 320 ms pause")
         return []
@@ -2584,7 +2626,10 @@ enum LookupSourceLifecyclePolicy {
         guard let next = ProjectMatcher.cycle(direction, projects: projects, current: context.project, tracker: tracker) else {
             showGuidance(.noProjects); return
         }
-        resolveDirect(project: next.key, number: number)
+        // If the list wraps to the visible key after a change of owner,
+        // ask before sending that same ticket to the new tracker.
+        resolveDirect(project: next.key, number: number,
+                      previousTracker: next.key == context.project ? tracker : nil)
     }
 
     private var inGitHubContext: Bool {
@@ -2753,7 +2798,7 @@ enum LookupSourceLifecyclePolicy {
                 let revision = directory.configuration.revision
                 let miss = overlay.missedIssue
                 let previous = miss?.project == project ? miss?.tracker : nil
-                let route = directory.manualRoute(for: project, continuing: current, afterMissOn: previous,
+                let route = directory.manualRoute(for: project, continuing: current, previousTracker: previous,
                                                   confirmOwner: miss?.project == project && previous == nil, requireOwner: true)
                 previewedNumber = NumberPreview(project: project, revision: revision, route: route)
             }
@@ -2938,21 +2983,21 @@ enum LookupSourceLifecyclePolicy {
                                continuingNumber: Bool = false, bareNumber: Bool = false,
                                directory: TrackerDirectory = .shared,
                                retry: Bool = false, preview: TrackerDirectory.ProjectPreview? = nil,
-                               replacingProject: String? = nil) {
+                               replacingProject: String? = nil, previousTracker: Tracker? = nil) {
         let draft = bareNumber ? previewedNumber : nil
         resetEditing()
         directGeneration += 1
         let generation = directGeneration
         let key = "\(project)-\(number)"
         let current = continuingNumber ? continuingTracker(for: project) : nil
-        // A miss never verifies ownership. Do not silently redirect the
-        // next number if discovery has a different destination.
+        // Both a previous miss and a wrap to the visible project need a
+        // fresh choice if discovery now points to a different tracker.
         let miss = overlay.missedIssue
-        let previous = miss?.project == project ? miss?.tracker : nil
+        let previous = previousTracker ?? (miss?.project == project ? miss?.tracker : nil)
         let revision = directory.configuration.revision
         let confirmOwner = replacingProject != nil || (miss?.project == project && previous == nil)
         let route = explicitTracker.map(TrackerDirectory.ManualRoute.direct)
-            ?? directory.manualRoute(for: project, continuing: current, afterMissOn: previous,
+            ?? directory.manualRoute(for: project, continuing: current, previousTracker: previous,
                                      confirmOwner: confirmOwner, requireOwner: bareNumber)
         if let draft, replacingProject == nil, draft.revision != revision || draft.route != route {
             // Use the existing unselected confirmation, including its checks
@@ -2979,7 +3024,7 @@ enum LookupSourceLifecyclePolicy {
                 }
                 guard generation == directGeneration else { return }
                 guard options.contains(tracker), revision == directory.configuration.revision,
-                      directory.manualRoute(for: project, afterMissOn: previous, confirmOwner: confirmOwner,
+                      directory.manualRoute(for: project, previousTracker: previous, confirmOwner: confirmOwner,
                                             requireOwner: bareNumber) == route else {
                     invalidateDestination(project: project, number: number)
                     return
