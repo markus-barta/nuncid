@@ -1564,20 +1564,26 @@ enum LookupSourceLifecyclePolicy {
                     return ["saved ticket changed tracker on action \(action) after \(manual ? "entry" : "hover")"]
                 }
             }
+            // The resolver keeps an in-memory cache even with a fake
+            // transport. Exercise new reads for both sources of a pin.
+            let correction = manual ? "74" : "84", followUp = manual ? "75" : "85"
             coordinator.handleInput(.paste("73"))
-            coordinator.handleInput(.paste("74"))
-            guard let next = overlay.debugChoice, next.key == "SAND-74", next.options == [.ppm],
+            coordinator.handleInput(.paste(correction))
+            guard let next = overlay.debugChoice, next.key == "SAND-" + correction, next.options == [.ppm],
                   next.highlighted == nil, await reads.sent == before else { return ["lost saved tracker during correction"] }
             next.answer(next.id, .ppm)
             await coordinator.editTask?.value
+            let confirmedReads = before + [.issue(tracker: .ppm, key: next.key)]
+            guard overlay.selectedLine?.key == next.key, overlay.selectedLine?.source == "ppm",
+                  await reads.sent == confirmedReads else { return ["missing confirmed correction \(correction)"] }
             coordinator.closePinned()
             coordinator.performManualLookup()
-            coordinator.handleInput(.paste("75"))
+            coordinator.handleInput(.paste(followUp))
             await coordinator.editTask?.value
-            guard overlay.selectedLine?.key == "SAND-75", overlay.selectedLine?.source == "ppm",
-                  await reads.sent == before + [.issue(tracker: .ppm, key: "SAND-74"),
-                                                 .issue(tracker: .ppm, key: "SAND-75")] else {
-                return ["missing confirmed or same-owner number after reopening"]
+            let followingKey = "SAND-" + followUp
+            guard overlay.selectedLine?.key == followingKey, overlay.selectedLine?.source == "ppm",
+                  await reads.sent == confirmedReads + [.issue(tracker: .ppm, key: followingKey)] else {
+                return ["missing same-owner number \(followUp) after reopening"]
             }
         }
         coordinator.closePinned()
