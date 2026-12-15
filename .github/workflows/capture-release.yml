@@ -322,6 +322,13 @@ jobs:
                       if (x < 9.5 or width < 60 or x + width > left - 4 or w < 32 or h < 11 or
                               top < 29 or top + h > 55 or left + w > draft["zoom"][0] - 5 or "return" in draft):
                           raise SystemExit(f"Clipped correction in {name} at {zoom}%: {draft}")
+                  loading = layout(f"loading-ticket-{mode}-{zoom}", zoom, "--overlay-pending-ticket-probe", *flags)
+                  compare(three, loading, ("close", "navigation", "pin", "zoom", "primary", "source"))
+                  x, _, width, _ = loading["chip"]
+                  left, top, w, h = loading["pendingTicket"]
+                  if (x < 9.5 or width < 60 or x + width > left - 4 or w < 28 or h < 11 or
+                          top < 29 or top + h > 55 or left + w > loading["zoom"][0] - 5 or "return" in loading):
+                      raise SystemExit(f"Clipped pending ticket at {zoom}%: {loading}")
                   pending = layout(f"project-review-{mode}-{zoom}", zoom, "--overlay-header-review-probe", *flags)
                   compare(three, pending, ("close", "navigation", "pin", "zoom", "primary", "source"))
                   q, _, qw, _ = pending["chip"]
