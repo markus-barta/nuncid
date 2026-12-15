@@ -16,11 +16,11 @@ struct MenuBarClickRouter {
     private var lastToggle = -TimeInterval.infinity
 
     // A keyboard or accessibility action can arrive without a mouse event.
-    // An unrelated or already handled event must not start detection.
-    mutating func action(for event: NSEvent?, buttonWindow: Int?) -> Action {
-        guard let event, event.type == .leftMouseUp,
-              let buttonWindow, event.windowNumber == buttonWindow,
+    // currentEvent can also be the last release from a cancelled drag.
+    mutating func action(for event: NSEvent?, now: TimeInterval, fromAppContent: Bool) -> Action {
+        guard let event, event.type == .leftMouseUp, !fromAppContent,
               !event.modifierFlags.contains(.control),
+              (0...0.5).contains(now - event.timestamp),
               event.timestamp > lastToggle else { return .openMenu }
         lastToggle = event.timestamp
         return .toggleDetection
@@ -109,10 +109,23 @@ struct MenuBarClickRouter {
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
         // Opening the menu calls performClick with a temporary menu attached.
         guard statusItem.menu == nil else { return }
-        switch clickRouter.action(for: NSApp.currentEvent, buttonWindow: sender.window?.windowNumber) {
+        let event = NSApp.currentEvent
+        let now = ProcessInfo.processInfo.systemUptime
+        switch clickRouter.action(for: event, now: now, fromAppContent: isContentEvent(event, sender)) {
         case .toggleDetection: toggleDetection(from: sender)
         case .openMenu: openMenu(from: sender)
         }
+    }
+
+    // The menu bar may present the button in another window on another
+    // display. Exclude our own content, not a different window number.
+    private func isContentEvent(_ event: NSEvent?, _ sender: NSStatusBarButton) -> Bool {
+        guard let window = event?.window, window !== sender.window,
+              NSApp.windows.contains(window), let view = window.contentView else { return false }
+        func hasStatusButton(_ view: NSView) -> Bool {
+            view is NSStatusBarButton || view.subviews.contains(where: hasStatusButton)
+        }
+        return !hasStatusButton(view)
     }
 
     private func toggleDetection(from button: NSStatusBarButton) {

@@ -593,16 +593,20 @@ private actor ResolverConcurrencyProbe {
         let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                    timestamp: 2, windowNumber: 42, context: nil, characters: " ",
                                    charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
-        guard router.action(for: left, buttonWindow: 42) == .toggleDetection,
-              router.action(for: left, buttonWindow: 42) == .openMenu,
-              router.action(for: key, buttonWindow: 42) == .openMenu,
-              router.action(for: nil, buttonWindow: 42) == .openMenu,
-              router.action(for: mouse(.rightMouseUp, 3), buttonWindow: 42) == .openMenu,
-              router.action(for: mouse(.leftMouseUp, 4, control: true), buttonWindow: 42) == .openMenu,
-              router.action(for: mouse(.leftMouseUp, 5), buttonWindow: 41) == .openMenu,
-              router.action(for: mouse(.leftMouseUp, 6), buttonWindow: nil) == .openMenu,
-              router.action(for: mouse(.leftMouseUp, 7), buttonWindow: 42) == .toggleDetection,
-              router.action(for: left, buttonWindow: 42) == .openMenu else {
+        func action(_ event: NSEvent?, at now: TimeInterval, content: Bool = false) -> MenuBarClickRouter.Action {
+            router.action(for: event, now: now, fromAppContent: content)
+        }
+        guard action(left, at: 1.01) == .toggleDetection,
+              action(left, at: 1.02) == .openMenu,
+              action(key, at: 2) == .openMenu,
+              action(nil, at: 2) == .openMenu,
+              action(mouse(.rightMouseUp, 3), at: 3) == .openMenu,
+              action(mouse(.leftMouseUp, 4, control: true), at: 4) == .openMenu,
+              action(mouse(.leftMouseUp, 5), at: 5, content: true) == .openMenu,
+              action(mouse(.leftMouseUp, 6), at: 6.51) == .openMenu,
+              action(mouse(.leftMouseUp, 7), at: 6.9) == .openMenu,
+              action(mouse(.leftMouseUp, 7), at: 7.5) == .toggleDetection,
+              action(left, at: 1.1) == .openMenu else {
             fputs("self-test failed: only a fresh left click on the status button may toggle detection\n", stderr); exit(1)
         }
         print("Status menu handled non-pointer activation and reserved detection for a fresh left click")
