@@ -248,6 +248,14 @@ jobs:
                   compare(three, github, ("close", "navigation", "pin", "zoom"))
                   if github["guidance"][1] < github["source"][1] + github["source"][3] - 0.5:
                       raise SystemExit("GitHub guidance covers the source")
+                  for name, value in (("zero", "0"), ("large", "9223372036854775808"), ("digits", "12٣")):
+                      draft = layout(f"number-{name}-{mode}-{zoom}", zoom, "--overlay-number-probe", value, *flags)
+                      compare(three, draft, ("close", "navigation", "pin", "zoom", "primary", "source"))
+                      x, _, width, _ = draft["chip"]
+                      left, top, w, h = draft["numberHint"]
+                      if (x < 9.5 or width < 60 or x + width > left - 4 or w < 32 or h < 11 or
+                              top < 29 or top + h > 55 or left + w > draft["zoom"][0] - 5 or "return" in draft):
+                          raise SystemExit(f"Clipped correction in {name} at {zoom}%: {draft}")
                   pending = layout(f"project-review-{mode}-{zoom}", zoom, "--overlay-header-review-probe", *flags)
                   compare(three, pending, ("close", "navigation", "pin", "zoom", "primary", "source"))
                   q, _, qw, _ = pending["chip"]

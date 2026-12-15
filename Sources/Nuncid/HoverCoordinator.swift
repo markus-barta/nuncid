@@ -1009,6 +1009,34 @@ enum LookupSourceLifecyclePolicy {
         coordinator.handleInput(.escape)
         guard coordinator.previewedNumber == nil, coordinator.editTask == nil else { return ["Escape retained a draft"] }
         print("Number preview refresh: zero unconfirmed reads for 15 owner changes and a pin change")
+        for (prefix, suffix, problem) in [("", "00", PinnedEditState.NumberProblem.zero),
+                                          ("12", "٣", .digits), (String(Int.max), "0", .overflow)] {
+            refresh([sand])
+            if !prefix.isEmpty { coordinator.handleInput(.digits(prefix)) }
+            let pending = coordinator.editTask
+            coordinator.handleInput(.digits(suffix))
+            coordinator.handleInput(.submit)
+            await pending?.value
+            guard coordinator.editTask == nil, overlay.debugInput == "SAND-" + prefix + suffix,
+                  overlay.debugKeyHint == .invalidNumber(problem), await reads.sent.isEmpty,
+                  PinnedTicketContext.load(defaults: defaults) == pin else {
+                return ["invalid number lost its correction or submitted a stale prefix"]
+            }
+            refresh([moved])
+            if prefix.isEmpty { coordinator.handleInput(.digits("4")) }
+            else { coordinator.handleInput(.backspace) }
+            guard overlay.debugKeyHint == nil, let correction = coordinator.editTask else {
+                return ["corrected number did not resume"]
+            }
+            await correction.value
+            guard overlay.debugChoice?.key == "SAND-" + (prefix.isEmpty ? "4" : prefix),
+                  overlay.debugChoice?.options == [.pma], await reads.sent.isEmpty else {
+                return ["corrected number forgot its original tracker"]
+            }
+            coordinator.handleInput(.escape)
+        }
+        print("Invalid ticket numbers kept their draft and required confirmation after an owner change")
+        refresh([sand, salt])
         let ticket = TicketLine(key: "OTHER-3", state: "open", title: "Previous", source: "ppm")
         overlay.replacePinnedResults([ticket])
         let frame = overlay.debugTrackerFrame
@@ -2248,7 +2276,13 @@ enum LookupSourceLifecyclePolicy {
                                                   confirmOwner: miss?.project == project && previous == nil, requireOwner: true)
                 previewedNumber = NumberPreview(project: project, revision: revision, route: route)
             }
-            overlay.setInput("\(previewedNumber?.project ?? project)-\(value)")
+            let draft = "\(previewedNumber?.project ?? project)-\(value)"
+            if case let .failure(problem) = PinnedEditState.ticketNumber(value) {
+                overlay.setInput(draft, keyHint: .invalidNumber(problem))
+                activity.entry("Ticket number · \(problem.rawValue)")
+                return
+            }
+            overlay.setInput(draft)
             scheduleResolve(after: 0.25)
         } else {
             overlay.setInput(nil)
@@ -2313,7 +2347,7 @@ enum LookupSourceLifecyclePolicy {
             editState.rememberProject(match.key, typedPrefix: automatic && query.utf8.count <= 12 ? query : "")
             return
         }
-        guard let numberBuffer = editState.numberBuffer, let number = Int(numberBuffer), number > 0 else { return }
+        guard let digits = editState.numberBuffer, case let .success(number) = PinnedEditState.ticketNumber(digits) else { return }
         submitNumber(number)
     }
 

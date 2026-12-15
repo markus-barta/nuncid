@@ -356,6 +356,19 @@ enum PanelPlacement {
 struct PinnedEditState: Equatable {
     enum Channel { case number, project, literal, none }
 
+    enum NumberProblem: String, Error {
+        case zero = "At least 1"
+        case overflow = "Too large"
+        case digits = "Use 0–9"
+    }
+
+    // Reject the whole draft. Dropping a digit could open a different ticket.
+    static func ticketNumber(_ text: String) -> Result<Int, NumberProblem> {
+        guard !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }) else { return .failure(.digits) }
+        guard let number = Int(text) else { return .failure(.overflow) }
+        return number > 0 ? .success(number) : .failure(.zero)
+    }
+
     var numberBuffer: String?
     var projectQuery = ""
     private(set) var literal: String?
