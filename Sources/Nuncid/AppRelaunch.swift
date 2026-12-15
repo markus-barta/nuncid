@@ -57,6 +57,11 @@ import Darwin
 @MainActor final class PermissionRestarter {
     private var helper: Process?
     private var timeout: DispatchWorkItem?
+    private var cancelPending: (() -> Void)?
+
+    func cancelPreparation() {
+        cancelPending?()
+    }
 
     func restart(allowed: @escaping @MainActor () -> Bool, onFailure: @escaping (String?) -> Void) {
         guard helper == nil else { return }
@@ -80,6 +85,7 @@ import Darwin
         process.standardError = FileHandle.nullDevice
         helper = process
         func cancel(_ message: String?) {
+            cancelPending = nil
             self.timeout?.cancel(); self.timeout = nil
             output.fileHandleForReading.readabilityHandler = nil
             try? writer.close()
@@ -98,6 +104,7 @@ import Darwin
                     // Recheck on the main actor immediately before committing
                     // to the restart. Only one process should own reopening.
                     guard allowed() else { cancel(nil); return }
+                    self.cancelPending = nil
                     do { try writer.write(contentsOf: Data([1])) }
                     catch { cancel("The restart helper stopped. Please try again."); return }
                     NSApp.terminate(nil)
@@ -109,6 +116,7 @@ import Darwin
             cancel("Restart couldn’t be prepared. Nuncid is still open. Please try again.")
         }
         self.timeout = timeout
+        cancelPending = { cancel(nil) }
         do {
             try process.run()
             DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
