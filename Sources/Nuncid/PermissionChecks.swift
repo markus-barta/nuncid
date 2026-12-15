@@ -40,6 +40,16 @@ import Darwin
             return ["armed detection lost the reason for the pause after unlock"]
         }
         flow.record(preflightGranted: true, access: .ready)
+        let detached = CGPoint(x: -100, y: 200)
+        let pointer = CGPoint(x: 50, y: 100)
+        guard MenuBarTargetSelection.resumeTarget(origin: detached, visible: false,
+                                                 pointer: pointer, eligible: { _ in false }) == nil,
+              flow.targetActivity == "Detection on · Point at an ID",
+              MenuBarTargetSelection.resumeTarget(origin: detached, visible: false,
+                                                 pointer: pointer, eligible: { _ in true }) == pointer,
+              MenuBarTargetSelection.resumeTarget(origin: detached, visible: true,
+                                                 pointer: pointer, eligible: { _ in false }) == detached
+        else { return ["resuming after a display change missed the armed state or chose an invalid target"] }
         let now = Date()
         var waiting = MenuBarTargetSelection(now: now, expires: false)
         _ = waiting.update(position: .zero, eligible: true, now: now)

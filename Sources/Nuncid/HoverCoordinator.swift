@@ -1581,8 +1581,7 @@ enum LookupSourceLifecyclePolicy {
         directGeneration += 1
         resetEditing()
         if !overlay.isVisible { overlay.showExploration([], status: "Detection on · Point at an ID", near: point) }
-        publishDetectionState(activity: "Detection on · Point at an ID")
-        if waitForTarget || !eligibleDetectionTarget(point) { armDetectionTarget() }
+        if screenPaused || waitForTarget || !eligibleDetectionTarget(point) { armDetectionTarget() }
         else { resumeDetectionIfAvailable() }
         if appState?.canDetect != true { appState?.requestScreenRecording() }
     }
@@ -1592,6 +1591,9 @@ enum LookupSourceLifecyclePolicy {
         menuTargetGeneration += 1
         let generation = menuTargetGeneration
         menuTargetSelection = MenuBarTargetSelection(now: Date(), expires: false)
+        // This is also the recovery path if the original display went away.
+        publishDetectionState(activity: screenPaused ? ExplorationSession.Pause.desktop.rawValue :
+            (appState?.permissionFlow.targetActivity ?? "Detection on · Point at an ID"))
         // Mouse-only, passive observation: never swallow a target-app click or
         // request keyboard monitoring. Dwell works even without this monitor.
         menuTargetClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
@@ -1626,11 +1628,14 @@ enum LookupSourceLifecyclePolicy {
                 ?? "Detection paused · Screen Recording required")
             return
         }
-        if !NSScreen.screens.contains(where: { $0.frame.contains(detectionOrigin) }) {
-            detectionOrigin = NSEvent.mouseLocation
-            if !eligibleDetectionTarget(detectionOrigin) { armDetectionTarget(); return }
+        let visible = NSScreen.screens.contains { $0.frame.contains(detectionOrigin) && ExplorationSession.displayIsAwake($0) }
+        guard let target = MenuBarTargetSelection.resumeTarget(origin: detectionOrigin, visible: visible,
+            pointer: NSEvent.mouseLocation, eligible: eligibleDetectionTarget) else {
+            armDetectionTarget()
+            return
         }
-        exploration.start(at: detectionOrigin)
+        detectionOrigin = target
+        exploration.start(at: target)
         if !exploration.automaticEnabled, !screenPaused {
             publishDetectionState(activity: ExplorationSession.Pause.display.rawValue)
         }

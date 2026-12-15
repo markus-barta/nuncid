@@ -23,6 +23,13 @@ struct MenuBarTargetSelection {
 
     init(now: Date, expires: Bool = true) { startedAt = now; self.expires = expires }
 
+    static func resumeTarget(origin: CGPoint, visible: Bool, pointer: @autoclosure () -> CGPoint,
+                             eligible: (CGPoint) -> Bool) -> CGPoint? {
+        if visible { return origin }
+        let position = pointer()
+        return eligible(position) ? position : nil
+    }
+
     mutating func resetDwell() {
         anchor = nil
         stableSince = nil

@@ -177,7 +177,8 @@ private final class ExplorationMarkerView: NSView {
     private func mayContinue(_ read: ScreenSession.Read) -> Bool {
         guard read.current else {
             suspend(clearAnchors: true)
-            onPauseRequested?(.desktop)
+            // An obsolete completion after unlock must not pause a fresh desktop.
+            if !screen.available { onPauseRequested?(.desktop) }
             return false
         }
         return true
