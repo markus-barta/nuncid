@@ -186,6 +186,17 @@ enum TrackerDirectoryChecks {
         TrackerDirectory.shared.replace(connections: [.init(tracker: .ppm, endpoints: [])], projects: [], persist: false)
         check(cached.destinationURL == nil, "cached destinations respect an empty browser configuration")
         let aliases = TrackerConnection(tracker: extra, endpoints: ["https://primary.example", "https://alias.example:443/team", "https://alias.example:443/team"])
+        for duplicate in ["https://PRIMARY.example:443//", " https://ALIAS.example/team/// ", "https://alias.example:443/team"] {
+            check(aliases.addingEndpoint(duplicate) == nil, "equivalent alias should keep Add disabled")
+        }
+        let international = TrackerConnection(tracker: extra, endpoints: ["https://xn--bcher-kva.example"])
+        check(international.addingEndpoint("https://XN--BCHER-KVA.EXAMPLE:443/") == nil, "host case includes encoded domains")
+        let encoded = TrackerConnection(tracker: extra, endpoints: ["https://alias.example/a%2Fb/"])
+        for suffix in [":8443/a%2Fb", "/a/b", "/A%2Fb", "//a%2Fb", "/a%2Fb%2F"] {
+            let distinct = "https://alias.example" + suffix
+            check(encoded.addingEndpoint(distinct)?.endpoints == encoded.endpoints + [distinct],
+                  "different browser destinations must stay available")
+        }
         let aliasDirectory = TrackerDirectory(connections: [aliases], projects: [], persists: false)
         check(aliasDirectory.tracker(forBaseURL: "https://ALIAS.example/team") == extra, "matching aliases counts instances rather than endpoints and normalizes default ports")
         let sharedEndpoint = TrackerConnection(tracker: .ppm, endpoints: ["https://alias.example/team"])
