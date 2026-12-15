@@ -164,7 +164,6 @@ enum LookupSourceLifecyclePolicy {
         overlay = OverlayController()
 #endif
         overlay.configurePermissionGuide(appState.permissionFlow)
-        overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
         overlay.onClose = { [weak self] in self?.closePinned() }
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
         overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
@@ -187,6 +186,13 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func connectNavigation() {
+        overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
+        overlay.manualEntryNavigation = { [weak self] in
+            guard let self else { return .none }
+            // Even with detection off, a suspended scan keeps its results.
+            if exploration.isActive { return .all }
+            return PinnedTicketContext.load(defaults: entryDefaults)?.number == nil ? .none : .projects
+        }
         exploration.onStateChange = { [weak self] _, found, activity in
             self?.publishDetectionState(found: found, activity: activity)
         }
@@ -693,6 +699,7 @@ enum LookupSourceLifecyclePolicy {
             let reads = Reads()
             let coordinator = HoverCoordinator(testResolver: TicketResolver(lookupForTesting: { await reads.read($0) }),
                                                 defaults: defaults)
+            guard LearnedContextStore.clear(defaults: defaults) else { return ["manual fixture did not reset"] }
             let flow = ScreenRecordingPermissionFlow(granted: access != .missing, appURL: nil)
             flow.record(preflightGranted: access != .missing, access: access)
             if access == .unconfirmed { flow.settingsOpened() } // restart required
@@ -712,9 +719,17 @@ enum LookupSourceLifecyclePolicy {
                   pinWrites == 0, pasteReads == 0, await reads.sent.isEmpty else {
                 return ["manual open changed access, input, preferences or scanning"]
             }
+            coordinator.handleInput(.paste("42"))
+            guard overlay.debugNavigation == .none, overlay.debugNavigationInputs(), overlay.debugGuidance == .project else {
+                return ["navigation dismissed the empty card hint"]
+            }
             coordinator.handleInput(.letters("shared"))
             coordinator.handleInput(.hyphen)
             coordinator.handleInput(.digits("42"))
+            guard overlay.debugNavigationInputs(), overlay.debugInput == "SHARED-42",
+                  coordinator.editState.completeKey?.number == 42, await reads.sent.isEmpty else {
+                return ["an unavailable arrow or wheel step discarded a manual draft"]
+            }
             coordinator.performManualLookup()
             guard overlay.debugInput == "SHARED-42", overlay.debugReturn(), overlay.debugReturn(release: true),
                   let choice = overlay.debugChoice, choice.key == "SHARED-42", choice.highlighted == nil else {
@@ -723,9 +738,12 @@ enum LookupSourceLifecyclePolicy {
             coordinator.performManualLookup()
             guard overlay.debugChoice?.id == choice.id, await reads.sent.isEmpty, overlay.debugChoiceKey(125),
                   overlay.debugReturn(), overlay.debugReturn(release: true) else { return ["manual choice changed"] }
-            await coordinator.editTask?.value
+            guard let pending = coordinator.editTask, overlay.debugNavigationInputs(), !pending.isCancelled else {
+                return ["empty navigation cancelled a submitted lookup"]
+            }
+            await pending.value
             coordinator.performManualLookup()
-            guard overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
+            guard overlay.debugNavigation == .all, overlay.selectedLine?.key == "SHARED-42", overlay.selectedLine?.source == "ppm",
                   await reads.sent == [.issue(tracker: .ppm, key: "SHARED-42")], pinWrites == 0, pasteReads == 0,
                   LookupSourceSnapshot.captureCount == captures, !coordinator.exploration.automaticEnabled else {
                 return ["manual result or lookup scope changed"]
@@ -745,6 +763,16 @@ enum LookupSourceLifecyclePolicy {
                   overlay.debugInput == nil, !coordinator.detection.enabled else {
                 return ["manual lookup did not reopen cleanly"]
             }
+            let projectAction = overlay.onCycleProject
+            var projectSteps = 0
+            overlay.onCycleProject = { _ in projectSteps += 1 }
+            coordinator.handleInput(.letters("sh"))
+            guard overlay.debugNavigation == .projects, overlay.debugNavigationInputs(),
+                  projectSteps == 2, overlay.debugInput != nil else {
+                return ["saved number must allow project steps and ignore result steps"]
+            }
+            overlay.onCycleProject = projectAction
+            coordinator.handleInput(.escape)
             if flow.needsGuidance {
                 coordinator.closePinned()
                 coordinator.performPinCommand() // No app state in this fixture, so no system prompt.

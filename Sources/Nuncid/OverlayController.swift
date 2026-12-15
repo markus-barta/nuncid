@@ -876,6 +876,13 @@ private struct ManualRetry {
     func submit() { perform?(id) }
 }
 
+enum InspectionNavigation {
+    case none, projects, all
+
+    var canCycleResults: Bool { self == .all }
+    var canCycleProjects: Bool { self != .none }
+}
+
 private struct OverlayContent: View {
     let lines: [TicketLine]
     let selectedIndex: Int
@@ -892,6 +899,7 @@ private struct OverlayContent: View {
     let onTogglePin: () -> Void
     let onCycleResult: (Int) -> Void
     let onCycleProject: (Int) -> Void
+    var navigation: InspectionNavigation = .all
     var guidance: EntryGuidance? = nil
     var retry: ManualRetry? = nil
     var onDismissGuidance: () -> Void = {}
@@ -1236,7 +1244,7 @@ private struct OverlayContent: View {
                 .overlay(InspectionWindowDragArea(toolTip: "\(status) · Drag to move the inspection window"))
                 .accessibilityElement(children: .ignore).accessibilityLabel(status)
                 InspectionWindowDragArea().frame(minWidth: 8, maxWidth: .infinity, minHeight: 24)
-                PinnedNavigationButtons(resultNavigationEnabled: true, onCycleResult: onCycleResult, onCycleProject: onCycleProject)
+                PinnedNavigationButtons(navigation: navigation, onCycleResult: onCycleResult, onCycleProject: onCycleProject)
                     .disabled(trackerChoice != nil).opacity(trackerChoice == nil ? 1 : 0.4)
                     .measureForCardProbe("navigation")
                 PinToggleButton(isPinned: sticky, action: onTogglePin)
@@ -1334,9 +1342,24 @@ private struct OverlayContent: View {
         }
     }
 
+    @ViewBuilder
     private var pinnedFooter: some View {
         let state = PanelInteractionState(visible: true, pinned: sticky, focused: focused)
         let shortcut = PinCommandPolicy.shortcutHint(for: state, label: shortcutLabel, detectionEnabled: detectionEnabled)
+        if navigation.canCycleResults {
+            navigationFooter(shortcut: shortcut)
+        } else if navigation.canCycleProjects || shortcut != nil {
+            HStack {
+                if navigation.canCycleProjects { Text("Shift-scroll for projects") }
+                Spacer(minLength: 0)
+                if let shortcut { Text(shortcut).fontWeight(.medium).fixedSize() }
+            }
+            .font(.caption2).lineLimit(1).foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+        }
+    }
+
+    private func navigationFooter(shortcut: String?) -> some View {
         let typing = focused ? "Type a ticket or project" : "Click the card to type"
         let compactTyping = focused ? "Type ticket or project" : "Click to type"
         let scroll = "Scroll results  ·  ⇧ Scroll projects  ·  \(scrollModifier.symbol) Scroll anywhere"
@@ -1362,30 +1385,30 @@ private struct OverlayContent: View {
 }
 
 private struct PinnedNavigationButtons: View {
-    let resultNavigationEnabled: Bool
+    let navigation: InspectionNavigation
     let onCycleResult: (Int) -> Void
     let onCycleProject: (Int) -> Void
 
     var body: some View {
         HStack(spacing: 1) {
-            GhostNavigationButton(systemName: "chevron.left", label: "Previous project") {
+            GhostNavigationButton(systemName: "chevron.left", label: "Previous project", enabled: navigation.canCycleProjects) {
                 onCycleProject(-1)
             }
-            GhostNavigationButton(systemName: "chevron.right", label: "Next project") {
+            GhostNavigationButton(systemName: "chevron.right", label: "Next project", enabled: navigation.canCycleProjects) {
                 onCycleProject(1)
             }
             Divider().frame(height: 13).padding(.horizontal, 3)
             GhostNavigationButton(
                 systemName: "chevron.up",
                 label: "Previous result",
-                enabled: resultNavigationEnabled
+                enabled: navigation.canCycleResults
             ) {
                 onCycleResult(-1)
             }
             GhostNavigationButton(
                 systemName: "chevron.down",
                 label: "Next result",
-                enabled: resultNavigationEnabled
+                enabled: navigation.canCycleResults
             ) {
                 onCycleResult(1)
             }
@@ -1458,6 +1481,7 @@ struct AppearanceCardPreview: View {
 @MainActor private final class OverlayViewState: ObservableObject {
     @Published var permissionRequired = false
     var permissionFlow: ScreenRecordingPermissionFlow?
+    @Published var navigation: InspectionNavigation = .all
     @Published var lines: [TicketLine] = []
     @Published var selectedIndex = 0
     @Published var navigationGeneration = 0
@@ -1530,6 +1554,7 @@ private struct OverlayRootView: View {
                 onTogglePin: onTogglePin,
                 onCycleResult: onCycleResult,
                 onCycleProject: onCycleProject,
+                navigation: state.navigation,
                 guidance: state.guidance,
                 retry: state.retry,
                 onDismissGuidance: { state.guidance = nil },
@@ -1550,6 +1575,7 @@ private struct OverlayRootView: View {
 }
 
 @MainActor final class OverlayController: NSObject, NSWindowDelegate {
+    var manualEntryNavigation: () -> InspectionNavigation = { .none }
     var onCycleProject: ((Int) -> Void)?
     var onExploreNavigation: ((Int, Bool) -> Bool)?
     var onClose: (() -> Void)?
@@ -1645,6 +1671,27 @@ private struct OverlayRootView: View {
         return panel.isVisible && panel.screen.map(screenID) == screenID(target) && target.frame.contains(panel.frame)
     }
     func debugSetPasteReader(_ reader: @escaping () -> String) { readPaste = reader }
+    var debugNavigation: InspectionNavigation { viewState.navigation }
+
+    // Exercise both button actions and the actual wheel handler. No event
+    // is posted to the system and the pointer stays on its current screen.
+    func debugNavigationInputs() -> Bool {
+        guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                  wheel1: 12, wheel2: 0, wheel3: 0) else { return false }
+        let saved = lastScrollAt
+        defer { lastScrollAt = saved }
+        cycleResult(1)
+        cycleProject(-1)
+        let global = interactionPreferences.scrollModifier.eventFlag
+        for (flags, inside) in [(NSEvent.ModifierFlags(), true), (.shift, true), (global, false)] {
+            wheel.flags = CGEventFlags(rawValue: UInt64(flags.rawValue))
+            guard let event = NSEvent(cgEvent: wheel) else { return false }
+            lastScrollAt = .distantPast
+            navigateScroll(event, pointerInside: inside)
+        }
+        return true
+    }
+
     var debugKeyHint: LiteralKeyHint? { viewState.entry.draft.hint }
     var debugInput: String? { viewState.entry.draft.text }
     var debugGuidance: EntryGuidance? { viewState.guidance }
@@ -2208,13 +2255,21 @@ private struct OverlayRootView: View {
         if previousID != selectedLine?.id, let selectedLine { onSelectionChange?(selectedLine) }
     }
 
+    // Keep the controls, help and event handlers in agreement. A manual
+    // card reopened over results or a miss retains its usual navigation.
+    private func syncNavigation() {
+        let empty = manualLookup && displayedLines.isEmpty && missedIssue == nil && !hasGitHubEntry
+        let navigation = empty ? manualEntryNavigation() : .all
+        if viewState.navigation != navigation { viewState.navigation = navigation }
+    }
+
     func openManualLookup() {
         guard !viewState.detectionEnabled, !isVisible || isSticky else { return }
         let wasGuide = requiresPermissionGuide
         manualLookup = true
         if isVisible {
             // Refocus instead of rebuilding a draft, pending choice or result.
-            if wasGuide { renderInspection() }
+            if wasGuide { renderInspection() } else { syncNavigation() }
             focusPinned()
         } else {
             openPinned(status: "Look up a ticket")
@@ -2390,6 +2445,7 @@ private struct OverlayRootView: View {
         statusText = nil
         viewState.statusText = nil
         viewState.updateEntry()
+        syncNavigation()
     }
 
     /// Closing normally preserves the current selection. Forget also releases
@@ -2595,17 +2651,18 @@ private struct OverlayRootView: View {
 
     private func navigateScroll(_ event: NSEvent, pointerInside: Bool) {
         guard let move = interactionPreferences.scrollModifier.navigation(for: event, pointerInside: pointerInside),
+              move.shiftingProject ? viewState.navigation.canCycleProjects : viewState.navigation.canCycleResults,
               abs(move.delta) > 0.1, Date().timeIntervalSince(lastScrollAt) > 0.10 else { return }
         lastScrollAt = Date()
-        dismissGuidance()
         let direction = move.delta > 0 ? -1 : 1
         if move.shiftingProject { cycleProject(direction) }
-        else if onExploreNavigation?(direction, move.includeMisses) != true { cycleResult(direction, explore: false) }
+        else { cycleResult(direction, includeMisses: move.includeMisses) }
     }
 
-    private func cycleResult(_ direction: Int, explore: Bool = true) {
+    private func cycleResult(_ direction: Int, includeMisses: Bool = false) {
+        guard viewState.navigation.canCycleResults else { return }
         dismissGuidance()
-        if explore, onExploreNavigation?(direction, false) == true { return }
+        if onExploreNavigation?(direction, includeMisses) == true { return }
         guard displayedLines.count > 1 else { return }
         queuedResultDirections.append(direction >= 0 ? 1 : -1)
         scheduleNextResultNavigation()
@@ -2644,6 +2701,7 @@ private struct OverlayRootView: View {
     }
 
     private func cycleProject(_ direction: Int) {
+        guard viewState.navigation.canCycleProjects else { return }
         resetResultInteraction()
         let normalizedDirection = direction >= 0 ? 1 : -1
         navigationDirection = normalizedDirection
@@ -2702,6 +2760,7 @@ private struct OverlayRootView: View {
     }
 
     private func syncViewState() {
+        syncNavigation()
         viewState.permissionRequired = requiresPermissionGuide
         viewState.lines = displayedLines
         viewState.selectedIndex = selectedIndex
