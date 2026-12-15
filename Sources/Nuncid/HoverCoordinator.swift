@@ -1428,7 +1428,7 @@ enum LookupSourceLifecyclePolicy {
 
         let labels = ["OTHER-65 on ppm", "PR 42 in example/demo", "Run 43 in example/demo"]
         for (error, heading) in [(TicketResolver.ReadFailure.timedOut, "Lookup timed out"),
-                                 (.oversized, "Reply too large")] {
+                                 (.oversized, "Reply too large"), (.unverified, "Reply not verified")] {
             let attempts = Reads()
             let reader = TicketResolver(lookupForTesting: { spec in
                 guard let line = await attempts.read(spec) else { throw error }
@@ -1441,7 +1441,12 @@ enum LookupSourceLifecyclePolicy {
             var sent: [CandidateSpec] = []
             for ((reference, spec), label) in zip(targets, labels) {
                 sent.append(spec)
-                for _ in 0..<(error == .timedOut ? 2 : 1) {
+                let attemptsBeforeRetry: Int
+                switch (error, spec) {
+                case (.unverified, .pullRequest), (.oversized, _): attemptsBeforeRetry = 1
+                default: attemptsBeforeRetry = 2
+                }
+                for _ in 0..<attemptsBeforeRetry {
                     setup.handleInput(.paste(reference))
                     await setup.editTask?.value
                     guard panel.debugVisibleStatus == heading + " · " + label, setup.activity.text == heading,
@@ -1457,6 +1462,7 @@ enum LookupSourceLifecyclePolicy {
             }
         }
         print("Timeout and size limit preserved manual destinations and immediate retries")
+        print("Unverified replies kept the manual target, cooldown and explicit retry")
 
         let reads = Reads()
         let resolver = TicketResolver(lookupForTesting: { await reads.read($0) })

@@ -26,13 +26,14 @@ private struct PullRequest: Decodable {
 /// Only facts observed locally can reach a manual card. Never infer a
 /// diagnosis from untrusted service text or enable diagnostic collection.
 enum ManualLookupProblem: Equatable, Sendable {
-    case unavailable(LookupFailure.Tool), timedOut, oversized
+    case unavailable(LookupFailure.Tool), timedOut, oversized, unverified
 
     var heading: String {
         switch self {
         case let .unavailable(tool): return tool.unavailableMessage
         case .timedOut: return "Lookup timed out"
         case .oversized: return "Reply too large"
+        case .unverified: return "Reply not verified"
         }
     }
 }
@@ -151,7 +152,7 @@ actor TicketResolver {
     }
     private var snapshot: Snapshot?
     private var expiryTimer: DispatchSourceTimer?
-    private enum LookupEnd { case recheck, oversized }
+    private enum LookupEnd { case recheck, transient(ManualLookupProblem) }
     // A key is present for the full lifetime of its owner, even with no waiters.
     private var inFlight: [String: [UUID: CheckedContinuation<LookupEnd, Never>]] = [:]
     private let defaultsKey = "resolutionCacheV1"
@@ -291,9 +292,9 @@ actor TicketResolver {
         while inFlight[key] != nil {
             let end = await waitForLookup(key, generation: generation)
             guard generation == cacheGeneration, !Task.isCancelled, access?.permits(spec) != false else { return nil }
-            if end == .oversized {
+            if case let .transient(reason) = end {
                 guard screenRead?.current != false else { return nil }
-                return CacheEntry(line: nil, savedAt: Date(), problem: .oversized)
+                return CacheEntry(line: nil, savedAt: Date(), problem: reason)
             }
             if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry }
         }
@@ -316,6 +317,13 @@ actor TicketResolver {
             return nil
         }
 
+        // Only a successful command reaches a decoder, even for an empty reply.
+        // Never diagnose an ordinary miss from command text.
+        func verified(_ decoded: TicketLine?) throws -> TicketLine {
+            guard let decoded else { throw ReadFailure.unverified }
+            return decoded
+        }
+
         let line: TicketLine?
         do {
             if let lookupForTesting { line = try await lookupForTesting(spec) }
@@ -326,21 +334,19 @@ actor TicketResolver {
                     if TokenParser.canonicalIssueKey(key) == key, let command = executable(.paimos),
                        let data = try await Self.run(command, screenRead: screenRead,
                                                      paimos: .issue(tracker, key: key, access: access)) {
-                        line = Self.issueLine(data: data, tracker: tracker, key: key)
+                        line = try verified(Self.issueLine(data: data, tracker: tracker, key: key))
                     } else { line = nil }
                 case let .pullRequest(number, repo):
                     guard let request = GitHubRead.pr.request(id: number, repo: repo) else { return nil }
                     if let command = executable(.gh),
                        let data = try await Self.run(command, screenRead: screenRead, gitHub: request) {
-                        // A conflicting reply is not evidence that the requested PR is missing.
-                        guard let pull = Self.pullRequestLine(data: data, number: number, repo: repo) else { return nil }
-                        line = pull
+                        line = try verified(Self.pullRequestLine(data: data, number: number, repo: repo))
                     } else { line = nil }
                 case let .workflowRun(id, repo):
                     if let request = GitHubRead.run.request(id: id, repo: repo),
                        let command = executable(.gh),
                        let data = try await Self.run(command, screenRead: screenRead, gitHub: request) {
-                        line = GitHubRunPreview.line(data: data, id: id, repo: repo)
+                        line = try verified(GitHubRunPreview.line(data: data, id: id, repo: repo))
                     } else { line = nil }
                 }
             }
@@ -350,17 +356,23 @@ actor TicketResolver {
             line = nil
             problem = .timedOut
         } catch ReadFailure.oversized {
-            // Only callers already waiting share this failure. A later
-            // request reads afresh, with no miss or response bytes cached.
-            guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false,
-                  access?.permits(spec) != false else { return nil }
-            end = .oversized
-            return CacheEntry(line: nil, savedAt: Date(), problem: .oversized)
+            line = nil
+            end = .transient(.oversized)
+        } catch ReadFailure.unverified {
+            line = nil
+            // Keep the existing cooldown for issues and runs. A rejected
+            // PR has never been cached, so only share it with current waiters.
+            if case .pullRequest = spec { end = .transient(.unverified) }
+            else { problem = .unverified }
         } catch {
             return nil
         }
         // Cancellation is not a negative lookup and must never poison the miss cache.
         guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false else { return nil }
+        if case let .transient(reason) = end {
+            guard access?.permits(spec) != false else { return nil }
+            return CacheEntry(line: nil, savedAt: Date(), problem: reason)
+        }
         if let access {
             guard access.performIfAllowed(spec, { remember(line, for: key, problem: problem) }) else { return nil }
         } else { remember(line, for: key, problem: problem) }
@@ -624,7 +636,27 @@ actor TicketResolver {
             }
             guard await fixture.calls == 2, await resolver.inFlight.isEmpty else { return ["duplicate reads or stranded waiters"] }
         }
-        return await checkOversizedWaiters(spec)
+        let errors = await checkOversizedWaiters(spec)
+        guard errors.isEmpty else { return errors }
+
+        let pull = CandidateSpec.pullRequest(number: 42, repo: "example/demo")
+        let fixture = SharedReadFixture()
+        defer { fixture.old.continuation.finish() }
+        fixture.fresh.continuation.finish()
+        let resolver = TicketResolver(lookupForTesting: { _ in
+            _ = await fixture.read()
+            throw ReadFailure.unverified
+        })
+        let owner = Task { await resolver.resolveManual(pull) }
+        for await _ in fixture.started.stream {}
+        let waiting = Task { await resolver.resolveManual(pull) }
+        guard await resolver.waitForDuplicates(pull.cacheKey, count: 1) else { return ["PR waiter did not join"] }
+        fixture.old.continuation.finish()
+        guard await owner.value.problem == .unverified, await waiting.value.problem == .unverified,
+              await fixture.calls == 1, await resolver.cache.isEmpty,
+              await resolver.resolveManual(pull).problem == .unverified, await fixture.calls == 2,
+              await resolver.inFlight.isEmpty else { return ["rejected PR repeated, cached or lost its reason"] }
+        return []
     }
 
     private static func checkOversizedWaiters(_ spec: CandidateSpec) async -> [String] {
@@ -1096,7 +1128,7 @@ actor TicketResolver {
         } else { try checkedLaunch() }
     }
 
-    enum ReadFailure: Error { case oversized, interrupted, timedOut }
+    enum ReadFailure: Error { case oversized, interrupted, timedOut, unverified }
     static let recordByteLimit = 4 * 1024 * 1024
     static let projectByteLimit = 16 * 1024 * 1024
 
