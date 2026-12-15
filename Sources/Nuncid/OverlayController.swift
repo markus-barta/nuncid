@@ -1682,7 +1682,13 @@ private struct OverlayRootView: View {
     private var statusText: String? { didSet { missedIssue = nil; manualMiss = false; hasGitHubEntry = false } }
     private var eventMonitor: Any?
     private var heldSubmitKeys = Set<UInt16>()
-    private var globalScrollMonitor: Any?
+    private var scrollGeneration = 0
+    private var removeGlobalScroll: (() -> Void)?
+    private var observeGlobalScroll: (@escaping (NSEvent) -> Void) -> (() -> Void)? = { receive in
+        guard let token = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel, handler: receive) else { return nil }
+        return { NSEvent.removeMonitor(token) }
+    }
+    private var scrollPointer = { NSEvent.mouseLocation }
     private var preferenceObserver: NSObjectProtocol?
     private var interactionPreferenceObserver: NSObjectProtocol?
     private var screenParameterObserver: NSObjectProtocol?
@@ -1762,6 +1768,66 @@ private struct OverlayRootView: View {
     var debugTrackerFrame: CGRect { panel.frame }
     var debugVisibleStatus: String? { viewState.visibleStatus }
     var debugPermissionGuideVisible: Bool { panel.isVisible && viewState.permissionRequired }
+    /// Exercise the real panel transitions with a private event source.
+    func checkGlobalScroll(near point: CGPoint) -> [String] {
+        guard windowDefaults !== UserDefaults.standard, !isVisible, removeGlobalScroll == nil,
+              let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                  wheel1: 12, wheel2: 0, wheel3: 0) else {
+            return ["a hidden card must start without a global scroll monitor"]
+        }
+        var active = 0, peak = 0, installs = 0, moves = 0, invalidations = 0, feedback = 0
+        var live: ((NSEvent) -> Void)?, retired: ((NSEvent) -> Void)?
+        observeGlobalScroll = { handler in
+            installs += 1
+            active += 1
+            peak = max(active, peak)
+            live = handler
+            return { active -= 1; retired = handler; live = nil }
+        }
+        defer { hide() }
+        onExploreNavigation = { _, _ in moves += 1; return true }
+        onExternalContentMayMove = { invalidations += 1 }
+        onScrollActivityChange = { feedback += 1 }
+        interactionPreferences.restorePinned = true
+        let sample = TicketLine(key: "SAMPLE-42", state: "open", title: "Test", source: "ppm")
+        for (index, modifier) in PopupScrollModifier.allCases.enumerated() {
+            interactionPreferences.scrollModifier = modifier
+            wheel.flags = CGEventFlags(rawValue: UInt64(modifier.eventFlag.rawValue))
+            switch index {
+            case 0: show([sample], near: point)
+            case 1: showExploration([], status: "Ready", near: point)
+            case 2: openPinned()
+            default: restorePinnedIfNeeded()
+            }
+            guard debugOnProbeDisplay, let send = live, let event = NSEvent(cgEvent: wheel) else {
+                return ["missing scroll registration on an open card"]
+            }
+            let outside = CGPoint(x: panel.frame.minX - 1, y: panel.frame.minY)
+            scrollPointer = { outside }
+            let start = (invalidations, feedback)
+            retired?(event)
+            guard moves == index, (invalidations, feedback) == start else { return ["stale scroll reached a new card"] }
+            send(event)
+            guard moves == index + 1, invalidations == start.0 + 1, feedback > start.1 else {
+                return ["first outside scroll lost navigation or feedback"]
+            }
+            let middle = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
+            scrollPointer = { middle }
+            send(event)
+            guard invalidations == start.0 + 1 else { return ["global scroll interfered inside the panel"] }
+            pin()
+            unpin()
+            showExploration([], status: "Ready", near: point, refreshing: true)
+            guard installs == index + 1, active == 1, peak == 1 else { return ["duplicate scroll registration"] }
+            lastScrollAt = .distantFuture
+            hide()
+            hide()
+            guard active == 0, live == nil, !hasScrollDeadline else { return ["hidden card kept a scroll listener"] }
+        }
+        print("Hidden card released the wheel monitor and all four modifiers resumed on the first event")
+        return []
+    }
+
     /// Call the exact closure handed to AppKit. No system events are posted.
     func checkLocalInput(near point: CGPoint) -> [String] {
         guard windowDefaults !== UserDefaults.standard else { return ["input test requires isolated preferences"] }
@@ -2185,9 +2251,6 @@ private struct OverlayRootView: View {
         content.clearRoundedBacking()
         panel.contentView = content
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .keyUp], handler: localEvent)
-        globalScrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            self?.handleGlobalScroll(event)
-        }
         preferenceObserver = NotificationCenter.default.addObserver(forName: .nuncidPresentationPreferencesDidChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -2220,7 +2283,7 @@ private struct OverlayRootView: View {
         scrollOpacityRestore?.cancel()
         opacityAnimation?.cancel()
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
-        if let globalScrollMonitor { NSEvent.removeMonitor(globalScrollMonitor) }
+        removeGlobalScroll?()
         if let preferenceObserver { NotificationCenter.default.removeObserver(preferenceObserver) }
         if let interactionPreferenceObserver { NotificationCenter.default.removeObserver(interactionPreferenceObserver) }
         if let screenParameterObserver { NotificationCenter.default.removeObserver(screenParameterObserver) }
@@ -2232,7 +2295,8 @@ private struct OverlayRootView: View {
         resetResultInteraction()
         displayedLines = Array(lines.prefix(HoverResultPolicy.maximumResults)); selectedIndex = 0
         anchorMouse = mouse; statusText = nil
-        renderTemporary(); panel.orderFrontRegardless()
+        renderTemporary()
+        presentPanel()
     }
 
     // Update only the existing empty prompt, without activating or moving the panel.
@@ -2300,7 +2364,7 @@ private struct OverlayRootView: View {
         statusText = status; hasGitHubEntry = gitHub; viewState.updateEntry()
         if previousID != selectedLine?.id { navigationGeneration = TicketTitleSettlePolicy.nextGeneration(after: navigationGeneration) }
         if isSticky { renderPinned(useSavedPosition: false) } else { renderTemporary() }
-        if !refreshing { panel.orderFrontRegardless() }
+        if !refreshing { presentPanel() }
         if previousID != selectedLine?.id, let selectedLine { onSelectionChange?(selectedLine) }
     }
 
@@ -2344,10 +2408,10 @@ private struct OverlayRootView: View {
         renderPinned(useSavedPosition: true)
         // Opening a manual lookup must not opt into pin restoration.
         if !manualLookup { onPinStateChange?(true) }
-        panel.makeKeyAndOrderFront(nil)
+        presentPanel(focus: true)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isSticky else { return }
-            self.panel.makeKeyAndOrderFront(nil)
+            self.presentPanel(focus: true)
         }
     }
 
@@ -2356,7 +2420,7 @@ private struct OverlayRootView: View {
         isSticky = true
         renderPinned(useSavedPosition: false)
         onPinStateChange?(true)
-        panel.makeKeyAndOrderFront(nil)
+        presentPanel(focus: true)
     }
 
     func unpin() {
@@ -2367,7 +2431,7 @@ private struct OverlayRootView: View {
         viewState.updateEntry()
         syncViewState()
         onPinStateChange?(false)
-        panel.orderFrontRegardless()
+        presentPanel()
     }
 
     func restorePinnedIfNeeded() {
@@ -2377,10 +2441,10 @@ private struct OverlayRootView: View {
         statusText = PinnedTicketContext.load(defaults: windowDefaults) == nil ? "Look up a ticket" : "Ready for a ticket number"
         anchorMouse = NSEvent.mouseLocation
         renderPinned(useSavedPosition: true)
-        panel.orderFrontRegardless()
+        presentPanel()
     }
 
-    func focusPinned() { guard isSticky else { return }; panel.makeKeyAndOrderFront(nil) }
+    func focusPinned() { guard isSticky else { return }; presentPanel(focus: true) }
 
     func replacePinnedResults(_ lines: [TicketLine], selecting key: String? = nil, status: String? = nil) {
         guard isVisible else { return }
@@ -2535,7 +2599,10 @@ private struct OverlayRootView: View {
         resetResultInteraction()
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
         setScrollOpacity(1, animated: false)
-        panel.orderOut(nil); isSticky = false; viewState.updateEntry()
+        panel.orderOut(nil)
+        syncGlobalScroll()
+        isSticky = false
+        viewState.updateEntry()
         dismissMiss()
         setReadStatus(nil)
         syncViewState()
@@ -2703,9 +2770,39 @@ private struct OverlayRootView: View {
         return event
     }
 
+    private func presentPanel(focus: Bool = false) {
+        if focus { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
+        syncGlobalScroll()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        // AppKit may order the panel out or back in without an explicit close.
+        // Overlapping windows alone must not disable navigation from outside.
+        syncGlobalScroll()
+    }
+
+    private func syncGlobalScroll() {
+        guard panel.isVisible else {
+            guard let remove = removeGlobalScroll else { return }
+            scrollGeneration += 1
+            removeGlobalScroll = nil
+            remove()
+            return
+        }
+        guard removeGlobalScroll == nil else { return }
+        scrollGeneration += 1
+        let generation = scrollGeneration
+        lastScrollAt = .distantPast
+        removeGlobalScroll = observeGlobalScroll { [weak self] event in
+            // Ignore events queued before a close, including after a fast reopen.
+            guard let self, generation == scrollGeneration else { return }
+            handleGlobalScroll(event)
+        }
+    }
+
     private func handleGlobalScroll(_ event: NSEvent) {
         guard panel.isVisible, !requiresPermissionGuide, viewState.trackerChoice == nil,
-              !panel.frame.contains(NSEvent.mouseLocation) else { return }
+              !panel.frame.contains(scrollPointer()) else { return }
         noteExternalScroll()
         navigateScroll(event, pointerInside: false)
         onExternalContentMayMove?()
