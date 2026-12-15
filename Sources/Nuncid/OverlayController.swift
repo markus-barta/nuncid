@@ -965,7 +965,7 @@ private struct LookupAction {
         var heading: String {
             switch self {
             case let .retry(problem): return problem?.heading ?? "No verified match"
-            case .confirmHost: return GitHubHostConfirmation.headline
+            case let .confirmHost(choice): return "\(choice.reference) · No host specified"
             }
         }
 
@@ -991,7 +991,18 @@ private struct LookupAction {
         if case let .confirmHost(choice) = kind { return choice }
         return nil
     }
+    var destination: String { confirmation?.destination ?? target }
     var description: String { "\(kind.label) · \(target)" }
+    var reviewRequest: SettingsConfirmation {
+        if let choice = confirmation {
+            return SettingsConfirmation(title: "Look up \(choice.reference) on github.com?",
+                message: "No host was specified. Check the full destination before continuing.",
+                action: kind.label, destructive: false)
+        }
+        return SettingsConfirmation(title: "Retry this lookup?",
+            message: "Check the destination before trying again.",
+            action: kind.label, destructive: false)
+    }
     enum Intent { case review, submit, approved(UUID) }
     let perform: ((UUID, Intent) -> Void)?
     var pending: Bool { perform == nil }
@@ -1000,20 +1011,28 @@ private struct LookupAction {
     func review() { perform?(id, .review) }
 }
 
-/// GitHub identifiers are ASCII. Break the literal address at character
+/// Lookup targets are ASCII. Break the literal address at character
 /// boundaries without inserting a hyphen or eliding part of the name.
-struct GitHubAddress {
+struct LookupAddress {
     let font: NSFont
     let lines: [String]
     let lineHeight: CGFloat
 
-    init(_ choice: GitHubHostConfirmation, width: CGFloat,
+    init(_ destination: String, width: CGFloat, preferCallout: Bool = false,
          pointSize: CGFloat = NSFont.preferredFont(forTextStyle: .callout).pointSize) {
+        // Keep ordinary Retry labels in the original one-line callout.
+        let callout = NSFont.systemFont(ofSize: pointSize)
+        if preferCallout, (destination as NSString).size(withAttributes: [.font: callout]).width <= width - 4 {
+            font = callout
+            lines = [destination]
+            lineHeight = ceil(font.ascender - font.descender + font.leading)
+            return
+        }
         font = .monospacedSystemFont(ofSize: pointSize, weight: .regular)
         let advance = ("W" as NSString).size(withAttributes: [.font: font]).width
         let columns = max(1, Int(max(0, width - 4) / advance))
         lineHeight = ceil(font.ascender - font.descender + font.leading)
-        var remaining = choice.destination[...]
+        var remaining = destination[...]
         var rows: [String] = []
         while !remaining.isEmpty {
             rows.append(String(remaining.prefix(columns)))
@@ -1095,8 +1114,8 @@ private struct OverlayContent: View {
             } else if let selectedLine {
                 if needsSummary { summary(selectedLine) }
                 else { fittedBody(selectedLine) }
-            } else if let retry, let choice = retry.confirmation, guidance == nil {
-                hostChoice(retry, choice: choice)
+            } else if let retry, !retry.pending, guidance == nil {
+                lookupChoice(retry)
             } else {
                 GeometryReader { statusBody(in: $0.size) }
                 guidanceBanner
@@ -1180,23 +1199,24 @@ private struct OverlayContent: View {
         .clipped()
     }
 
-    private func hostChoice(_ action: LookupAction, choice: GitHubHostConfirmation) -> some View {
+    private func lookupChoice(_ action: LookupAction) -> some View {
         let scale = max(1, bodyScale)
         let height = (constrainedSize.height - InspectionZoom.headerHeight - 34) / scale
         let width = constrainedSize.width / scale - 24
-        let address = GitHubAddress(choice, width: width)
+        let address = LookupAddress(action.destination, width: width, preferCallout: action.confirmation == nil)
         let inline = address.fits(height: height)
         let label = inline ? action.kind.label : "Review Target…"
         return VStack(spacing: 0) {
             VStack(spacing: height < 54 ? 0 : 4) {
-                Text("\(choice.reference) · No host specified").font(.headline)
+                Text(action.kind.heading).font(.headline)
                     .lineLimit(1).minimumScaleFactor(0.9)
                 if inline {
                     Text(verbatim: address.text).font(Font(address.font))
                         .fixedSize().measureForCardProbe("inlineAddress")
                         .measureForCardProbe("retryTarget")
                 } else {
-                    Text("Review the full github.com address").font(.callout)
+                    Text(action.confirmation == nil ? "Check the full destination before retrying." : "Review the full github.com address")
+                        .font(.callout)
                         .measureForCardProbe("reviewAddress")
                         .measureForCardProbe("retryTarget")
                 }
@@ -1204,13 +1224,13 @@ private struct OverlayContent: View {
             .foregroundStyle(.primary)
             .multilineTextAlignment(.center)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(choice.status).help(choice.status)
+            .accessibilityLabel(statusText ?? action.description).help(statusText ?? action.description)
             .measureForCardProbe("status")
             .frame(width: width, height: height)
             .scaleEffect(scale)
             .frame(width: constrainedSize.width, height: height * scale)
             Button(action: inline ? action.submit : action.review) {
-                Label(label, systemImage: inline ? "globe" : "magnifyingglass")
+                Label(label, systemImage: inline ? action.kind.image : "magnifyingglass")
             }
             .id(action.id).id(inline)
             .help("\(label) · \(action.target)")
@@ -1239,11 +1259,11 @@ private struct OverlayContent: View {
             .measureForCardProbe("guidance")
             .background(Color(nsColor: .windowBackgroundColor))
             .overlay(alignment: .top) { Divider() }
-        } else if let retry {
+        } else if let retry, retry.pending {
             Button(action: retry.submit) {
                 Label(retry.kind.label, systemImage: retry.kind.image)
             }
-            .disabled(retry.pending)
+            .disabled(true)
             .help(retry.description)
             .accessibilityLabel(retry.description)
             .measureForCardProbe("retry")
@@ -1273,7 +1293,7 @@ private struct OverlayContent: View {
                         ProgressView().controlSize(.small).accessibilityHidden(true)
                             .measureForCardProbe("working")
                     }
-                    statusLabel(title, height: height)
+                    Text(title).font(.headline).lineLimit(height < 54 ? 2 : 3)
                         .accessibilityLabel(title).help(title)
                         .measureForCardProbe("status")
                 }
@@ -1296,22 +1316,6 @@ private struct OverlayContent: View {
         .scaleEffect(scale)
         .frame(width: size.width, height: size.height)
         .clipped()
-    }
-
-    @ViewBuilder private func statusLabel(_ title: String, height: CGFloat) -> some View {
-        if let retry, !retry.pending {
-            // Reserve a full line for the destination even on the smallest card.
-            VStack(spacing: height < 54 ? 0 : 4) {
-                Text(retry.kind.heading).font(.headline)
-                Text(retry.target).font(.callout).foregroundStyle(.primary)
-                    .lineLimit(height < 54 ? 1 : 2)
-                    .minimumScaleFactor(0.92).truncationMode(.middle)
-                    .measureForCardProbe("retryTarget")
-            }
-            .accessibilityElement(children: .ignore)
-        } else {
-            Text(title).font(.headline).lineLimit(height < 54 ? 2 : 3)
-        }
     }
 
     private func fittedBody(_ line: TicketLine) -> some View {
@@ -1832,7 +1836,7 @@ private struct OverlayRootView: View {
                 guard let self, !self.manualLookup else { return }
                 self.viewState.permissionRequired = self.requiresPermissionGuide
                 if self.requiresPermissionGuide {
-                    if self.hasHostChoice { self.clearRetry() }
+                    if self.hasHostChoice { self.clearRetry() } else { _ = self.cancelLookupReview() }
                     self.dismissGuidance()
                     self.setScrollOpacity(1, animated: false)
                 }
@@ -1944,9 +1948,9 @@ private struct OverlayRootView: View {
     var debugInput: String? { viewState.entry.draft.text }
     var debugGuidance: EntryGuidance? { viewState.guidance }
     var debugChoice: TrackerChoice? { viewState.trackerChoice }
-    var debugOnHostReview: ((NSAlert) -> Void)?
+    var debugOnLookupReview: ((NSAlert) -> Void)?
     var debugReviewAction: (() -> Void)? {
-        guard let action = viewState.retry, action.confirmation != nil else { return nil }
+        guard let action = viewState.retry, !action.pending else { return nil }
         return action.review
     }
     var debugHostAction: (() -> Void)? {
@@ -2893,17 +2897,17 @@ private struct OverlayRootView: View {
                   !requiresPermissionGuide else { return }
             switch intent {
             case .review:
-                guard panel.attachedSheet == nil, let choice = current.confirmation else { return }
-                reviewHost(choice, action: current)
+                guard panel.attachedSheet == nil else { return }
+                reviewLookup(current)
                 return
             case .submit:
                 guard panel.attachedSheet == nil else { return }
             case let .approved(reviewID):
                 // AppKit may still report this sheet as attached in its
                 // completion handler. Trust only the live sheet's own answer.
-                guard hostReviewID == reviewID, current.confirmation != nil else { return }
-                hostReviewID = nil
-                hostSheet = nil
+                guard lookupReviewID == reviewID else { return }
+                lookupReviewID = nil
+                lookupSheet = nil
             }
             // Consume only this button. A queued click cannot confirm or
             // retry a later reference even when it has the same number.
@@ -2912,36 +2916,33 @@ private struct OverlayRootView: View {
         }
     }
 
-    private weak var hostSheet: NSWindow?
-    private var hostReviewID: UUID?
+    private weak var lookupSheet: NSWindow?
+    private var lookupReviewID: UUID?
 
-    private func reviewHost(_ choice: GitHubHostConfirmation, action: LookupAction) {
-        let address = GitHubAddress(choice, width: 340)
+    private func reviewLookup(_ action: LookupAction) {
+        let address = LookupAddress(action.destination, width: 340)
         let field = NSTextField(wrappingLabelWithString: address.text)
         field.font = address.font
         field.textColor = .labelColor
         field.maximumNumberOfLines = 0
         field.lineBreakMode = .byClipping
-        field.setAccessibilityLabel(choice.destination)
+        field.setAccessibilityLabel(action.destination)
         field.frame.size = CGSize(width: 340, height: address.lineHeight * CGFloat(address.lines.count) + 4)
-        let request = SettingsConfirmation(title: "Look up \(choice.reference) on github.com?",
-            message: "No host was specified. Check the full destination before continuing.",
-            action: action.kind.label, destructive: false)
         let reviewID = UUID()
-        guard let alert = request.present(on: panel, accessory: field, confirm: {
+        guard let alert = action.reviewRequest.present(on: panel, accessory: field, confirm: {
             action.perform?(action.id, .approved(reviewID))
         }) else { return }
-        hostReviewID = reviewID
-        hostSheet = alert.window
+        lookupReviewID = reviewID
+        lookupSheet = alert.window
 #if DEBUG
-        debugOnHostReview?(alert)
+        debugOnLookupReview?(alert)
 #endif
     }
 
-    func cancelHostReview() -> Bool {
-        hostReviewID = nil
-        guard let sheet = hostSheet, sheet.sheetParent === panel else { return false }
-        hostSheet = nil
+    func cancelLookupReview() -> Bool {
+        lookupReviewID = nil
+        guard let sheet = lookupSheet, sheet.sheetParent === panel else { return false }
+        lookupSheet = nil
         panel.endSheet(sheet, returnCode: .alertFirstButtonReturn)
         return true
     }
@@ -2953,7 +2954,7 @@ private struct OverlayRootView: View {
 
     func clearRetry() {
         if viewState.retry != nil { viewState.retry = nil }
-        _ = cancelHostReview()
+        _ = cancelLookupReview()
     }
 
     func dismissMiss() {
@@ -3099,9 +3100,9 @@ private struct OverlayRootView: View {
             if event.window === panel { heldSubmitKeys.remove(event.keyCode) }
             return event
         }
-        if let sheet = hostSheet, sheet.sheetParent === panel {
+        if let sheet = lookupSheet, sheet.sheetParent === panel {
             if event.window === panel, event.type == .keyDown, event.keyCode == 53 {
-                _ = cancelHostReview()
+                _ = cancelLookupReview()
                 return nil
             }
             return event

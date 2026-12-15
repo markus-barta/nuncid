@@ -1009,7 +1009,15 @@ struct SettingsConfirmation {
                           CommandLine.arguments.indices.contains(index + 1) {
                     let message: String
                     let state = CommandLine.arguments[index + 1]
-                    let target = state == "missing-gh" ? "Run 123456789 in example/demo" : "LONGPROJECT1-123456789 on sample-tracker"
+                    let target: String
+                    switch state {
+                    case "missing-gh": target = "Run 123456789 in example/demo"
+                    case "retry-wrap": target = "LONGPROJECT1-123456789 on " + String(repeating: "W", count: 31)
+                        + "42" + String(repeating: "W", count: 31)
+                    case "retry-long": target = "Run 9223372036854775807 in " + String(repeating: "w", count: 39) + "/"
+                        + String(repeating: "m", count: 49) + "42" + String(repeating: "m", count: 49)
+                    default: target = "LONGPROJECT1-123456789 on sample-tracker"
+                    }
                     let problem: ManualLookupProblem?
                     switch state {
                     case "missing-gh": problem = .unavailable(.gh)
@@ -1025,7 +1033,7 @@ struct SettingsConfirmation {
                     case "link-miss":
                         message = ExplorationPolicy.missStatus(literal: "LONGPROJECT1-123456789",
                             specs: [.issue(tracker: Tracker(rawValue: "sample-tracker")!, key: "LONGPROJECT1-123456789")])
-                    case "miss", "retry", "retrying", "missing-gh", "missing-paimos", "timed-out", "oversized":
+                    case "miss", "retry", "retry-wrap", "retry-long", "retrying", "missing-gh", "missing-paimos", "timed-out", "oversized":
                         message = ExplorationPolicy.manualMiss(target, problem: problem)
                     case "context": message = "#123456789 · Reference type and scope needed. Add context or paste a complete reference."
                     default: message = "Ready for a ticket number"
@@ -1042,7 +1050,7 @@ struct SettingsConfirmation {
                         default: spec = .pullRequest(number: 123456789, repo: "example/sample-project")
                         }
                         overlay.showGitHubConfirmation(GitHubHostConfirmation(spec)!)
-                    } else if state == "retry" || problem != nil {
+                    } else if ["retry", "retry-wrap", "retry-long"].contains(state) || problem != nil {
                         overlay.offerRetry(target, problem: problem) {}
                     } else if state == "retrying" {
                         overlay.retryStarted("LONGPROJECT1-123456789")
