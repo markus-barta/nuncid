@@ -800,6 +800,14 @@ private actor ResolverConcurrencyProbe {
         guard directoryFailures.isEmpty else {
             fputs("self-test failed: tracker directory: \(directoryFailures.joined(separator: "; "))\n", stderr); exit(1)
         }
+        guard let icon = NuncidBrand.appArtwork, NuncidBrand.appIcon === icon,
+              icon.size == NSSize(width: 1024, height: 1024),
+              icon.representations.count == 1,
+              let original = icon.representations.first,
+              original.pixelsWide == 1024, original.pixelsHigh == 1024 else {
+            fputs("self-test failed: original app artwork missing\n", stderr); exit(1)
+        }
+        print("Original app artwork loaded at full resolution")
         verifyMenuBarIconPresentation()
         verifyStatusLabels()
         verifySettingsInstructions()

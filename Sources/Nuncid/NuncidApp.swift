@@ -23,8 +23,30 @@ import SwiftUI
     static func resourceURL(named name: String, extension ext: String) -> URL? {
         resourceBundles.lazy.compactMap { $0.url(forResource: name, withExtension: ext) }.first
     }
-    static var appIcon: NSImage {
-        image(named: "nuncid-app-icon-1024") ?? NSApp.applicationIconImage
+    // Share one decoded image across active views without extending its lifetime.
+    private static weak var currentArtwork: NSImage?
+    static var appArtwork: NSImage? {
+        if let currentArtwork { return currentArtwork }
+        let image = loadArtwork()
+        currentArtwork = image
+        return image
+    }
+    static var appIcon: NSImage { appArtwork ?? NSApp.applicationIconImage }
+
+    // Finder's icon already contains the original PNG. Use just that layer
+    // at its original size so AppKit scales it exactly like the SwiftPM asset.
+    private static func loadArtwork() -> NSImage? {
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            return image(named: "nuncid-app-icon-1024")
+        }
+        guard let url = Bundle.main.url(forResource: "Nuncid", withExtension: "icns"),
+              let icon = NSImage(contentsOf: url),
+              let original = icon.representations.first(where: { $0.pixelsWide == 1024 && $0.pixelsHigh == 1024 })
+        else { return nil }
+        let result = NSImage(size: NSSize(width: 1024, height: 1024))
+        original.size = result.size
+        result.addRepresentation(original)
+        return result
     }
     static var menuBarIcon: NSImage {
         let targetSize = NSSize(width: 18, height: 18)
