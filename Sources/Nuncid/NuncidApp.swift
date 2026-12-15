@@ -646,9 +646,12 @@ enum AutomatedWindowProbe {
                 print(await TrackerDiscovery.shared.refresh(force: true))
                 let references = ScreenReferenceClassifier.classify(.init(lines: [raw]))
                 let resolver = TicketResolver()
-                for spec in references.flatMap(\.lookupSpecs) {
-                    if let line = await resolver.resolve(spec) {
-                        print("\(line.key) | \(line.source) | \(line.state) | \(line.title)"); Darwin.exit(0)
+                for reference in references {
+                    let access = TrackerDirectory.IssueAccess(reference.hasExplicitURL ? .explicit : .screen)
+                    for spec in reference.lookupSpecs {
+                        if let line = await resolver.resolve(spec, access: access) {
+                            print("\(line.key) | \(line.source) | \(line.state) | \(line.title)"); Darwin.exit(0)
+                        }
                     }
                 }
                 Darwin.exit(1)
@@ -716,6 +719,7 @@ enum AutomatedWindowProbe {
                 failures += await HoverCoordinator.checkManualPrivacy()
                 failures += await TrackerReadBudget().checkHandoffs()
                 failures += await TicketResolver.checkSharedReads()
+                failures += await TicketResolver.checkQueuedOwnership()
                 failures += await TicketResolver.checkCachePersistence()
                 failures += await ForgetFeedback.checkCompletion()
                 if failures.isEmpty { print("Nuncid inspection runtime lifetime checks passed") }

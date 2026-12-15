@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 extension Notification.Name {
     static let nuncidProjectsRefreshed = Notification.Name("nuncidProjectsRefreshed")
@@ -224,6 +225,60 @@ final class TrackerDirectory: @unchecked Sendable {
         if persist && persists {
             defaults.set(try? JSONEncoder().encode(connections), forKey: Self.connectionsKey)
             saveProjects()
+        }
+    }
+
+    /// One dispatch attempt. A route refused while waiting is not a cache
+    /// miss, even if a later refresh restores the original project.
+    struct IssueAccess: Sendable {
+        enum Origin { case screen, manual, continuation, explicit }
+        private let origin: Origin
+        private let directory: TrackerDirectory
+        private let revision: UInt64
+        private let preview: ProjectPreview?
+        private let refused = OSAllocatedUnfairLock(initialState: false)
+
+        init(_ origin: Origin, directory: TrackerDirectory = .shared,
+             revision: UInt64? = nil, preview: ProjectPreview? = nil) {
+            self.origin = origin
+            self.directory = directory
+            self.revision = revision ?? directory.configuration.revision
+            self.preview = preview
+        }
+
+        func permits(_ spec: CandidateSpec) -> Bool { performIfAllowed(spec) {} }
+
+        // Serialize the final check and synchronous process launch with a
+        // directory replacement. Never hold the lock while awaiting a reply.
+        func performIfAllowed(_ spec: CandidateSpec, _ action: () throws -> Void) rethrows -> Bool {
+            guard case let .issue(tracker, key) = spec else { try action(); return true }
+            // Ranking can be expensive. Compute it outside the lock, then
+            // ensure the catalog used for it still holds at dispatch.
+            let rankedProjects = preview == nil ? nil : directory.projects
+            if let preview, !preview.isCurrent(in: directory) {
+                refused.withLock { $0 = true }
+                return false
+            }
+            let project = String(key.prefix { $0 != "-" })
+            return try directory.lock.withLock {
+                let current = directory.catalog
+                let owners = current.routes[project == "GLINT" ? "NUNCID" : project] ?? []
+                let allowed: Bool
+                switch origin {
+                case .explicit: allowed = current.enabled.contains(tracker)
+                case .continuation: allowed = directory.revision == revision && current.enabled.contains(tracker)
+                case .screen: allowed = directory.revision == revision && owners.contains(tracker)
+                case .manual:
+                    allowed = directory.revision == revision && (owners.isEmpty ? current.enabled : owners) == [tracker]
+                }
+                guard allowed, !refused.withLock({ $0 }),
+                      rankedProjects.map({ $0 == current.projects }) != false else {
+                    refused.withLock { $0 = true }
+                    return false
+                }
+                try action()
+                return true
+            }
         }
     }
 
