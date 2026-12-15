@@ -370,7 +370,8 @@ struct PermissionGuideView: View {
                         PermissionAppTile(appURL: flow.appURL)
                     }
                     step(3, title: "Restart Nuncid") {
-                        Text("After restarting, verify that Nuncid can see other windows.")
+                        Text(flow.canRestart ? "After restarting, verify that Nuncid can see other windows."
+                             : "Review the update first. Verify access after restarting.")
                             .foregroundStyle(.secondary)
                         HStack {
                             PermissionRestartButton(flow: flow)
@@ -390,7 +391,9 @@ struct PermissionGuideView: View {
                         PermissionAppTile(appURL: flow.appURL)
                     }
                     step(3, title: "Restart Nuncid") {
-                        Text(flow.granted ? "Access detected. Restart to finish setup." : "After enabling access, restart to apply it.")
+                        Text(flow.canRestart
+                             ? (flow.granted ? "Access detected. Restart to finish setup." : "After enabling access, restart to apply it.")
+                             : "After enabling access, review the update before restarting.")
                             .foregroundStyle(.secondary)
                         PermissionRestartButton(flow: flow)
                             .buttonStyle(.bordered).controlSize(.large)
@@ -563,14 +566,16 @@ private struct PermissionHelperView: View {
             Text(flow.access == .stale ? "Remove Nuncid, then drag it back in" : "Drag Nuncid into Screen Recording").font(.headline)
             PermissionAppTile(appURL: flow.appURL)
             if flow.access == .stale {
-                Text("After adding Nuncid again, turn its switch on and restart.")
+                Text(flow.canRestart ? "After adding Nuncid again, turn its switch on and restart."
+                     : "Turn Nuncid on and review the update before restarting.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
                 if flow.access == .stale {
                     ApprovalRemovalButton(flow: flow).fixedSize()
                 } else {
-                    Text("Turn its switch on, then restart.").font(.callout).foregroundStyle(.secondary)
+                    Text(flow.canRestart ? "Turn its switch on, then restart." : "Turn it on, then review the update.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
                 PermissionRestartButton(flow: flow)
