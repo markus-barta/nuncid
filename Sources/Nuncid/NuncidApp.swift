@@ -846,6 +846,7 @@ struct SettingsConfirmation {
                 failures += await TicketResolver.checkQueuedOwnership()
                 failures += await TicketResolver.checkCachePersistence()
                 failures += await ForgetFeedback.checkCompletion()
+                failures += await AppUpdater.checkDevelopmentTimer()
                 if failures.isEmpty { print("Nuncid inspection runtime lifetime checks passed") }
                 else { print(failures.joined(separator: "\n")) }
                 Darwin.exit(failures.isEmpty ? 0 : 1)
