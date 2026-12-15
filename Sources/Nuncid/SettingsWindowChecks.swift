@@ -208,14 +208,14 @@ import SwiftUI
             guard await exercise(request, in: window) else { return false }
         }
         print("Settings profile removal and detection reset confirmation checks passed")
-        guard await checkApprovalPanels(), await checkHostReview() else { return false }
+        guard await checkApprovalPanels(), await checkLookupReview() else { return false }
         window.makeKey()
         print("Approval confirmation cancelled or accepted on Settings, helper and setup card")
         return directory.connections == [link]
     }
 
-    /// Real review sheet with a local sink. No GitHub commands or live data.
-    private static func checkHostReview() async -> Bool {
+    /// Real review sheet with a local sink. No tracker commands or live data.
+    private static func checkLookupReview() async -> Bool {
         guard let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main else { return false }
         let card = OverlayController()
         let point = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
@@ -224,66 +224,89 @@ import SwiftUI
         let first = GitHubHostConfirmation(.workflowRun(id: 62, repo: prefix + "a" + suffix))!
         let second = GitHubHostConfirmation(.workflowRun(id: 62, repo: prefix + "b" + suffix))!
         let short = GitHubHostConfirmation(.pullRequest(number: 7, repo: "example/sample-project"))!
-        guard GitHubAddress(short, width: 276, pointSize: 12).fits(height: 38),
-              !GitHubAddress(first, width: 276, pointSize: 12).fits(height: 38) else { return false }
+        guard LookupAddress(short.destination, width: 276, pointSize: 12).fits(height: 38),
+              !LookupAddress(first.destination, width: 276, pointSize: 12).fits(height: 38) else { return false }
         for width: CGFloat in [276, 396, 580] {
             for size: CGFloat in [12, 14, 18] {
-                let address = GitHubAddress(first, width: width, pointSize: size)
+                let address = LookupAddress(first.destination, width: width, pointSize: size)
                 guard address.lines.joined() == first.destination,
-                      address.text != GitHubAddress(second, width: width, pointSize: size).text,
+                      address.text != LookupAddress(second.destination, width: width, pointSize: size).text,
                       address.lines.allSatisfy({ ($0 as NSString).size(withAttributes: [.font: address.font]).width <= width }),
                       !address.fits(height: 168) || address.lines.count <= 3 else { return false }
             }
         }
-        var sent: [CandidateSpec] = []
+        enum Attempt: Equatable { case gitHub(CandidateSpec), retry(String) }
+        var sent: [Attempt] = []
         var presented: NSAlert?
-        card.onConfirmGitHub = { sent.append($0) }
-        card.debugOnHostReview = { presented = $0 }
+        card.onConfirmGitHub = { sent.append(.gitHub($0)) }
+        card.debugOnLookupReview = { presented = $0 }
         defer { card.hide() }
         enum Test { case escape, shortcut, replace, forget, close, approve }
-        for test in [Test.escape, .shortcut, .replace, .forget, .close, .approve] {
-            presented = nil
-            card.showExploration([], status: nil, near: point, gitHub: true, confirmation: first)
-            guard card.debugOnProbeDisplay, let review = card.debugReviewAction,
-                  let submit = card.debugHostAction else { return false }
-            review()
-            guard let alert = presented, await waitForWindow({ alert.window.isVisible }),
-                  let parent = alert.window.sheetParent, parent.attachedSheet === alert.window,
-                  alert.window.sharingType == parent.sharingType,
-                  let field = alert.accessoryView as? NSTextField, field.window === alert.window, !field.isHiddenOrHasHiddenAncestor,
-                  field.stringValue.replacingOccurrences(of: "\n", with: "") == first.destination,
-                  field.fittingSize.height <= field.frame.height + 1,
-                  alert.messageText.contains(first.reference), alert.buttons.count == 2,
-                  alert.buttons[0].title == "Cancel", alert.buttons[1].title == "Look up on github.com",
-                  alert.window.defaultButtonCell !== alert.buttons[1].cell,
-                  alert.buttons[1].keyEquivalent.isEmpty else {
-                print("Missing or unreadable GitHub review sheet")
-                return false
-            }
-            review()
-            submit()
-            guard sent.isEmpty, presented === alert else { return false }
-            switch test {
-            case .escape: SettingsConfirmation.handleEscape(in: alert.window) { sent.append(second.spec) }
-            case .shortcut: guard card.cancelHostReview() else { return false }
-            case .replace: card.showGitHubConfirmation(second)
-            case .forget: card.forgetResults()
-            case .close: card.hide()
-            case .approve: alert.buttons[1].performClick(nil)
-            }
-            let expected = test == .approve ? [first.spec] : []
-            guard await waitForWindow({ parent.attachedSheet == nil && sent == expected }) else {
-                print("GitHub review completion failed for \(test), attached \(parent.attachedSheet != nil), lookups \(sent.count)")
-                return false
-            }
-            if test == .escape || test == .shortcut {
-                guard card.hasHostChoice else { return false }
-            } else {
+        func exerciseLookup(_ retry: String?) async -> Bool {
+            sent = []
+            let destination = retry ?? first.destination
+            let action = retry == nil ? "Look up on github.com" : "Retry"
+            for test in [Test.escape, .shortcut, .replace, .forget, .close, .approve] {
+                presented = nil
+                if let retry {
+                    card.showExploration([], status: ExplorationPolicy.manualMiss(retry, problem: nil), near: point)
+                    card.offerRetry(retry) { sent.append(.retry(retry)) }
+                } else {
+                    card.showExploration([], status: nil, near: point, gitHub: true, confirmation: first)
+                }
+                guard card.debugOnProbeDisplay, let review = card.debugReviewAction,
+                      let submit = retry == nil ? card.debugHostAction : card.debugRetry else { return false }
+                review()
+                guard let alert = presented, await waitForWindow({ alert.window.isVisible }),
+                      let parent = alert.window.sheetParent, parent.attachedSheet === alert.window,
+                      alert.window.sharingType == parent.sharingType,
+                      let field = alert.accessoryView as? NSTextField, field.window === alert.window, !field.isHiddenOrHasHiddenAncestor,
+                      field.stringValue.replacingOccurrences(of: "\n", with: "") == destination,
+                      field.fittingSize.height <= field.frame.height + 1,
+                      alert.messageText.contains(retry == nil ? first.reference : "Retry"), alert.buttons.count == 2,
+                      alert.buttons[0].title == "Cancel", alert.buttons[1].title == action,
+                      alert.window.defaultButtonCell !== alert.buttons[1].cell,
+                      alert.buttons[1].keyEquivalent.isEmpty else {
+                    print("Missing or unreadable lookup review sheet")
+                    return false
+                }
                 review()
                 submit()
-                guard sent == expected, parent.attachedSheet == nil else { return false }
+                guard sent.isEmpty, presented === alert else { return false }
+                switch test {
+                case .escape: SettingsConfirmation.handleEscape(in: alert.window) { sent.append(.gitHub(second.spec)) }
+                case .shortcut: guard card.cancelLookupReview() else { return false }
+                case .replace:
+                    if let retry { card.offerRetry(retry) { sent.append(.retry("replacement")) } }
+                    else { card.showGitHubConfirmation(second) }
+                case .forget: card.forgetResults()
+                case .close: card.hide()
+                case .approve: alert.buttons[1].performClick(nil)
+                }
+                let expected = test == .approve ? [retry.map(Attempt.retry) ?? .gitHub(first.spec)] : []
+                guard await waitForWindow({ parent.attachedSheet == nil && sent == expected }) else {
+                    print("Lookup review completion failed for \(test), attached \(parent.attachedSheet != nil), lookups \(sent.count)")
+                    return false
+                }
+                if test == .escape || test == .shortcut {
+                    guard card.debugReviewAction != nil, retry == nil ? card.hasHostChoice : card.debugRetry != nil else { return false }
+                } else {
+                    review()
+                    submit()
+                    guard sent == expected, parent.attachedSheet == nil else { return false }
+                }
             }
+            return true
         }
+        let tracker = "LONGPROJECT1-123456789 on " + String(repeating: "W", count: 64)
+        let run = "Run 9223372036854775807 in " + first.repository
+        for target in [tracker, run] {
+            let compact = LookupAddress(target, width: 276, preferCallout: true, pointSize: 12)
+            guard !compact.fits(height: 38), compact.lines.joined() == target,
+                  await exerciseLookup(target) else { return false }
+        }
+        guard await exerciseLookup(nil) else { return false }
+        print("Long Retry reviewed the full tracker and repository and rejected stale controls")
         print("Full GitHub address reviewed before approval with cancellation and stale controls blocked")
         return true
     }
