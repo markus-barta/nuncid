@@ -24,10 +24,12 @@ struct ExplorationPreferences: Equatable {
         defaults.set(true, forKey: "exploration.shortcutsMigrated")
     }
 
-    func persist(defaults: UserDefaults = .standard) {
+    func persist(defaults: UserDefaults = .standard, notifying budget: TrackerReadBudget? = nil) {
         defaults.set(min(500, max(0, hoverMilliseconds)), forKey: "exploration.hoverMilliseconds")
         defaults.set(min(5, max(1, parallelLookups)), forKey: "exploration.parallelLookups")
         defaults.set(refreshOnSourceWindowChanges, forKey: "exploration.refreshOnSourceWindowChanges")
+        // A delayed notification must never restore an older value.
+        if let budget { Task { await budget.preferencesChanged() } }
     }
 }
 
@@ -318,22 +320,24 @@ enum ExplorationPolicy {
 /// Shared by OCR exploration and manual entry. Cancelled waiters never acquire
 /// a slot. A slot is held until the child process has actually terminated.
 actor TrackerReadBudget {
-    static let shared = TrackerReadBudget()
+    static let shared = TrackerReadBudget { ExplorationPreferences.load().parallelLookups }
     private var active = 0
-    private var limit = 3
+    private let currentLimit: @Sendable () -> Int
+
+    init(currentLimit: @escaping @Sendable () -> Int) {
+        self.currentLimit = currentLimit
+    }
 
     private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
 
     var queuedForTesting: Int { waiters.count }
 
-    func configure(_ value: Int) {
-        limit = min(5, max(1, value))
-        grantAvailableSlots()
-    }
+    // Raising the limit can free slots without another release or request.
+    func preferencesChanged() { grantAvailableSlots() }
 
     func acquire() async -> Bool {
         guard !Task.isCancelled else { return false }
-        if active < limit && waiters.isEmpty {
+        if waiters.isEmpty && active < currentLimit() {
             active += 1
             return true
         }
@@ -361,7 +365,9 @@ actor TrackerReadBudget {
     }
 
     private func grantAvailableSlots() {
-        while active < limit && !waiters.isEmpty {
+        // A release can beat the notification after a decrease. Keep
+        // existing reads, but admit no new ones above the saved limit.
+        while !waiters.isEmpty && active < currentLimit() {
             active += 1
             waiters.removeFirst().continuation.resume(returning: true)
         }
@@ -379,7 +385,6 @@ extension TrackerReadBudget {
     /// the request has reached the queue. Never depend on a timer delay.
     @MainActor static func whileQueued(start: () -> Void, change: () -> Void) async -> Bool {
         let slots = ExplorationPreferences.load().parallelLookups
-        await shared.configure(slots)
         for index in 0..<slots {
             guard await shared.acquire() else {
                 for _ in 0..<index { await shared.release() }
@@ -397,8 +402,24 @@ extension TrackerReadBudget {
 
     /// Exercise a private budget on its actor so grants and cancellation can
     /// be sequenced deterministically without any live reads or timer sleeps.
-    func checkHandoffs() async -> [String] {
-        configure(1)
+    static func checkHandoffs() async -> [String] {
+        let suite = "nuncid-read-budget-" + UUID().uuidString
+        guard let store = UserDefaults(suiteName: suite) else { return ["isolated read budget unavailable"] }
+        defer { store.removePersistentDomain(forName: suite) }
+        let budget = TrackerReadBudget {
+            ExplorationPreferences.load(defaults: UserDefaults(suiteName: suite)!).parallelLookups
+        }
+        let failures = await budget.checkHandoffs(suite: suite)
+        if failures.isEmpty { print("Queued reads observed the saved limit on releases and live increases") }
+        return failures
+    }
+
+    private func checkHandoffs(suite: String) async -> [String] {
+        let store = UserDefaults(suiteName: suite)!
+        func save(_ value: Int) {
+            ExplorationPreferences(parallelLookups: value).persist(defaults: store)
+        }
+        save(1)
         guard await acquire() else { return ["initial slot unavailable"] }
         var queued: [Task<Bool, Never>] = []
         defer { queued.forEach { $0.cancel() } }
@@ -409,7 +430,8 @@ extension TrackerReadBudget {
             guard waiters.count == count else { return ["lookup failed to queue"] }
         }
         let order = waiters.map(\.id)
-        configure(2)
+        save(2)
+        preferencesChanged()
         guard active == 2, waiters.map(\.id) == Array(order.dropFirst()) else {
             return ["a larger budget must reserve the oldest waiter's slot immediately"]
         }
@@ -419,13 +441,33 @@ extension TrackerReadBudget {
         if await queued[0].value { release() }
         guard active == 2, waiters.map(\.id) == [order[2]],
               await queued[1].value else { return ["cancelled grant must pass exactly one slot to the next waiter"] }
-        configure(1)
+        // Drain against the saved value before a delayed notification.
+        save(5)
+        save(1)
         release()
+        preferencesChanged()
         guard active == 1, waiters.count == 1 else { return ["reducing the budget must let active work finish"] }
         release()
         guard active == 1, waiters.isEmpty, await queued[2].value else { return ["last queued lookup stalled"] }
         release()
-        return active == 0 ? [] : ["lookup slot leaked"]
+        guard active == 0, await acquire() else { return ["lookup slot leaked"] }
+
+        // Exercise the real asynchronous notification without releasing
+        // the first slot or starting any further requests.
+        queued.removeAll()
+        for _ in 0..<4 { queued.append(Task { await self.acquire() }) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while waiters.count < 4 && ContinuousClock.now < deadline { await Task.yield() }
+        guard waiters.count == 4 else { return ["new reads bypassed the lower limit"] }
+        ExplorationPreferences(parallelLookups: 5).persist(defaults: store, notifying: self)
+        while active < 5 && ContinuousClock.now < deadline { await Task.yield() }
+        guard active == 5, waiters.isEmpty else { return ["live limit increase failed to wake queued reads"] }
+        for task in queued {
+            guard await task.value else { return ["lost live lookup grant"] }
+            release()
+        }
+        release()
+        return active == 0 ? [] : ["live lookup slot leaked"]
     }
 }
 #endif

@@ -302,7 +302,6 @@ actor TicketResolver {
         // A cache clear can retire this owner and start a new one for the same key.
         var end = LookupEnd.recheck
         defer { if generation == cacheGeneration { finishLookup(key, end) } }
-        await TrackerReadBudget.shared.configure(ExplorationPreferences.load().parallelLookups)
         guard await TrackerReadBudget.shared.acquire() else { return nil }
         defer { Task { await TrackerReadBudget.shared.release() } }
         guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false,

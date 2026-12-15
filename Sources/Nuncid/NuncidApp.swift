@@ -167,7 +167,10 @@ enum AutomatedWindowProbe {
 @MainActor final class AppState: ObservableObject {
     private let defaults: UserDefaults
     @Published var explorationPreferences: ExplorationPreferences {
-        didSet { explorationPreferences.persist(defaults: defaults) }
+        didSet {
+            let changed = defaults === UserDefaults.standard && explorationPreferences.parallelLookups != oldValue.parallelLookups
+            explorationPreferences.persist(defaults: defaults, notifying: changed ? .shared : nil)
+        }
     }
     @Published var markerAppearancePreferences: MarkerAppearancePreferences {
         didSet { markerAppearancePreferences.persist(defaults: defaults) }
@@ -841,7 +844,7 @@ struct SettingsConfirmation {
             Task { @MainActor in
                 var failures = await ExplorationSession.checkInspectionLifetimes() + HoverCoordinator.checkTimers()
                 failures += await HoverCoordinator.checkManualPrivacy()
-                failures += await TrackerReadBudget().checkHandoffs()
+                failures += await TrackerReadBudget.checkHandoffs()
                 failures += await TicketResolver.checkSharedReads()
                 failures += await TicketResolver.checkQueuedOwnership()
                 failures += await TicketResolver.checkCachePersistence()
