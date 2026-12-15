@@ -371,6 +371,15 @@ enum ScreenReferenceChecks {
             check(refs.flatMap(\.lookupSpecs).isEmpty && refs.compactMap(\.gitHubConfirmation) == [knownPull],
                   "a known repository slug alone cannot supply its host")
         }
+        let embedded = "https://example.invalid/?ref=" + knownSlug
+        let paths = "src/App.swift docs/guide.md " + embedded
+        check(classify("PR 7 " + paths).compactMap(\.spec).isEmpty,
+              "an enclosed repository in a list of paths cannot supply scope")
+        let repeated = classify("PR 7 " + embedded + " " + knownSlug.uppercased() + " " + knownSlug)
+        check(repeated.flatMap(\.lookupSpecs).isEmpty && repeated.compactMap(\.gitHubConfirmation) == [knownPull],
+              "enclosed and bare copies must use their own ranges and retain host confirmation")
+        check(classify("PR 7 " + knownSlug + " src/App.swift inspr-at/paimos").compactMap(\.spec).isEmpty,
+              "another repository after an unrelated path still conflicts")
         check(classify("NUNCID PR 7").flatMap(\.lookupSpecs) == [knownPull], "built-in project retains its public mapping")
         let bare = fragment("gh pr view 7 --repo example/project", 0, 0.1, 0.2, 0.5)
         let publicURL = "https://github.com/example/project/pull/7"
