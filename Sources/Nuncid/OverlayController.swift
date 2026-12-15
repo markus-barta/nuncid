@@ -1859,21 +1859,34 @@ private struct OverlayRootView: View {
 
     // Exercise both button actions and the actual wheel handler. No event
     // is posted to the system and the pointer stays on its current screen.
-    func debugNavigationInputs() -> Bool {
+    func debugNavigationInputs() -> Bool { debugNavigationFailure() == nil }
+
+    func debugNavigationFailure(keeping hint: EntryGuidance? = nil) -> String? {
+        func changed(after stage: String) -> String? {
+            guard let hint else { return nil }
+            guard debugNavigation == .none else { return "navigation enabled after \(stage)" }
+            guard debugGuidance == hint else { return "hint changed after \(stage)" }
+            return nil
+        }
+        if let failure = changed(after: "paste") { return failure }
         guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                  wheel1: 12, wheel2: 0, wheel3: 0) else { return false }
+                                  wheel1: 12, wheel2: 0, wheel3: 0) else { return "wheel creation failed" }
         let saved = lastScrollAt
         defer { lastScrollAt = saved }
         cycleResult(1)
+        if let failure = changed(after: "result arrow") { return failure }
         cycleProject(-1)
+        if let failure = changed(after: "project arrow") { return failure }
         let global = interactionPreferences.scrollModifier.eventFlag
-        for (flags, inside) in [(NSEvent.ModifierFlags(), true), (.shift, true), (global, false)] {
+        for (flags, inside, stage) in [(NSEvent.ModifierFlags(), true, "local wheel"),
+                                       (.shift, true, "shift wheel"), (global, false, "global wheel")] {
             wheel.flags = CGEventFlags(rawValue: UInt64(flags.rawValue))
-            guard let event = NSEvent(cgEvent: wheel) else { return false }
+            guard let event = NSEvent(cgEvent: wheel) else { return "event conversion failed for \(stage)" }
             lastScrollAt = .distantPast
             navigateScroll(event, pointerInside: inside)
+            if let failure = changed(after: stage) { return failure }
         }
-        return true
+        return nil
     }
 
     var debugKeyHint: LiteralKeyHint? { viewState.entry.draft.hint }
