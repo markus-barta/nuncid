@@ -249,6 +249,11 @@ enum ExplorationPolicy {
         return "owners:" + specs.map(\.cacheKey).joined(separator: "|")
     }
 
+    static func manualMiss(_ target: String, missingTool: LookupFailure.Tool?) -> String {
+        if let missingTool { return "\(missingTool.unavailableMessage) · \(target)" }
+        return "No verified match for \(target)"
+    }
+
     static func missStatus(literal: String, specs: [CandidateSpec]) -> String {
         let target: String
         if specs.count == 1, case let .issue(tracker, key) = specs.first {

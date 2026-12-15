@@ -933,20 +933,24 @@ struct SettingsConfirmation {
                 } else if let index = CommandLine.arguments.firstIndex(of: "--overlay-status-probe"),
                           CommandLine.arguments.indices.contains(index + 1) {
                     let message: String
-                    switch CommandLine.arguments[index + 1] {
+                    let state = CommandLine.arguments[index + 1]
+                    let target = state == "missing-gh" ? "Run 123456789 in example/demo" : "LONGPROJECT1-123456789 on sample-tracker"
+                    let missingTool: LookupFailure.Tool? = state == "missing-gh" ? .gh : state == "missing-paimos" ? .paimos : nil
+                    switch state {
                     case "reading": message = "Reading text… · Esc to cancel"
                     case "checking": message = "Checking LONGPROJECT1-123456789…"
                     case "link-miss":
                         message = ExplorationPolicy.missStatus(literal: "LONGPROJECT1-123456789",
                             specs: [.issue(tracker: Tracker(rawValue: "sample-tracker")!, key: "LONGPROJECT1-123456789")])
-                    case "miss", "retry", "retrying": message = "No verified match for LONGPROJECT1-123456789 on sample-tracker"
+                    case "miss", "retry", "retrying", "missing-gh", "missing-paimos":
+                        message = ExplorationPolicy.manualMiss(target, missingTool: missingTool)
                     case "context": message = "#123456789 · Reference type and scope needed. Add context or paste a complete reference."
                     default: message = "Ready for a ticket number"
                     }
                     overlay.replacePinnedResults([], status: message)
-                    if CommandLine.arguments[index + 1] == "retry" {
-                        overlay.offerRetry("LONGPROJECT1-123456789 on sample-tracker") {}
-                    } else if CommandLine.arguments[index + 1] == "retrying" {
+                    if state == "retry" || missingTool != nil {
+                        overlay.offerRetry(target, missingTool: missingTool) {}
+                    } else if state == "retrying" {
                         overlay.retryStarted("LONGPROJECT1-123456789")
                     }
                 } else if CommandLine.arguments.contains("--overlay-first-probe") {

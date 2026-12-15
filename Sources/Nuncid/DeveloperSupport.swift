@@ -24,7 +24,10 @@ enum DeveloperLogPolicy {
 /// Tool output is untrusted. Only a fixed classification and process facts
 /// can cross into the Developer UI, even for an unfamiliar error format.
 struct LookupFailure: Equatable, Sendable {
-    enum Tool: String, Sendable { case paimos, gh }
+    enum Tool: String, Sendable {
+        case paimos, gh
+        var unavailableMessage: String { "Can’t find \(rawValue)" }
+    }
     enum Reason: String, Sendable {
         case timeout = "Lookup timed out. Try again."
         case signal = "The lookup process stopped unexpectedly."
