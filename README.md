@@ -127,6 +127,8 @@ In **Settings → Updates**, choose daily or weekly checks, check manually, or t
 
 Right-click the menu icon to see the installed version, update status and whether automatic checks are on. After a relaunch, the last check attempt shows when Nuncid tried to check. Only a successful check can confirm that you’re up to date. While Nuncid downloads and verifies an update, the status line shows the new version when known. Once it’s ready, an up-arrow appears on the icon. Choose **Restart to Update** to install it now, or quit normally to let it install on exit. Nuncid won’t interrupt your work with an automatic restart. If an update finishes staging while the menu is open, a previous check or retry command cannot restart the app. Reopen the menu to choose the newly available release. You can retry failed checks and downloads from the same menu.
 
+If the menu says **Update couldn’t be verified**, choose **Retry Update** to check again or wait for a later release.
+
 The feed and archives require Ed25519 signatures. Update requests contact GitHub;
 no screenshots, OCR, ticket content, or system profiles are sent. Source builds,
 read-only copies, translocated apps and package-manager installations explain why

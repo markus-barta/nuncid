@@ -97,6 +97,8 @@ jobs:
                   if mode == "dark":
                       args.append("--settings-dark-probe")
                   preview(f"{pane}-{mode}", *args, "--settings-capture-probe")
+                  if pane == "updates":
+                      preview(f"updates-rejected-{mode}", *args, "--settings-rejected-update-probe", "--settings-capture-probe")
                   if pane == "detection":
                       for name, extra in [("available", ["--permission-ready-probe", "--settings-no-shortcut-probe"]),
                                           ("conflict", ["--permission-ready-probe", "--settings-conflict-probe"]),

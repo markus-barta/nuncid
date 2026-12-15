@@ -70,8 +70,16 @@ import Combine
             } else if state == .failed || state == .checkFailed {
                 let correctRejection = expectsFailure && driver.lastFailureWasValidation
                 fputs("Update rejection codes: \(driver.lastFailureCodes.joined(separator: ", "))\n", stderr)
-                record(correctRejection ? "rejected;installed-app-preserved" : "unexpected-failure")
-                Darwin.exit(correctRejection ? 0 : 1)
+                // @Published delivers before the new state is stored. Read
+                // the same presentation as Settings and the menu after it commits.
+                DispatchQueue.main.async {
+                    let row = driver.presentation
+                    let verified = correctRejection && driver.state == .failed && driver.lastFailureWasValidation
+                        && row.menuTitle == "Update couldn’t be verified" && row.detail != nil
+                        && row.action == .retryDownload && row.version == nil
+                    record(verified ? "rejected;installed-app-preserved" : "unexpected-failure")
+                    Darwin.exit(verified ? 0 : 1)
+                }
             }
         }
         do { try driver.startIntegrationProbe() }
