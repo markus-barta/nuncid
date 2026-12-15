@@ -188,12 +188,11 @@ enum LookupSourceLifecyclePolicy {
 
     private func connectNavigation() {
         overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
-        overlay.manualEntryNavigation = { [weak self] in
+        overlay.manualEntryNavigation = { [weak self] context in
             guard let self else { return .none }
             // Even with detection off, a suspended scan keeps its results.
             if exploration.isActive { return .all }
-            guard !overlay.hasGitHubDraft, PinnedTicketContext.load(defaults: entryDefaults)?.number != nil,
-                  !ProjectDescriptor.selectable.isEmpty else { return .none }
+            guard context?.number != nil, !ProjectDescriptor.selectable.isEmpty else { return .none }
             return .projects
         }
         exploration.onStateChange = { [weak self] _, found, activity in
@@ -232,6 +231,10 @@ enum LookupSourceLifecyclePolicy {
 
     func captureManualLookup(to url: URL) {
         guard overlay.debugOnProbeDisplay, overlay.isActive, !overlay.debugPermissionGuideVisible else { Darwin.exit(1) }
+        if CommandLine.arguments.contains("-pinnedProject") {
+            guard let project = currentContext?.project,
+                  overlay.debugVisibleStatus == "Numbers use \(project)" else { Darwin.exit(1) }
+        }
         overlay.captureProbe(to: url)
     }
 #endif
@@ -715,6 +718,7 @@ enum LookupSourceLifecyclePolicy {
             defer { overlay.hide() }
             let captures = LookupSourceSnapshot.captureCount
             coordinator.performManualLookup()
+            guard overlay.debugVisibleStatus == "Look up a ticket" else { return ["invented a saved project"] }
             guard overlay.debugOnProbeDisplay, overlay.isSticky, overlay.isActive,
                   !overlay.debugPermissionGuideVisible, !coordinator.detection.enabled,
                   !coordinator.exploration.isActive, !coordinator.hasActiveTimers,
@@ -766,19 +770,39 @@ enum LookupSourceLifecyclePolicy {
                   overlay.debugInput == nil, !coordinator.detection.enabled else {
                 return ["manual lookup did not reopen cleanly"]
             }
+            guard overlay.debugVisibleStatus == "Numbers use SHARED" else { return ["manual card hid its saved project"] }
+            // Let the main-run-loop observer deliver each actual defaults change.
+            func changedProject(_ project: String?) async {
+                defaults.set(project, forKey: "pinnedProject")
+                await withCheckedContinuation { done in RunLoop.main.perform { done.resume() } }
+            }
+            let frame = overlay.debugTrackerFrame, priorWrites = pinWrites
+            await changedProject("wwwwwwwwwwww")
+            guard overlay.debugVisibleStatus == "Numbers use WWWWWWWWWWWW",
+                  coordinator.currentContext?.project == "WWWWWWWWWWWW" else { return ["manual project hint became stale"] }
+            await changedProject(nil)
+            guard overlay.debugVisibleStatus == "Look up a ticket", overlay.debugNavigation == .none else {
+                return ["manual card still showed the removed project"]
+            }
+            await changedProject("SHARED")
+            guard overlay.debugVisibleStatus == "Numbers use SHARED", overlay.debugTrackerFrame == frame,
+                  await reads.sent.count == 1, pinWrites == priorWrites, pasteReads == 0 else {
+                return ["manual project refresh moved the card or performed work"]
+            }
             let projectAction = overlay.onCycleProject
             var projectSteps = 0
             overlay.onCycleProject = { _ in projectSteps += 1 }
             coordinator.handleInput(.letters("sh"))
             guard overlay.debugNavigation == .projects, overlay.debugNavigationInputs(),
-                  projectSteps == 2, overlay.debugInput != nil else {
+                  projectSteps == 2, overlay.debugInput != nil, overlay.debugVisibleStatus != "Numbers use SHARED" else {
                 return ["saved number must allow project steps and ignore result steps"]
             }
             overlay.onCycleProject = projectAction
             coordinator.handleInput(.escape)
             coordinator.handleInput(.paste("https://github.com/example/demo/pull/42"))
             guard let github = coordinator.editTask, overlay.debugNavigation == .none,
-                  overlay.debugNavigationInputs(), !github.isCancelled, overlay.hasGitHubDraft else {
+                  overlay.debugNavigationInputs(), !github.isCancelled, overlay.hasGitHubDraft,
+                  overlay.debugVisibleStatus != "Numbers use SHARED" else {
                 return ["a saved ticket allowed project navigation during a GitHub read"]
             }
             coordinator.resetEditing() // Cancel before dispatch.
@@ -796,7 +820,7 @@ enum LookupSourceLifecyclePolicy {
                 coordinator.performPinCommand() // No app state in this fixture, so no system prompt.
                 guard overlay.debugPermissionGuideVisible else { return ["missing pin access guide"] }
                 coordinator.performManualLookup()
-                guard !overlay.debugPermissionGuideVisible, overlay.debugVisibleStatus == "Look up a ticket",
+                guard !overlay.debugPermissionGuideVisible, overlay.debugVisibleStatus == "Numbers use SHARED",
                       overlay.isActive, flow.needsGuidance, !coordinator.detection.enabled,
                       pasteReads == 0, await reads.sent.count == 1 else {
                     return ["manual lookup retained an access warning or started an extra read"]
@@ -1806,7 +1830,7 @@ enum LookupSourceLifecyclePolicy {
     func performManualLookup() {
         // A menu may be kept open while a global shortcut toggles detection.
         guard !detection.enabled else { return }
-        overlay.openManualLookup()
+        overlay.openManualLookup(defaults: entryDefaults)
     }
 
     func performPinCommand() {
