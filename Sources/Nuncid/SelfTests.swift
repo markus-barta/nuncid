@@ -456,6 +456,19 @@ private actor ResolverConcurrencyProbe {
         guard displayFailures.isEmpty else {
             fputs("self-test failed: \(displayFailures.joined(separator: "; "))\n", stderr); exit(1)
         }
+        let label = CGRect(x: -100, y: -20, width: 100, height: 20)
+        let near = label.offsetBy(dx: 24.99, dy: 0)
+        guard !ExplorationPolicy.sameOccurrence(label, label.offsetBy(dx: 25, dy: 0)),
+              !ExplorationPolicy.sameOccurrence(label, label.offsetBy(dx: 100, dy: 0)),
+              !ExplorationPolicy.sameOccurrence(label.offsetBy(dx: 0, dy: 20), label),
+              !ExplorationPolicy.sameOccurrence(label, .zero),
+              !ExplorationPolicy.sameOccurrence(.null, label),
+              ExplorationPolicy.sameOccurrence(label, .infinite),
+              ExplorationPolicy.sameOccurrence(label, CGRect(x: 0, y: 0, width: -100, height: -20)),
+              ExplorationPolicy.sameOccurrence(label.insetBy(dx: 25, dy: 5), label),
+              [near, label].firstIndex(where: { ExplorationPolicy.sameOccurrence($0, label) }) == 0 else {
+            fputs("self-test failed: ticket label overlap and first match\n", stderr); exit(1)
+        }
         let states: [ExplorationOutcome] = [.matched, .queued, .resolving, .missed]
         guard states.filter({ $0.isNavigable(includeMisses: false) }) == [.matched, .queued, .resolving],
               states.allSatisfy({ $0.isNavigable(includeMisses: true) }),
