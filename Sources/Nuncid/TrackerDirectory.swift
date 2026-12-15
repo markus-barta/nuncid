@@ -228,6 +228,17 @@ final class TrackerDirectory: @unchecked Sendable {
         }
     }
 
+    /// The caller captured this revision before scheduling the refresh.
+    /// Serialize only the final check and launch with profile changes.
+    func startProjectRead(_ tracker: Tracker, revision expected: UInt64,
+                          _ launch: () throws -> Void) rethrows -> Bool {
+        try lock.withLock {
+            guard revision == expected, catalog.enabled.contains(tracker) else { return false }
+            try launch()
+            return true
+        }
+    }
+
     /// One dispatch attempt. A route refused while waiting is not a cache
     /// miss, even if a later refresh restores the original project.
     struct IssueAccess: Sendable {
@@ -371,9 +382,9 @@ final class TrackerDirectory: @unchecked Sendable {
 }
 
 actor TrackerDiscovery {
-    static let shared = TrackerDiscovery(read: { tracker in
+    static let shared = TrackerDiscovery(directory: .shared, read: { tracker, revision in
         guard !CommandLine.arguments.contains(where: { $0.hasSuffix("self-test") || $0.contains("capture-probe") }) else { return nil }
-        return await TicketResolver.readPaimos(tracker, ["project", "list", "--all"])
+        return await TicketResolver.readPaimos(.projects(tracker, directory: .shared, revision: revision))
     })
     private typealias Configuration = TrackerDirectory.Configuration
     private typealias Instant = ContinuousClock.Instant
@@ -387,15 +398,15 @@ actor TrackerDiscovery {
     private var misses: [Miss] = [] // least recently used first
     private let directory: TrackerDirectory
     private let now: @Sendable () -> Instant
-    private let read: @Sendable (Tracker) async -> Data?
+    private let read: @Sendable (Tracker, UInt64) async -> Data?
 
-    init(directory: TrackerDirectory = .shared,
-         read: @escaping @Sendable (Tracker) async -> Data? = { await TicketResolver.readPaimos($0, ["project", "list", "--all"]) }) {
-        self.init(directory: directory, now: { .now }, read: read)
+    init(directory: TrackerDirectory, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+         read: @escaping @Sendable (Tracker) async -> Data?) {
+        self.init(directory: directory, now: now, read: { tracker, _ in await read(tracker) })
     }
 
-    init(directory: TrackerDirectory, now: @escaping @Sendable () -> ContinuousClock.Instant,
-         read: @escaping @Sendable (Tracker) async -> Data?) {
+    private init(directory: TrackerDirectory, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+                 read: @escaping @Sendable (Tracker, UInt64) async -> Data?) {
         self.directory = directory
         self.now = now
         self.read = read
@@ -468,7 +479,7 @@ actor TrackerDiscovery {
             for connection in connections {
                 group.addTask {
                     let tracker = connection.tracker
-                    return (tracker, Self.decodeProjects(await read(tracker), tracker: tracker))
+                    return (tracker, Self.decodeProjects(await read(tracker, config.revision), tracker: tracker))
                 }
             }
             var found: [Tracker: ProjectList] = [:]

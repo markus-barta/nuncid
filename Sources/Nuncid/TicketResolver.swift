@@ -314,7 +314,7 @@ actor TicketResolver {
 
     private func resolveIssue(tracker: Tracker, key: String, access: TrackerDirectory.IssueAccess) async -> TicketLine? {
         guard TokenParser.canonicalIssueKey(key) == key,
-              let data = await Self.readPaimos(tracker, ["issue", "get", key], issue: (access, .issue(tracker: tracker, key: key))) else { return nil }
+              let data = await Self.readPaimos(.issue(tracker, key: key, access: access)) else { return nil }
         return Self.issueLine(data: data, tracker: tracker, key: key)
     }
 
@@ -337,10 +337,31 @@ actor TicketResolver {
         )
     }
 
-    static func readPaimos(_ tracker: Tracker, _ arguments: [String],
-                           issue: (TrackerDirectory.IssueAccess, CandidateSpec)? = nil) async -> Data? {
+    /// Keep each read-only command and its launch permission together.
+    enum PaimosRead: Sendable {
+        case issue(Tracker, key: String, access: TrackerDirectory.IssueAccess)
+        case projects(Tracker, directory: TrackerDirectory, revision: UInt64)
+
+        var arguments: [String] {
+            switch self {
+            case let .issue(tracker, key, _): return ["--instance", tracker.rawValue, "--json", "issue", "get", key]
+            case let .projects(tracker, _, _): return ["--instance", tracker.rawValue, "--json", "project", "list", "--all"]
+            }
+        }
+
+        func performIfAllowed(_ launch: () throws -> Void) rethrows -> Bool {
+            switch self {
+            case let .issue(tracker, key, access):
+                return try access.performIfAllowed(.issue(tracker: tracker, key: key), launch)
+            case let .projects(tracker, directory, revision):
+                return try directory.startProjectRead(tracker, revision: revision, launch)
+            }
+        }
+    }
+
+    static func readPaimos(_ request: PaimosRead) async -> Data? {
         guard let executable = findExecutable(named: "paimos") else { return nil }
-        return await run(executable, ["--instance", tracker.rawValue, "--json"] + arguments, localPaimosAuth: true, issue: issue)
+        return await run(executable, paimos: request)
     }
 
     static func matchesIssueKey(requested: String, returned: String) -> Bool {
@@ -777,16 +798,15 @@ actor TicketResolver {
         await run(executable, arguments, timeout: timeout)
     }
 
-    private static func run(_ executable: URL, _ arguments: [String], localPaimosAuth: Bool = false,
-                            issue: (TrackerDirectory.IssueAccess, CandidateSpec)? = nil,
+    private static func run(_ executable: URL, _ arguments: [String] = [], paimos: PaimosRead? = nil,
                             timeout: TimeInterval = ProcessExecutionPolicy.timeout) async -> Data? {
         guard !Task.isCancelled else { return nil }
         let process = Process()
         let stdout = Pipe()
         let output = ProcessOutputBuffer()
         process.executableURL = executable
-        process.arguments = arguments
-        if localPaimosAuth {
+        process.arguments = paimos?.arguments ?? arguments
+        if paimos != nil {
             // An inherited process override must never send every named instance
             // to one URL or reuse one credential across namespaces.
             var environment = ProcessInfo.processInfo.environment
@@ -810,8 +830,8 @@ actor TicketResolver {
         let (exit, completion) = AsyncStream<Void>.makeStream()
         process.terminationHandler = { _ in completion.finish() }
         do {
-            if let (access, spec) = issue {
-                guard try access.performIfAllowed(spec, { try process.run() }) else { throw CancellationError() }
+            if let paimos {
+                guard try paimos.performIfAllowed({ try process.run() }) else { throw CancellationError() }
             } else { try process.run() }
         } catch {
             completion.finish()

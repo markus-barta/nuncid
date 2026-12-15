@@ -555,8 +555,34 @@ enum TrackerDiscoveryChecks {
         return []
     }
 
+    private static func checkQueuedReads() -> [String] {
+        let profiles = [TrackerConnection.defaults[0]]
+        let directory = TrackerDirectory(connections: profiles, projects: [], persists: false)
+        func request(_ tracker: Tracker) -> TicketResolver.PaimosRead {
+            .projects(tracker, directory: directory, revision: directory.configuration.revision)
+        }
+        let queued = request(.ppm)
+        var launches = 0
+        func start(_ request: TicketResolver.PaimosRead) -> Bool {
+            request.performIfAllowed { launches += 1 }
+        }
+        let access = TrackerDirectory.IssueAccess(.manual, directory: directory)
+        let issue = TicketResolver.PaimosRead.issue(.ppm, key: "SAMPLE-1", access: access)
+        guard queued.arguments == ["--instance", "ppm", "--json", "project", "list", "--all"],
+              issue.arguments == ["--instance", "ppm", "--json", "issue", "get", "SAMPLE-1"] else {
+            return ["read command does not match the authorized request"]
+        }
+        directory.replace(connections: [], projects: [], persist: false)
+        guard !start(queued) else { return ["removed profile launched a pending project read"] }
+        directory.replace(connections: profiles, projects: [], persist: false)
+        guard !start(queued), !start(issue), !start(request(.pma)), launches == 0,
+              start(request(.ppm)), launches == 1 else { return ["stale or disabled project request after re-adding a profile"] }
+        return []
+    }
+
     static func run() async -> [String] {
         var failures = await checkCatalogRecovery()
+        failures += checkQueuedReads()
         failures += await checkFreshness()
         let connection = TrackerConnection.defaults[0]
         let directory = TrackerDirectory(connections: [connection], projects: [], persists: false)
