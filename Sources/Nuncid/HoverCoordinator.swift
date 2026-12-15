@@ -194,6 +194,7 @@ enum LookupSourceLifecyclePolicy {
 
     private func connectNavigation() {
         overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
+        overlay.onPauseDraft = { [weak self] in self?.pauseDraft() }
         // A pending or verified key can remain in the header without a draft.
         overlay.acceptsEntrySpace = { [weak self] in self?.editState.acceptsSpace == true }
         overlay.onConfirmGitHub = { [weak self] spec in
@@ -1109,6 +1110,41 @@ enum LookupSourceLifecyclePolicy {
             guard await reads.sent.isEmpty else { return ["mode change ran a cancelled lookup"] }
         }
         print("Number pause cancelled on focus loss and kept its draft and route for Return")
+        refresh([sand])
+        for code: UInt16 in [51, 117] {
+            for modifier: NSEvent.ModifierFlags in [.command, .option, .control, [.shift, .function]] {
+                coordinator.handleInput(.digits("123"))
+                guard let timer = coordinator.editTask, overlay.debugEditingKey(code, modifier),
+                      overlay.debugEditingKey(code, repeated: true), overlay.debugEditingKey(code, release: true) else {
+                    return ["missing Delete shortcut or repeat"]
+                }
+                await timer.value
+                guard timer.isCancelled, coordinator.editTask == nil, overlay.debugInput == "SAND-123",
+                      overlay.debugKeyHint == .submit, await reads.sent.isEmpty else {
+                    return ["modified Delete submitted or shortened a number"]
+                }
+                coordinator.handleInput(.text(","))
+                guard overlay.debugEditingKey(code, modifier), overlay.debugEditingKey(code, release: true),
+                      overlay.debugInput == "SAND-123,", coordinator.editTask == nil,
+                      overlay.debugEditingKey(code, .function), overlay.debugInput == "SAND-123",
+                      overlay.debugEditingKey(code, .function, repeated: true), overlay.debugInput == "SAND-12",
+                      overlay.debugEditingKey(code, release: true), coordinator.editTask != nil else {
+                    return ["Delete shortcut repaired a separator or blocked a fresh correction"]
+                }
+                coordinator.handleInput(.escape)
+            }
+        }
+        coordinator.handleInput(.letters("sand"))
+        guard let projectTimer = coordinator.editTask, overlay.debugEditingKey(51, .command),
+              overlay.debugEditingKey(51, release: true) else { return ["missing project pause"] }
+        await projectTimer.value
+        guard projectTimer.isCancelled, coordinator.editTask == nil, overlay.debugKeyHint == .pausedProject,
+              coordinator.editState.projectQuery == "sand", await reads.sent.isEmpty,
+              PinnedTicketContext.load(defaults: defaults) == pin else {
+            return ["Delete shortcut lost or applied a project"]
+        }
+        coordinator.handleInput(.escape)
+        print("Modified Delete paused drafts and ignored repeats until a fresh correction")
         for initial in [[sand], [sand, moved], []] {
             for event in [nil, .submit, .digits("2"), .backspace, .paste("73")] as [PinnedInputEvent?] {
                 pin.persist(defaults: defaults)
@@ -2584,7 +2620,7 @@ enum LookupSourceLifecyclePolicy {
         }
     }
 
-    private func leaveInput() {
+    private func pauseDraft() {
         // While there's still a draft, the task is a typing pause. A
         // submitted lookup clears the draft before starting its read.
         if editState.hasInput, let pause = editTask {
@@ -2592,8 +2628,15 @@ enum LookupSourceLifecyclePolicy {
             editTask = nil
             if let digits = editState.numberBuffer, let draft = previewedNumber {
                 overlay.setInput("\(draft.project)-\(digits)", keyHint: .submit)
+            } else if let match = previewedProject {
+                overlay.setInput(editState.projectQuery, projectPreview: match.key, keyHint: .pausedProject,
+                                 gitHub: inGitHubContext)
             }
         }
+    }
+
+    private func leaveInput() {
+        pauseDraft()
         // Focus ends prefix entry, not an already submitted lookup. Keep its
         // destination until the new ticket is visible or the lookup is reset.
         editState.endContinuation(lookupPending: editTask != nil || overlay.isChoosingTracker)

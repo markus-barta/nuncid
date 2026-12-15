@@ -875,8 +875,10 @@ private struct TrackerChoiceView: View {
 }
 
 enum LiteralKeyHint: Equatable {
-    case incomplete, submit, confirmProject, reviewProject, invalidKey, resolving
+    case incomplete, submit, confirmProject, reviewProject, pausedProject, invalidKey, resolving
     case invalidNumber(PinnedEditState.NumberProblem)
+
+    var isProjectPrompt: Bool { self == .reviewProject || self == .pausedProject }
 
     var isCorrection: Bool {
         if case .invalidNumber = self { return true }
@@ -892,6 +894,7 @@ enum LiteralKeyHint: Equatable {
         case .submit: return "Press Return to look up this ticket"
         case .confirmProject: return "Project list changed. Press Return to confirm this project"
         case .reviewProject: return "No close match. Press Return to choose this project"
+        case .pausedProject: return "Press Return to choose this project"
         }
     }
 }
@@ -913,6 +916,7 @@ enum LiteralKeyHint: Equatable {
 private struct PinnedContext: View {
     @ObservedObject var entry: OverlayEntry
     private var keyHint: LiteralKeyHint? { entry.draft.hint }
+    private var projectPrompt: Bool { keyHint?.isProjectPrompt == true }
 
     /// The project is the destination of the upcoming lookup. Keep all
     /// twelve possible characters visible, even for the widest letters.
@@ -923,7 +927,7 @@ private struct PinnedContext: View {
                     .font(.caption.monospaced())
                     .lineLimit(1).truncationMode(.head)
                     .measureForCardProbe("chip")
-                if keyHint != .reviewProject {
+                if !projectPrompt {
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                         .fixedSize()
@@ -932,7 +936,7 @@ private struct PinnedContext: View {
             Text(label.key)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .lineLimit(1).fixedSize()
-                .padding(.horizontal, keyHint == .reviewProject ? 3 : 5).padding(.vertical, 3)
+                .padding(.horizontal, projectPrompt ? 3 : 5).padding(.vertical, 3)
                 .background(Color.accentColor.opacity(0.14), in: Capsule())
                 .measureForCardProbe("match")
         }
@@ -945,7 +949,7 @@ private struct PinnedContext: View {
         let inputText = entry.draft.text
         let projectPreview = entry.draft.preview
         if entry.draft.active {
-            HStack(spacing: keyHint == .reviewProject ? 4 : 5) {
+            HStack(spacing: projectPrompt ? 4 : 5) {
                 if let projectPreview {
                     match(ProjectMatchLabel(input: inputText, key: projectPreview))
                 } else if let inputText, !inputText.isEmpty {
@@ -981,7 +985,7 @@ private struct PinnedContext: View {
                 } else if let keyHint {
                     Image(systemName: "return")
                         .font(.caption.weight(.semibold))
-                        .frame(width: keyHint == .reviewProject ? 18 : 22, height: 17)
+                        .frame(width: projectPrompt ? 18 : 22, height: 17)
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
                         .opacity(keyHint == .incomplete ? 0.4 : 1)
                         .layoutPriority(2)
@@ -1853,6 +1857,7 @@ private struct OverlayRootView: View {
     var onConfirmGitHub: ((CandidateSpec) -> Void)?
     private var readPaste = { NSPasteboard.general.string(forType: .string) ?? "" }
     var onLeaveInput: (() -> Void)?
+    var onPauseDraft: (() -> Void)?
     var onSelectionChange: ((TicketLine) -> Void)?
     var onExternalContentMayMove: (() -> Void)?
     var onTogglePin: (() -> Void)?
@@ -1920,7 +1925,7 @@ private struct OverlayRootView: View {
     private(set) var hasGitHubEntry = false
     private var statusText: String? { didSet { missedIssue = nil; manualMiss = false; hasGitHubEntry = false } }
     private var eventMonitor: Any?
-    private var heldSubmitKeys = Set<UInt16>()
+    private var heldInputKeys = Set<UInt16>()
     private var scrollGeneration = 0
     private var removeGlobalScroll: (() -> Void)?
     private var observeGlobalScroll: (@escaping (NSEvent) -> Void) -> (() -> Void)? = { receive in
@@ -2016,14 +2021,19 @@ private struct OverlayRootView: View {
     }
     func debugChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> Bool {
         guard viewState.trackerChoice != nil else { return false }
-        return handleSubmitOrChoiceKey(code, modifiers: modifiers)
+        return handleEditingKey(code, modifiers: modifiers)
     }
     func debugReturn(repeated: Bool = false, release: Bool = false) -> Bool {
+        debugEditingKey(36, repeated: repeated, release: release)
+    }
+    func debugEditingKey(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeated: Bool = false,
+                         release: Bool = false) -> Bool {
+        let text = code == 51 ? "\u{7F}" : code == 117 ? "\u{F728}" : "\r"
         guard debugOnProbeDisplay else { return false }
         panel.makeKeyAndOrderFront(nil)
         guard panel.isKeyWindow, let event = NSEvent.keyEvent(with: release ? .keyUp : .keyDown, location: .zero,
-            modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeated, keyCode: 36)
+            modifierFlags: flags, timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+            characters: text, charactersIgnoringModifiers: text, isARepeat: repeated, keyCode: code)
         else { return false }
         let result = localEvent(event)
         return release ? result === event : result == nil
@@ -2859,7 +2869,7 @@ private struct OverlayRootView: View {
 
     var replacingProject: String? { viewState.trackerChoice?.replacingProject }
     var isConfirmingProject: Bool { viewState.entry.draft.hint == .confirmProject }
-    var isReviewingProject: Bool { viewState.entry.draft.hint == .reviewProject }
+    var isReviewingProject: Bool { viewState.entry.draft.hint?.isProjectPrompt == true }
 
     @discardableResult
     func chooseTracker(for key: String, options: [Tracker], verified: Bool, replacingProject: String? = nil,
@@ -2884,11 +2894,28 @@ private struct OverlayRootView: View {
         return true
     }
 
-    private func handleSubmitOrChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+    private func handleEditingKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags, repeated: Bool = false) -> Bool {
+        let shortcut = !modifiers.intersection([.command, .control, .option, .shift]).isEmpty
+        if code == 51 || code == 117 {
+            // A shortcut must never trim a draft and auto-send a different
+            // ticket. Releasing the modifier first can produce plain repeats.
+            if shortcut {
+                heldInputKeys.remove(code)
+                if viewState.trackerChoice == nil { onPauseDraft?() }
+            } else if !repeated || heldInputKeys.contains(code) {
+                if cancelTrackerChoice() {
+                    heldInputKeys.remove(code)
+                } else {
+                    heldInputKeys.insert(code)
+                    onInput?(.backspace)
+                }
+            }
+            return true
+        }
         if code == 36 || code == 76 {
             // A shortcut is never a confirmation. Keypad Enter and Fn-Return
             // can carry numericPad or function even without a shortcut.
-            guard modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return true }
+            guard !shortcut else { return true }
             if let choice = viewState.trackerChoice {
                 panel.contentView?.layoutSubtreeIfNeeded()
                 choice.submit {
@@ -2898,14 +2925,11 @@ private struct OverlayRootView: View {
             return true
         }
         guard viewState.trackerChoice != nil else { return false }
-        if !modifiers.intersection([.command, .control, .option]).isEmpty {
-            // Let unrelated shortcuts through without invalidating the pending choice.
-            return code == 51 || code == 117
-        }
+        guard modifiers.intersection([.command, .control, .option]).isEmpty else { return false }
         switch code {
         case 123, 126: viewState.trackerChoice?.move(-1)
         case 124, 125: viewState.trackerChoice?.move(1)
-        case 51, 117, 53: cancelTrackerChoice()
+        case 53: cancelTrackerChoice()
         default: return false
         }
         return true
@@ -3076,7 +3100,7 @@ private struct OverlayRootView: View {
         viewState.permissionFlow?.cancelRemoval(on: panel)
         hasGitHubEntry = false
         manualDefaults = nil
-        heldSubmitKeys.removeAll()
+        heldInputKeys.removeAll()
         cancelTrackerChoice()
         resetResultInteraction()
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
@@ -3092,7 +3116,7 @@ private struct OverlayRootView: View {
 
     func windowDidBecomeKey(_ notification: Notification) { viewState.focused = true }
     func windowDidResignKey(_ notification: Notification) {
-        heldSubmitKeys.removeAll()
+        heldInputKeys.removeAll()
         viewState.focused = false
         onLeaveInput?()
     }
@@ -3186,7 +3210,7 @@ private struct OverlayRootView: View {
     private func handle(_ event: NSEvent) -> NSEvent? {
         guard panel.isVisible else { return event }
         if event.type == .keyUp {
-            if event.window === panel { heldSubmitKeys.remove(event.keyCode) }
+            if event.window === panel { heldInputKeys.remove(event.keyCode) }
             return event
         }
         if let sheet = lookupSheet, sheet.sheetParent === panel {
@@ -3240,14 +3264,10 @@ private struct OverlayRootView: View {
         // The first press may have revealed a new project or tracker.
         // Holding Return or keypad Enter must never confirm that change.
         if event.keyCode == 36 || event.keyCode == 76 {
-            guard heldSubmitKeys.insert(event.keyCode).inserted, !event.isARepeat else { return nil }
+            guard heldInputKeys.insert(event.keyCode).inserted, !event.isARepeat else { return nil }
         }
-        if handleSubmitOrChoiceKey(event.keyCode, modifiers: event.modifierFlags) { return nil }
-        switch event.keyCode {
-        case 51, 117: onInput?(.backspace); return nil
-        case 53: onInput?(.escape); return nil
-        default: break
-        }
+        if handleEditingKey(event.keyCode, modifiers: event.modifierFlags, repeated: event.isARepeat) { return nil }
+        if event.keyCode == 53 { onInput?(.escape); return nil }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let characters = event.charactersIgnoringModifiers,
               let input = PinnedInputEvent.typed(characters) else { return event }
