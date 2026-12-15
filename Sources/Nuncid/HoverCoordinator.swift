@@ -1396,6 +1396,17 @@ enum LookupSourceLifecyclePolicy {
                 return ["confirming a literal key bypassed its owner choice"]
             }
         }
+        for rival in [ProjectDescriptor(key: "OTHER2", name: "Second", aliases: [], tracker: .pma),
+                      ProjectDescriptor(key: "DECOY", name: "Other", aliases: [], tracker: .pma)] {
+            refresh([rival])
+            coordinator.handleInput(.letters("other"))
+            coordinator.commitEditing(automatic: true)
+            guard coordinator.previewedProject?.key == rival.key, coordinator.editTask == nil,
+                  overlay.debugKeyHint == .pausedProject, overlay.selectedLine == ticket,
+                  await reads.sent.isEmpty else { return ["a missing current key automatically reused its number"] }
+            coordinator.handleInput(.escape)
+        }
+        print("Missing current project keys kept their number until Return")
         print("Contested exact project keys waited for Return and kept the tracker choice unselected")
         for automatic in [false, true] {
             for list in [[salt, sand], [moved], [sand, moved], []] {
@@ -3083,10 +3094,13 @@ enum LookupSourceLifecyclePolicy {
             let match = TrackerDirectory.shared.preview(for: editState.projectQuery, current: context?.project ?? "")
             previewedProject = match
             if let match {
-                let exact = match.query.containsOnlyASCII && match.query.uppercased() == match.key
-                let prompt: LiteralKeyHint = exact ? .pausedProject : .reviewProject
+                var prompt: LiteralKeyHint?
+                if !match.canApplyAutomatically {
+                    let literal = match.query.containsOnlyASCII ? match.query.uppercased() : nil
+                    prompt = literal == match.key || literal == match.current ? .pausedProject : .reviewProject
+                }
                 overlay.setInput(editState.projectQuery, projectPreview: match.key,
-                                 keyHint: match.canApplyAutomatically ? nil : prompt, gitHub: inGitHubContext)
+                                 keyHint: prompt, gitHub: inGitHubContext)
                 if match.canApplyAutomatically { scheduleResolve(after: 0.32) }
             } else {
                 overlay.setInput(editState.projectQuery, keyHint: .incomplete, gitHub: inGitHubContext)

@@ -99,6 +99,10 @@ enum TrackerDirectoryChecks {
             for reversed in [false, true] {
                 let target = ProjectDescriptor(key: "TEST", name: "Testing", aliases: [], tracker: reversed ? .pma : .ppm)
                 let rival = ProjectDescriptor(key: item.key, name: item.name, aliases: item.aliases, tracker: reversed ? .ppm : .pma)
+                let missing = ProjectMatcher.Index([rival])
+                check(missing.suggestion(for: "test", current: target.key)?.canApplyAutomatically == false &&
+                      missing.suggestion(for: "tes", current: target.key)?.canApplyAutomatically == true,
+                      "a missing current key started a timed lookup or disabled ordinary prefixes")
                 for rivalFirst in [false, true] {
                     let index = ProjectMatcher.Index(rivalFirst ? [rival, target] : [target, rival])
                     for selected in [target.key, rival.key, "SAND"] {
@@ -112,6 +116,9 @@ enum TrackerDirectoryChecks {
                 }
             }
         }
+        let historicalIndex = ProjectMatcher.Index(ProjectDescriptor.selectable(from: [current]))
+        check(historicalIndex.suggestion(for: "glint", current: "GLINT")?.canApplyAutomatically == true,
+              "an intentional project rename lost its matching shortcut")
         print("Exact project keys survived 144 name, alias and digit collisions with both tracker orders")
         let long = String(repeating: "z", count: 36) + "t"
         for query in ["", "zzzz", long] {

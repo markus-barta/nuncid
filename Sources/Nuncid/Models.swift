@@ -527,7 +527,8 @@ struct ProjectDescriptor: Hashable, Identifiable, Codable, Sendable {
         .init(key: "PHAROS", name: "Pharos", aliases: ["pharos", "pharos crm"], tracker: .ppm),
         .init(key: "START", name: "Start AGM", aliases: ["start", "start agm"], tracker: .pma),
     ]
-    var isSelectable: Bool { key != "GLINT" }
+    static func isSelectableKey(_ key: String) -> Bool { key != "GLINT" }
+    var isSelectable: Bool { Self.isSelectableKey(key) }
     static var selectable: [ProjectDescriptor] { selectable(from: known) }
     static func selectable(from projects: [ProjectDescriptor]) -> [ProjectDescriptor] {
         projects.filter { $0.isSelectable }.map { project in
@@ -632,6 +633,12 @@ enum ProjectMatcher {
             // wait for Return before moving a number to a different project.
             if let exactIndex, projects[exactIndex].key != projects[winner.index].key {
                 return Suggestion(project: projects[exactIndex], canApplyAutomatically: false)
+            }
+            // Even after the current key disappears it is still an exact
+            // reference to the card. Do not send its number to a look-alike.
+            // Retired names use their declared historical route.
+            if let literal, literal == current, exactIndex == nil, ProjectDescriptor.isSelectableKey(literal) {
+                return Suggestion(project: projects[winner.index], canApplyAutomatically: false)
             }
             // Current-project bias breaks ties. It must not turn a zero
             // score or completely unrelated letters into a timed lookup.
