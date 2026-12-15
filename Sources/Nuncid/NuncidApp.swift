@@ -1087,8 +1087,16 @@ private final class ShortcutRecorderButton: NSButton {
 private struct ManualLookupButton: NSViewRepresentable {
     let state: AppState
 
-    func makeNSView(context: Context) -> NSButton {
-        let button = NSButton(title: AppState.manualLookupTitle, target: state, action: #selector(AppState.performManualLookup))
+    // Route the accessibility press through the same AppKit target as a click.
+    final class Control: NSButton {
+        override func accessibilityPerformPress() -> Bool {
+            guard isEnabled, !isHiddenOrHasHiddenAncestor, let action, let target else { return false }
+            return sendAction(action, to: target)
+        }
+    }
+
+    func makeNSView(context: Context) -> Control {
+        let button = Control(title: AppState.manualLookupTitle, target: state, action: #selector(AppState.performManualLookup))
         button.bezelStyle = .rounded
         button.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
         button.imagePosition = .imageLeading
@@ -1096,7 +1104,7 @@ private struct ManualLookupButton: NSViewRepresentable {
         return button
     }
 
-    func updateNSView(_ button: NSButton, context: Context) { button.target = state }
+    func updateNSView(_ button: Control, context: Context) { button.target = state }
 }
 
 private struct ShortcutRecorder: NSViewRepresentable {

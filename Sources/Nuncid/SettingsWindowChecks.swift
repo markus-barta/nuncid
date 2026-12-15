@@ -49,6 +49,15 @@ import SwiftUI
         }
         state.checkProbeIsolation()
         state.finishManualProbe()
+        lookup.performClick(nil)
+        guard await waitForWindow({ state.explorationDebugSnapshot()["manualLookupFocused"] as? Bool == true }),
+              !state.hoverScanningEnabled, state.popupInteractionPreferences.restorePinned == restore else {
+            fputs("self-test failed: clicking the Settings lookup button did not reopen manual entry\n", stderr)
+            Darwin.exit(1)
+        }
+        state.checkProbeIsolation()
+        state.finishManualProbe()
+        print("Settings manual lookup accessibility press and click passed")
         // A local probe must not animate a window to another display's Dock.
         if NuncidWindowPlacement.probeScreen == nil {
             reopened.miniaturize(nil)
