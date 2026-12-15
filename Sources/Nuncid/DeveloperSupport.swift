@@ -159,7 +159,7 @@ enum DeveloperTools {
         let profiles = TrackerDirectory.shared.connections.map(\.id)
         if !profiles.isEmpty { report.profiles = profiles.joined(separator: ", ") }
         if let gh = ToolLookup.url(named: "gh") {
-            let signedIn = await ToolLookup.succeeded(gh, ["auth", "status"])
+            let signedIn = await ToolLookup.gitHubStatus(gh)
             report.gitHub = signedIn ? "Installed · signed in" : "Installed · not signed in"
         }
         return report
@@ -173,12 +173,13 @@ enum ToolLookup {
         return paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }).map(URL.init(fileURLWithPath:))
     }
 
-    static func succeeded(_ executable: URL, _ arguments: [String]) async -> Bool {
+    static func gitHubStatus(_ executable: URL) async -> Bool {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()
                 process.executableURL = executable
-                process.arguments = arguments
+                process.arguments = ["auth", "status"]
+                process.environment = GitHubRead.childEnvironment
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = FileHandle.nullDevice
                 process.standardInput = FileHandle.nullDevice
