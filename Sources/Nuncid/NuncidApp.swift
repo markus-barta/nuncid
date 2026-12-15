@@ -394,7 +394,7 @@ enum AutomatedWindowProbe {
 
     static let manualLookupTitle = "Look Up a Ticket…"
 
-    func performManualLookup() {
+    @objc func performManualLookup() {
         coordinator.performManualLookup()
     }
 
@@ -1084,6 +1084,21 @@ private final class ShortcutRecorderButton: NSButton {
     }
 }
 
+private struct ManualLookupButton: NSViewRepresentable {
+    let state: AppState
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: AppState.manualLookupTitle, target: state, action: #selector(AppState.performManualLookup))
+        button.bezelStyle = .rounded
+        button.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.toolTip = "Type a key or paste a link without scanning your screen."
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) { button.target = state }
+}
+
 private struct ShortcutRecorder: NSViewRepresentable {
     @Binding var hotKey: HotKey?
     let forbiddenHotKey: HotKey?
@@ -1224,14 +1239,9 @@ struct SettingsView: View {
 
             Spacer()
             if !state.hoverScanningEnabled {
-                Button(action: state.performManualLookup) {
-                    Label(AppState.manualLookupTitle, systemImage: "magnifyingglass")
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                }
-                .help("Type a key or paste a link without scanning your screen.")
-                .accessibilityIdentifier("settings.manualLookup")
-                .padding(.horizontal, 12)
+                ManualLookupButton(state: state)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12)
             }
             let installed = state.updater.installedRelease
             Button { state.openVersionHistory() } label: {

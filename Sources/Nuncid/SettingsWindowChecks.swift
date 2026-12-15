@@ -22,13 +22,22 @@ import SwiftUI
             fputs("self-test failed: repeated reopen replaced Settings\n", stderr)
             Darwin.exit(1)
         }
-        // Use the real SwiftUI action in our own window. No system events
-        // or Accessibility permission are needed to inspect this process.
+        // Press the native control in this window only, without system events
+        // or depending on macOS to expose a SwiftUI accessibility tree.
         let restore = state.popupInteractionPreferences.restorePinned
-        guard await waitForWindow({ lookupButton(in: reopened) != nil }),
-              let lookup = lookupButton(in: reopened), lookup.accessibilityPerformPress(),
-              await waitForWindow({ state.explorationDebugSnapshot()["manualLookupFocused"] as? Bool == true }) else {
-            fputs("self-test failed: Settings did not open a focused manual card\n", stderr)
+        guard let content = reopened.contentView,
+              await waitForWindow({ lookupButton(in: content) != nil }),
+              let lookup = lookupButton(in: content), !lookup.isHiddenOrHasHiddenAncestor,
+              lookup.title == "Look Up a Ticket…", lookup.isEnabled else {
+            fputs("self-test failed: Settings lookup button missing or disabled\n", stderr)
+            Darwin.exit(1)
+        }
+        guard lookup.accessibilityPerformPress() else {
+            fputs("self-test failed: Settings lookup did not accept a press\n", stderr)
+            Darwin.exit(1)
+        }
+        guard await waitForWindow({ state.explorationDebugSnapshot()["manualLookupFocused"] as? Bool == true }) else {
+            fputs("self-test failed: Settings did not focus the manual card\n", stderr)
             Darwin.exit(1)
         }
         let report = state.explorationDebugSnapshot()
@@ -83,10 +92,9 @@ import SwiftUI
         Darwin.exit(0)
     }
 
-    private static func lookupButton(in element: NSAccessibilityProtocol) -> NSAccessibilityProtocol? {
-        if element.accessibilityRole() == .button,
-           element.accessibilityIdentifier() == "settings.manualLookup" { return element }
-        for case let child as NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
+    private static func lookupButton(in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.action == #selector(AppState.performManualLookup) { return button }
+        for child in view.subviews {
             if let button = lookupButton(in: child) { return button }
         }
         return nil
