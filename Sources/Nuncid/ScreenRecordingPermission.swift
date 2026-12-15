@@ -359,7 +359,7 @@ struct PermissionGuideView: View {
                             .buttonStyle(.bordered).controlSize(.large).disabled(flow.restarting || flow.removingApproval)
                     }
                 }
-                PermissionFeedback(error: flow.error, verification: flow.verification)
+                PermissionFeedback(error: flow.error, message: flow.verification?.message)
             }
             .padding(26)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -547,26 +547,27 @@ private struct PermissionHelperView: View {
 
 private struct PermissionFeedback: View {
     let error: String?
-    var verification: ScreenRecordingVerification?
+    var message: String?
 
     var body: some View {
-        if let verification {
-            Text(verification.message).font(.callout.weight(.medium))
-                .foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-        }
-        if let error {
-            Label {
-                Text(error).foregroundStyle(.primary)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+        Group {
+            if let error {
+                Label {
+                    Text(error)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                }
+            } else if let message {
+                Text(message)
             }
-            .font(.callout).fixedSize(horizontal: false, vertical: true)
         }
+        .font(.callout).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
 struct PermissionPrivacyStatus: View {
     @ObservedObject var flow: ScreenRecordingPermissionFlow
+    @ScaledMetric(relativeTo: .callout) private var detailHeight: CGFloat = 32
     private var icon: (name: String, color: Color) {
         if flow.needsGuidance { return ("exclamationmark.shield.fill", .orange) }
         if flow.access == .ready { return ("checkmark.shield.fill", .green) }
@@ -581,9 +582,12 @@ struct PermissionPrivacyStatus: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(ScreenRecordingAccessCopy.settingsTitle(access: flow.access, restartRequired: flow.restartRequired))
                     .font(.headline)
-                Text(ScreenRecordingAccessCopy.settingsDetail(access: flow.access, restartRequired: flow.restartRequired,
-                                                           verification: flow.verification))
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                // Replace the hint in place. Allow two lines before moving the actions.
+                let detail = ScreenRecordingAccessCopy.settingsDetail(access: flow.access,
+                                                                      restartRequired: flow.restartRequired,
+                                                                      verification: flow.verification)
+                PermissionFeedback(error: flow.error, message: detail)
+                    .frame(minHeight: detailHeight, alignment: .leading)
                 HStack {
                     if flow.access != .missing {
                         Button("Verify access") { flow.verifyAccess() }
@@ -602,8 +606,6 @@ struct PermissionPrivacyStatus: View {
                 if flow.access == .stale {
                     ApprovalRemovalButton(flow: flow).fixedSize()
                 }
-                let alreadyExplained = !flow.needsGuidance && flow.verification == .needAnotherWindow
-                PermissionFeedback(error: flow.error, verification: alreadyExplained ? nil : flow.verification)
             }
         }
     }

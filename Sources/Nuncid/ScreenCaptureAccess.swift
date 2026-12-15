@@ -118,12 +118,23 @@ enum ScreenRecordingAccessCopy {
                                verification: ScreenRecordingVerification? = nil) -> String {
         switch access {
         case .stale:
-            return "macOS still shows Nuncid as allowed, but this version can’t read other windows. Remove Nuncid from Screen Recording, add it again, then restart."
+            if verification == .stillBlocked {
+                return "Nuncid still can’t read other windows. Remove its old approval, add it again in System Settings, then restart."
+            }
+            return "Screen Recording is on, but Nuncid can’t read other windows. Remove its old approval, add it again, then restart."
         case .missing:
             return "Open settings, drag Nuncid into the list, enable it, then restart."
         case .ready, .unconfirmed:
-            if restartRequired { return "Restart Nuncid to apply the change." }
-            if access == .ready { return "Nuncid is ready to recognize references on your screen." }
+            if restartRequired {
+                if verification == .needAnotherWindow {
+                    return "Restart Nuncid to apply the change. To verify first, open another app’s window."
+                }
+                return "Restart Nuncid to apply the change."
+            }
+            if access == .ready {
+                if verification == .confirmed { return "Access confirmed. Nuncid can read other windows." }
+                return "Nuncid is ready to recognize references on your screen."
+            }
             if verification == .needAnotherWindow { return "Nuncid couldn’t verify access. Open another app’s window and try again." }
             return "Open another app’s window to verify access."
         }

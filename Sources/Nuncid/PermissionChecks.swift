@@ -229,9 +229,15 @@ import Darwin
         let hint = ScreenRecordingAccessCopy.settingsDetail(access: .unconfirmed, restartRequired: false)
         let retry = ScreenRecordingAccessCopy.settingsDetail(access: .unconfirmed, restartRequired: false,
                                                              verification: .needAnotherWindow)
-        guard hint.contains("another app’s window"), retry.contains("try again"), hint != retry,
+        let restart = ScreenRecordingAccessCopy.settingsDetail(access: .unconfirmed, restartRequired: true,
+                                                               verification: .needAnotherWindow)
+        let stale = ScreenRecordingAccessCopy.settingsDetail(access: .stale, restartRequired: true, verification: .stillBlocked)
+        let ready = ScreenRecordingAccessCopy.settingsDetail(access: .ready, restartRequired: false, verification: .confirmed)
+        guard ready.contains("Access confirmed"), stale.contains("still can’t read"), stale.contains("restart"),
+              restart.contains("Restart"), restart.contains("another app’s window"),
+              hint.contains("another app’s window"), retry.contains("try again"), hint != retry,
               ScreenRecordingAccessCopy.settingsTitle(access: .unconfirmed, restartRequired: true) == "Restart to finish setup"
-        else { return ["unconfirmed access must explain the next step"] }
+        else { return ["access feedback must preserve the result and the next step"] }
         return []
     }
 
