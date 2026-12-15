@@ -160,6 +160,11 @@ struct TicketLine: Codable, Hashable, Identifiable, Sendable {
         return CandidatePlanner.validatedGitHubRepo(first.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    var verifiedRepository: String? {
+        guard source == "gh", destinationURL != nil else { return nil }
+        return gitHubRepository
+    }
+
     var workflowRunTarget: URL? {
         guard key.hasPrefix("Run "), let number = Int(key.dropFirst(4)), number > 0, key == "Run \(number)",
               let repo = gitHubRepository, id == CandidateSpec.workflowRun(id: number, repo: repo).cacheKey else { return nil }

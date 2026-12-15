@@ -369,18 +369,32 @@ struct InspectionWindowDragArea: NSViewRepresentable {
 
 struct StatusPill: View {
     let state: String
-    private var color: Color {
+    var compact = false
+    private var style: (color: Color, symbol: String) {
         switch state.lowercased() {
-        case "done", "accepted", "merged", "closed", "success": return .green
-        case "in-progress", "in_progress", "open": return .blue
-        case "blocked", "cancelled", "failure", "timed-out", "action-required": return .red
-        default: return .secondary
+        case "done", "accepted", "merged", "closed", "success": return (.green, "checkmark.circle.fill")
+        case "in-progress", "in_progress": return (.blue, "circle.lefthalf.filled")
+        case "open": return (.blue, "circle")
+        case "blocked", "cancelled", "failure", "timed-out", "action-required": return (.red, "exclamationmark.circle.fill")
+        default: return (.secondary, "ellipsis.circle")
         }
     }
     var body: some View {
-        Text((state.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "unknown" : state).replacingOccurrences(of: "_", with: " ").uppercased())
-            .font(.caption2.weight(.bold)).foregroundStyle(color)
-            .padding(.horizontal, 7).padding(.vertical, 4).background(color.opacity(0.12), in: Capsule())
+        let (color, symbol) = style
+        let name = (state.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "unknown" : state)
+            .replacingOccurrences(of: "_", with: " ")
+        ViewThatFits(in: .horizontal) {
+            if compact {
+                Text(name).font(.caption2).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            } else {
+                Text(name.uppercased())
+                    .font(.caption2.weight(.bold)).foregroundStyle(color)
+                    .padding(.horizontal, 7).padding(.vertical, 4).background(color.opacity(0.12), in: Capsule())
+                    .fixedSize()
+            }
+            Image(systemName: symbol).font(.system(size: 10)).foregroundStyle(color)
+                .fixedSize().help(name).accessibilityLabel(name)
+        }
     }
 }
 
@@ -602,7 +616,10 @@ struct PrimaryResultCard: View {
         VStack(alignment: .leading, spacing: preferences.density == .compact ? 6 : 10) {
             HStack(spacing: 8) {
                 TicketKeyLabel(line: line, role: .primary, preferences: preferences, namespace: keyNamespace)
+                    .layoutPriority(2)
+                    .measureForCardProbe("resultKey")
                 StatusPill(state: line.state).lineLimit(1)
+                    .measureForCardProbe("resultState")
                 Spacer(minLength: 8)
                 SourceDestinationLink(line: line, bodyScale: bodyScale).lineLimit(1)
                     .measureForCardProbe("source")
@@ -661,6 +678,7 @@ struct AlternativeResultRow: View {
     let preferences: PresentationPreferences
     let keyNamespace: Namespace.ID
     var body: some View {
+        let caption = SourceCaption(line)
         HStack(spacing: 8) {
             Text("\(position)")
                 .font(.caption2.monospacedDigit().weight(.bold)).foregroundStyle(.secondary)
@@ -675,10 +693,10 @@ struct AlternativeResultRow: View {
                 primaryTitleSettled: true
             )
             Spacer(minLength: 4)
-            Text(line.source.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            SourceBadge(caption: caption).foregroundStyle(.secondary)
             StatusPill(state: line.state)
         }.padding(.horizontal, 8).frame(height: 43 * preferences.textSize.scale)
-            .help(line.key + " · " + line.title)
+            .help(caption.record + " · " + line.title)
     }
 }
 
@@ -1340,32 +1358,35 @@ private struct OverlayContent: View {
     private func summary(_ line: TicketLine) -> some View {
         let height = constrainedSize.height - InspectionZoom.headerHeight
         let indices = NeighborRailPolicy.indices(count: lines.count, selectedIndex: selectedIndex, visibleCount: 2)
-        let full = [line.key, line.state, line.title, line.detail, line.metadata]
+        let full = [SourceCaption(line).record, line.state, line.title, line.detail, line.metadata]
             .filter { !$0.isEmpty }.joined(separator: "\n")
         return VStack(alignment: .leading, spacing: 0) {
             summaryNeighbor(indices.previous.last, previous: true)
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     Text(line.key).font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.tint).lineLimit(1).minimumScaleFactor(0.84).layoutPriority(1)
-                    Text(line.state).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer(minLength: 0)
+                        .foregroundStyle(.tint).lineLimit(1).minimumScaleFactor(0.80).layoutPriority(2)
+                        .measureForCardProbe("resultKey")
+                        .help(full)
+                    StatusPill(state: line.state, compact: true)
+                        .measureForCardProbe("resultState")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     SourceDestinationLink(line: line).lineLimit(1).measureForCardProbe("source")
-                        .layoutPriority(1)
+                        .frame(minWidth: 62, alignment: .trailing).layoutPriority(1)
                 }
                 .frame(height: 20)
                 Text(line.title).font(.system(size: 12, weight: .semibold))
                     .lineLimit(height < 105 ? 1 : 2)
                     .measureForCardProbe("summaryTitle")
                     .accessibilityLabel(full)
+                    .help(full)
                 if height >= 130, preferences.density.showsDetail, !line.detail.isEmpty {
                     Text(line.detail).font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(height >= 172 ? 3 : 1).padding(.top, 4)
+                        .lineLimit(height >= 172 ? 3 : 1).padding(.top, 4).help(full)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .measureForCardProbe("primary")
-            .help(full)
             summaryNeighbor(indices.next.first, previous: false)
             if height >= 150 { pinnedFooter.frame(height: 20) }
         }
@@ -1373,6 +1394,13 @@ private struct OverlayContent: View {
         .frame(width: constrainedSize.width, height: max(0, height))
         .measureForCardProbe("summary")
         .clipped()
+    }
+
+    @ViewBuilder private func duplicateSource(_ line: TicketLine) -> some View {
+        if lines.contains(where: { $0.key == line.key && $0.id != line.id }) {
+            SourceBadge(caption: SourceCaption(line)).foregroundStyle(.secondary)
+                .layoutPriority(1)
+        }
     }
 
     private func summaryNeighbor(_ index: Int?, previous: Bool) -> some View {
@@ -1384,6 +1412,7 @@ private struct OverlayContent: View {
                     .accessibilityLabel(previous ? "Previous" : "Next")
                 Text(item.key).font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .fixedSize().layoutPriority(1)
+                duplicateSource(item)
                 Text(item.title).font(.caption2).lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -1391,7 +1420,7 @@ private struct OverlayContent: View {
         .foregroundStyle(.secondary)
         .frame(height: 16)
         .measureForCardProbe(previous ? "PREVIOUS" : "NEXT")
-        .help(index.map { lines[$0].key + " · " + lines[$0].title } ?? "")
+        .help(index.map { SourceCaption(lines[$0]).record + " · " + lines[$0].title } ?? "")
     }
 
     private var windowGrip: some View {
@@ -1499,6 +1528,7 @@ private struct OverlayContent: View {
                     TicketKeyLabel(compact: true, line: line, role: .neighbor,
                                    preferences: preferences, namespace: ticketKeyNamespace)
                         .layoutPriority(1)
+                    duplicateSource(line)
                     TicketTitleLabel(line: line, role: .neighbor, preferences: preferences,
                                      namespace: ticketKeyNamespace, primaryTitleSettled: true)
                         .foregroundStyle(.secondary)
@@ -1511,7 +1541,7 @@ private struct OverlayContent: View {
             .overlay(alignment: title == "PREVIOUS" ? .bottom : .top) {
                 if !indices.isEmpty { Divider() }
             }
-            .help(indices.first.map { lines[$0].key + " · " + lines[$0].title } ?? "")
+            .help(indices.first.map { SourceCaption(lines[$0]).record + " · " + lines[$0].title } ?? "")
         } else if !indices.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -2268,6 +2298,39 @@ private struct OverlayRootView: View {
                 return ReferenceCopy.write(text, to: board)
             }
         }
+        let boardRevision = board.changeCount
+        let names = ["acme", "ACME", "Acme", String(repeating: "W", count: 64), "offline"]
+        let profiles = names.enumerated().compactMap { index, name in
+            TrackerConnection.validated(name: name, endpoints: index == 4 ? [] : ["https://service-\(index).invalid"])
+        }
+        directory.replace(connections: profiles, projects: [], persist: false)
+        for name in names {
+            let item = TicketLine(key: "TEST-42", state: "open", title: "", source: name)
+            let caption = SourceCaption(item)
+            guard let target = SourceReference(item), caption.badge == name, caption.record == "TEST-42 on \(name)",
+                  (target.destination == nil) == (name == "offline"),
+                  caption.help(for: target) == (name == "offline" ? "TEST-42 on offline. Control-click to copy the ticket key."
+                      : "Open TEST-42 on \(name). Control-click to copy the ticket key or link.") else {
+                return ["tracker source lost case, link availability or copy help"]
+            }
+        }
+        for repo in ["blue/widget", "red/widget", "blue/project"] {
+            for (key, path, id) in [("#42", "pull", "pr"), ("Run 42", "actions/runs", "run")] {
+                let item = TicketLine(key: key, state: "open", title: "", source: "gh", metadata: repo + " · note",
+                                      destination: "https://github.com/\(repo)/\(path)/42", identity: "\(id):\(repo):42")
+                let caption = SourceCaption(item)
+                guard let target = SourceReference(item), caption.badge == repo,
+                      caption.label(linked: true) == "Open \(key) in \(repo) on GitHub",
+                      caption.help(for: target) == "Open \(key) in \(repo) on GitHub. Control-click to copy the link." else {
+                    return ["GitHub identity missing or confused in source label"]
+                }
+            }
+        }
+        let stale = TicketLine(key: "#42", state: "", title: "", source: "gh", metadata: "blue/widget",
+                               destination: "https://github.com/red/widget/pull/42")
+        guard SourceReference(stale) == nil, SourceCaption(stale).badge == "GitHub",
+              board.changeCount == boardRevision else { return ["stale repository advertised or clipboard touched"] }
+        print("Tracker spelling and verified repositories distinguished for opening and copying")
         configure(["https://example.invalid/team"])
         let line = TicketLine(key: "SAMPLE-73", state: "open", title: "Not copied", source: "ppm",
                               detail: "Not copied", destination: "https://example.invalid/stale")
