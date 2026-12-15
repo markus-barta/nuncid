@@ -1564,10 +1564,13 @@ private actor ResolverConcurrencyProbe {
         }
         let legacyHistory = Data([0xff, 0x00, 0x03])
         defaults.set(legacyHistory, forKey: "applicationResolutionHistoryV1")
-        var learnedContext = ResolutionContext.load(defaults: defaults)
-        learnedContext.saw(project: "GLINT", on: .ppm, defaults: defaults)
+        defaults.set("GLINT", forKey: "lastPPMProject")
+        defaults.set("OTHER", forKey: "lastPMAProject")
+        defaults.set(["local-demo": "OLD"], forKey: "lastAdditionalProjects")
+        ResolutionContext.recordConfirmedTracker(.pma, defaults: defaults)
         guard defaults.data(forKey: "applicationResolutionHistoryV1") == legacyHistory,
-              defaults.string(forKey: "lastPPMProject") == "GLINT" else {
+              ResolutionContext.load(defaults: defaults) == ResolutionContext(lastSeenTracker: .pma,
+                  ppmProject: "GLINT", pmaProject: "OTHER", additionalProjects: ["local-demo": "OLD"]) else {
             fputs("self-test failed: learned context round-trip\n", stderr); exit(1)
         }
         LearnedContextStore.clear(defaults: defaults)
@@ -1575,6 +1578,7 @@ private actor ResolverConcurrencyProbe {
               defaults.object(forKey: "lastSeenTracker") == nil,
               defaults.object(forKey: "lastPPMProject") == nil,
               defaults.object(forKey: "lastPMAProject") == nil,
+              defaults.object(forKey: "lastAdditionalProjects") == nil,
               defaults.object(forKey: "pinnedProject") == nil,
               defaults.object(forKey: "pinnedNumber") == nil else {
             fputs("self-test failed: learned context clear\n", stderr); exit(1)
