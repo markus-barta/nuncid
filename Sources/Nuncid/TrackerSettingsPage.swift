@@ -45,6 +45,77 @@ struct TrackerSetup {
         clearCache()
     }
 
+    /// The index identifies a particular occurrence even for duplicate legacy
+    /// aliases. It is only valid for the original profile list and revision.
+    struct LinkRemoval {
+        let connection: TrackerConnection
+        let index: Int
+        let snapshot: TrackerDirectory.Configuration
+
+        init?(_ connection: TrackerConnection, at index: Int, in directory: TrackerDirectory) {
+            let snapshot = directory.configuration
+            guard connection.endpoints.indices.contains(index), snapshot.connections.contains(connection) else { return nil }
+            self.connection = connection
+            self.index = index
+            self.snapshot = snapshot
+        }
+
+        var message: String {
+            let impact: String
+            if connection.endpoints.count == 1 {
+                impact = "Tickets will no longer open in a browser from this profile. Lookups will still work."
+            } else if index == 0 {
+                impact = "Tickets will open at \(connection.endpoints[1]) instead."
+            } else {
+                impact = "Tickets will still open at \(connection.endpoints[0])."
+            }
+            return "\(connection.endpoints[index])\n\n\(impact)\n\nRemoving the link stops detection, closes the card and clears cached titles, your pinned ticket, saved context and Developer notes."
+        }
+
+        private static let sheetID = NSUserInterfaceItemIdentifier("Nuncid.RemoveBrowserLink")
+
+        // Detection owns a global Escape shortcut. Give only the focused
+        // removal sheet first refusal, without changing registrations.
+        @MainActor static func handleEscape(in keyWindow: NSWindow?, otherwise escapeInspection: () -> Void) {
+            guard let sheet = keyWindow?.attachedSheet ?? keyWindow, sheet.identifier == sheetID,
+                  let parent = sheet.sheetParent else {
+                escapeInspection()
+                return
+            }
+            parent.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        }
+
+        @MainActor @discardableResult
+        func present(on window: NSWindow?, confirm: @escaping () -> Void) -> NSAlert? {
+            guard let window, window.isVisible, window.attachedSheet == nil else { return nil }
+            let alert = NSAlert()
+            alert.messageText = "Remove browser link from \(connection.id)?"
+            alert.informativeText = message
+            let cancel = alert.addButton(withTitle: "Cancel")
+            cancel.keyEquivalent = "\u{1b}"
+            let remove = alert.addButton(withTitle: "Remove Link")
+            remove.hasDestructiveAction = true
+            remove.keyEquivalent = ""
+            alert.window.identifier = Self.sheetID
+            alert.beginSheetModal(for: window) { [weak window] response in
+                guard response == .alertSecondButtonReturn, window?.isVisible == true else { return }
+                confirm()
+            }
+            return alert
+        }
+    }
+
+    mutating func confirm(_ removal: LinkRemoval, in directory: TrackerDirectory) -> Bool {
+        guard !refreshing, directory.configuration == removal.snapshot,
+              connections == removal.snapshot.connections,
+              let position = connections.firstIndex(of: removal.connection) else {
+            status = "Trackers changed. Review the browser links and try again."
+            return false
+        }
+        connections[position] = removal.connection.removingEndpoint(at: removal.index)
+        return true
+    }
+
     mutating func remove(_ connection: TrackerConnection) {
         connections.removeAll { $0.id == connection.id }
         endpointDrafts[connection.id] = nil
@@ -54,6 +125,7 @@ struct TrackerSetup {
 
 struct TrackerSettingsPage: View {
     @Binding var setup: TrackerSetup
+    let settingsWindow: () -> NSWindow?
     let clearFailed: Bool
     let clearCache: () -> Void
     @State private var removing: TrackerConnection?
@@ -202,12 +274,17 @@ struct TrackerSettingsPage: View {
                         Button("Make Primary") { update(connection.makingPrimary(at: index)) }
                             .accessibilityLabel("Make \(endpoint) primary")
                     }
-                    Button { update(connection.removingEndpoint(at: index)) } label: {
+                    Button {
+                        guard let removal = TrackerSetup.LinkRemoval(connection, at: index, in: .shared) else { return }
+                        removal.present(on: settingsWindow()) {
+                            if setup.confirm(removal, in: .shared) { save() }
+                        }
+                    } label: {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
-                    .help("Remove endpoint")
-                    .accessibilityLabel("Remove endpoint \(endpoint)")
+                    .help("Remove browser link…")
+                    .accessibilityLabel("Remove browser link \(endpoint) from \(connection.id)…")
                 }
                 if let other = setup.otherProfile(for: endpoint, excluding: connection.tracker) {
                     sharedAddressWarning(other)

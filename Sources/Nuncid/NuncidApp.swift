@@ -193,7 +193,8 @@ enum AutomatedWindowProbe {
     let updater = AppUpdater()
     let permissionFlow = ScreenRecordingPermissionFlow()
     var canDetect: Bool { permissionFlow.captureAllowed }
-    var settingsVisible: Bool { settingsWindowController?.window?.isVisible == true }
+    var settingsWindow: NSWindow? { settingsWindowController?.window }
+    var settingsVisible: Bool { settingsWindow?.isVisible == true }
     let menuActivity = InspectionActivity()
     let forgetFeedback = ForgetFeedback()
     @Published private(set) var hoverScanningEnabled = false
@@ -234,7 +235,8 @@ enum AutomatedWindowProbe {
             switch command {
             case .inspect: self.performActivationCommand()
             case .pin: self.coordinator.performPinCommand()
-            case .cancel: self.coordinator.escapeInspection()
+            case .cancel:
+                TrackerSetup.LinkRemoval.handleEscape(in: NSApp.keyWindow, otherwise: self.coordinator.escapeInspection)
             }
         }
         configureHotKeys()
@@ -1297,7 +1299,9 @@ struct SettingsView: View {
         case .markers: markersPage
         case .pinned: pinnedPage
         case .appearance: appearancePage
-        case .trackers: TrackerSettingsPage(setup: $trackerSetup, clearFailed: forgetFeedback.phase == .failed, clearCache: state.clearCache)
+        case .trackers:
+            TrackerSettingsPage(setup: $trackerSetup, settingsWindow: { state.settingsWindow },
+                                clearFailed: forgetFeedback.phase == .failed, clearCache: state.clearCache)
         case .updates: UpdateSettingsPage(updater: state.updater)
         case .privacy: privacyPage
         case .developer: DeveloperSettingsPage(updater: state.updater, log: state.updater.developerLog) { selection = .updates }
