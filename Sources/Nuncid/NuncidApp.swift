@@ -547,6 +547,7 @@ struct SettingsConfirmation {
         accept.hasDestructiveAction = destructive
         accept.keyEquivalent = ""
         alert.window.identifier = Self.sheetID
+        alert.window.sharingType = window.sharingType
         alert.beginSheetModal(for: window) { [weak window] response in
             guard response == .alertSecondButtonReturn, window?.isVisible == true else { return }
             confirm()

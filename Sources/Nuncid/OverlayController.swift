@@ -935,7 +935,7 @@ private struct LookupAction {
         return nil
     }
     var description: String { "\(kind.label) · \(target)" }
-    enum Intent { case review, submit }
+    enum Intent { case review, submit, approved(UUID) }
     let perform: ((UUID, Intent) -> Void)?
     var pending: Bool { perform == nil }
 
@@ -2710,10 +2710,20 @@ private struct OverlayRootView: View {
         clearRetry()
         viewState.retry = LookupAction(target: target, kind: kind) { [weak self] id, intent in
             guard let self, let current = viewState.retry, current.id == id, isVisible,
-                  !requiresPermissionGuide, panel.attachedSheet == nil else { return }
-            if intent == .review {
-                if let choice = current.confirmation { reviewHost(choice, action: current) }
+                  !requiresPermissionGuide else { return }
+            switch intent {
+            case .review:
+                guard panel.attachedSheet == nil, let choice = current.confirmation else { return }
+                reviewHost(choice, action: current)
                 return
+            case .submit:
+                guard panel.attachedSheet == nil else { return }
+            case let .approved(reviewID):
+                // AppKit may still report this sheet as attached in its
+                // completion handler. Trust only the live sheet's own answer.
+                guard hostReviewID == reviewID, current.confirmation != nil else { return }
+                hostReviewID = nil
+                hostSheet = nil
             }
             // Consume only this button. A queued click cannot confirm or
             // retry a later reference even when it has the same number.
@@ -2723,6 +2733,7 @@ private struct OverlayRootView: View {
     }
 
     private weak var hostSheet: NSWindow?
+    private var hostReviewID: UUID?
 
     private func reviewHost(_ choice: GitHubHostConfirmation, action: LookupAction) {
         let address = GitHubAddress(choice, width: 340)
@@ -2736,7 +2747,11 @@ private struct OverlayRootView: View {
         let request = SettingsConfirmation(title: "Look up \(choice.reference) on github.com?",
             message: "No host was specified. Check the full destination before continuing.",
             action: action.kind.label, destructive: false)
-        guard let alert = request.present(on: panel, accessory: field, confirm: action.submit) else { return }
+        let reviewID = UUID()
+        guard let alert = request.present(on: panel, accessory: field, confirm: {
+            action.perform?(action.id, .approved(reviewID))
+        }) else { return }
+        hostReviewID = reviewID
         hostSheet = alert.window
 #if DEBUG
         debugOnHostReview?(alert)
@@ -2744,6 +2759,7 @@ private struct OverlayRootView: View {
     }
 
     func cancelHostReview() -> Bool {
+        hostReviewID = nil
         guard let sheet = hostSheet, sheet.sheetParent === panel else { return false }
         hostSheet = nil
         panel.endSheet(sheet, returnCode: .alertFirstButtonReturn)

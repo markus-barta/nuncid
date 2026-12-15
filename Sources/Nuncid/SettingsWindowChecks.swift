@@ -228,6 +228,7 @@ import SwiftUI
             review()
             guard let alert = presented, await waitForWindow({ alert.window.isVisible }),
                   let parent = alert.window.sheetParent, parent.attachedSheet === alert.window,
+                  alert.window.sharingType == parent.sharingType,
                   let field = alert.accessoryView as? NSTextField, field.window === alert.window, !field.isHiddenOrHasHiddenAncestor,
                   field.stringValue.replacingOccurrences(of: "\n", with: "") == first.destination,
                   field.fittingSize.height <= field.frame.height + 1,
@@ -251,7 +252,7 @@ import SwiftUI
             }
             let expected = test == .approve ? [first.spec] : []
             guard await waitForWindow({ parent.attachedSheet == nil && sent == expected }) else {
-                print("GitHub review completion failed for \(test)")
+                print("GitHub review completion failed for \(test), attached \(parent.attachedSheet != nil), lookups \(sent.count)")
                 return false
             }
             if test == .escape || test == .shortcut {
