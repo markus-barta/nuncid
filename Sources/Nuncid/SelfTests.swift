@@ -564,17 +564,18 @@ private actor ResolverConcurrencyProbe {
         let finished = DispatchSemaphore(value: 0)
         let result = SelfTestAsyncResult()
         Task.detached {
-            let budget = TrackerReadBudget()
-            await budget.configure(1)
+            let budget = TrackerReadBudget { 1 }
             let first = await budget.acquire()
             let waiter = Task { await budget.acquire() }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            let deadline = ContinuousClock.now + .seconds(1)
+            while await budget.queuedForTesting == 0 && ContinuousClock.now < deadline { await Task.yield() }
+            let queued = await budget.queuedForTesting == 1
             waiter.cancel()
             let cancelled = await waiter.value
             await budget.release()
             let next = await budget.acquire()
             await budget.release()
-            result.set(first && !cancelled && next)
+            result.set(first && queued && !cancelled && next)
             finished.signal()
         }
         guard finished.wait(timeout: .now() + 2) == .success, result.get() else {
