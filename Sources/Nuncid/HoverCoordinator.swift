@@ -194,6 +194,8 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func connectNavigation() {
+        // A pending or verified key can remain in the header without a draft.
+        overlay.acceptsEntrySpace = { [weak self] in self?.editState.acceptsSpace == true }
         overlay.onConfirmGitHub = { [weak self] spec in
             guard let self else { return }
             exploration.holdPresentation()
@@ -902,8 +904,15 @@ enum LookupSourceLifecyclePolicy {
             // after deleting the final digit. Blur retires the continuation.
             coordinator.handleInput(.letters("sam"))
             coordinator.commitEditing(automatic: true)
-            guard overlay.debugInput == "SAMPLE-42" else { return ["missing project pause on manual card"] }
+            guard overlay.debugInput == "SAMPLE-42", !overlay.acceptsEntrySpace() else {
+                return ["missing project pause or pending key captured Space"]
+            }
+            coordinator.handleInput(.text("."))
+            coordinator.handleInput(.backspace)
             coordinator.handleInput(.digits("4"))
+            guard overlay.debugInput == "SAMPLE-4", overlay.acceptsEntrySpace() else {
+                return ["a separator lost the project of a pending read"]
+            }
             coordinator.handleInput(.backspace)
             guard overlay.debugVisibleStatus == "Numbers use SAMPLE" else { return ["hint ignored a pending project"] }
             coordinator.handleInput(.digits("7"))
@@ -1116,6 +1125,37 @@ enum LookupSourceLifecyclePolicy {
             coordinator.handleInput(.escape)
         }
         print("Invalid ticket numbers kept their draft and required confirmation after an owner change")
+        for paste in [false, true] {
+            refresh([sand])
+            coordinator.handleInput(.digits("41"))
+            coordinator.handleInput(.submit)
+            guard let pending = coordinator.editTask else { return ["missing pending number before separator"] }
+            refresh([moved])
+            coordinator.handleInput(.text("."))
+            coordinator.handleInput(.hyphen)
+            coordinator.handleInput(.backspace)
+            if paste { coordinator.handleInput(.paste("73")) }
+            else {
+                coordinator.handleInput(.backspace)
+                coordinator.handleInput(.digits("73"))
+                coordinator.handleInput(.submit)
+            }
+            await pending.value
+            guard pending.isCancelled, overlay.debugChoice?.key == "SAND-73", overlay.debugChoice?.options == [.pma],
+                  coordinator.editTask == nil, await reads.sent.isEmpty else {
+                return ["a separator released a pending number’s tracker"]
+            }
+            coordinator.handleInput(.escape)
+        }
+        refresh([ProjectDescriptor(key: "SAND", name: "Sand Hill", aliases: [], tracker: .ppm)])
+        coordinator.handleInput(.letters("sand"))
+        coordinator.handleInput(.text(" "))
+        coordinator.handleInput(.letters("hill"))
+        guard coordinator.editState.projectQuery == "sand hill", coordinator.previewedProject?.key == "SAND",
+              coordinator.previewedProject?.canApplyAutomatically == true, coordinator.editTask != nil else {
+            return ["a multi-word project name became a literal key"]
+        }
+        coordinator.handleInput(.escape)
         for separator in [".", ",", " ", "–", "/"] {
             guard let input = PinnedInputEvent.typed(separator) else { return ["missing typed separator"] }
             refresh([sand])
@@ -2352,7 +2392,9 @@ enum LookupSourceLifecyclePolicy {
         case let .letters(value):
             editState.appendLetters(value)
         case .hyphen:
+            let startsKey = editState.literal == nil
             editState.appendHyphen()
+            if startsKey, editState.literal != nil { previewedNumber = nil }
         case let .text(value):
             editState.appendText(value)
         case .backspace:
@@ -2387,7 +2429,9 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func previewEditing() {
-        if editState.numberBuffer?.isEmpty != false { previewedNumber = nil }
+        // An interrupted pending number still owns the next correction.
+        // Release it on a project search or deleting the last actual digit.
+        if editState.numberBuffer?.isEmpty == true || !editState.projectQuery.isEmpty { previewedNumber = nil }
         editTask?.cancel()
         editTask = nil
         previewedProject = nil

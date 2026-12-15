@@ -1668,6 +1668,7 @@ private struct OverlayRootView: View {
     var onExploreNavigation: ((Int, Bool) -> Bool)?
     var onClose: (() -> Void)?
     var onInput: ((PinnedInputEvent) -> Void)?
+    var acceptsEntrySpace: () -> Bool = { false }
     var onConfirmGitHub: ((CandidateSpec) -> Void)?
     private var readPaste = { NSPasteboard.general.string(forType: .string) ?? "" }
     var onLeaveInput: (() -> Void)?
@@ -1891,10 +1892,10 @@ private struct OverlayRootView: View {
     /// Call the exact closure handed to AppKit. No system events are posted.
     func checkLocalInput(near point: CGPoint) -> [String] {
         guard windowDefaults !== UserDefaults.standard else { return ["input test requires isolated preferences"] }
-        let saved = onInput, originalPaste = readPaste
+        let saved = onInput, originalPaste = readPaste, originalSpace = acceptsEntrySpace
         var reads = 0
         readPaste = { reads += 1; return "SAMPLE-42" }
-        defer { onInput = saved; readPaste = originalPaste; hide() }
+        defer { onInput = saved; readPaste = originalPaste; acceptsEntrySpace = originalSpace; hide() }
         var entries: [String] = []
         onInput = { input in
             switch input {
@@ -1959,11 +1960,16 @@ private struct OverlayRootView: View {
               let chord = key(47, ".", .command), localEvent(chord) === chord, localEvent(next) === next,
               localEvent(space) === space else { return ["text entry swallowed an unrelated key"] }
         setInput("SAND-4")
+        guard localEvent(space) === space else { return ["a pending header intercepted Space"] }
+        replacePinnedResults([TicketLine(key: "SAND-4", state: "open", title: "Test", source: "ppm")])
+        guard debugInput == "SAND-4", localEvent(space) === space else { return ["a finished header intercepted Space"] }
+        acceptsEntrySpace = { true }
         guard localEvent(decimal) == nil, localEvent(mixed) == nil, localEvent(space) == nil,
               entries == expected + [",", "4.2", " "], localEvent(tab) === tab, localEvent(next) === next else {
             return ["a draft filtered out a separator or swallowed navigation"]
         }
         entries.removeLast(3)
+        acceptsEntrySpace = originalSpace
         setInput(nil)
         guard localEvent(otherPaste) === otherPaste, reads == 0 else { return ["another window triggered a paste"] }
         let accepted: [NSEvent.ModifierFlags] = [.command, [.command, .shift], [.command, .option, .shift]]
@@ -2860,7 +2866,7 @@ private struct OverlayRootView: View {
               let input = PinnedInputEvent.typed(characters) else { return event }
         if case .text = input {
             guard viewState.trackerChoice == nil else { return event }
-            if characters == " ", !viewState.entry.draft.active { return event }
+            if characters == " ", !acceptsEntrySpace() { return event }
         }
         onInput?(input)
         return nil

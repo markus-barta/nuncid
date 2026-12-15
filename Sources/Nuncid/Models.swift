@@ -391,6 +391,7 @@ struct PinnedEditState: Equatable {
     private var appliedPrefix = ""
     var canContinueWithHyphen: Bool { !appliedPrefix.isEmpty }
     var hasInput: Bool { literal != nil || numberBuffer != nil || !projectQuery.isEmpty }
+    var acceptsSpace: Bool { literal != nil || numberBuffer?.isEmpty == false || !projectQuery.isEmpty }
 
     var completeKey: (project: String, number: Int)? {
         guard let literal, literal.utf8.count <= 32,
@@ -419,14 +420,23 @@ struct PinnedEditState: Equatable {
 
     mutating func appendText(_ value: String) {
         if literal != nil { literal?.append(value); return }
+        if value == " ", !projectQuery.isEmpty {
+            projectQuery.append(value)
+            return
+        }
         // A malformed number still owns its previewed route. Keep the whole
         // edit there until corrected, including a keypad decimal separator.
         if numberBuffer?.isEmpty == false, value != "-" || hasSeparatedNumber {
             numberBuffer?.append(value)
             return
         }
-        let continuesPrefix = value == "-" && projectQuery.isEmpty
-        let prefix = continuesPrefix ? appliedPrefix + (numberBuffer ?? "") : projectQuery
+        if value != "-", !hasInput {
+            // Correcting a separator that interrupted a pending read must
+            // resume that project, even while the old card is still visible.
+            literal = value
+            return
+        }
+        let prefix = projectQuery.isEmpty ? appliedPrefix + (numberBuffer ?? "") : projectQuery
         clear()
         literal = (prefix.containsOnlyASCII ? prefix.uppercased() : prefix) + value
     }
