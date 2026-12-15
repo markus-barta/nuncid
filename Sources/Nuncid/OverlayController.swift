@@ -370,29 +370,59 @@ struct InspectionWindowDragArea: NSViewRepresentable {
 struct StatusPill: View {
     let state: String
     var compact = false
-    private var style: (color: Color, symbol: String) {
-        switch state.lowercased() {
-        case "done", "accepted", "merged", "closed", "success": return (.green, "checkmark.circle.fill")
-        case "in-progress", "in_progress": return (.blue, "circle.lefthalf.filled")
-        case "open": return (.blue, "circle")
-        case "blocked", "cancelled", "failure", "timed-out", "action-required": return (.red, "exclamationmark.circle.fill")
-        default: return (.secondary, "ellipsis.circle")
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    struct Tone {
+        let tint: NSColor
+        private let ink: NSColor
+
+        func foreground(increased: Bool) -> NSColor { increased ? .labelColor : ink }
+
+        static let positive = Tone(.systemGreen)
+        static let active = Tone(.systemBlue)
+        static let negative = Tone(.systemRed)
+        static let other = Tone(.secondaryLabelColor)
+
+        // Keep the system tint on the capsule. Resolve the small print and
+        // symbols against the view's appearance, even in a forced preview.
+        private init(_ tint: NSColor) {
+            self.tint = tint
+            ink = tint == .secondaryLabelColor ? .labelColor : NSColor(name: nil) { appearance in
+                var color = NSColor.labelColor
+                appearance.performAsCurrentDrawingAppearance {
+                    let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                    color = tint.blended(withFraction: dark ? 0.60 : 0.68, of: dark ? .white : .black) ?? color
+                }
+                return color
+            }
         }
     }
+
+    private var style: (tone: Tone, symbol: String) {
+        switch state.lowercased() {
+        case "done", "accepted", "merged", "closed", "success": return (.positive, "checkmark.circle.fill")
+        case "in-progress", "in_progress": return (.active, "circle.lefthalf.filled")
+        case "open": return (.active, "circle")
+        case "blocked", "cancelled", "failure", "timed-out", "action-required": return (.negative, "exclamationmark.circle.fill")
+        default: return (.other, "ellipsis.circle")
+        }
+    }
+
     var body: some View {
-        let (color, symbol) = style
+        let (tone, symbol) = style
+        let ink = Color(nsColor: tone.foreground(increased: contrast == .increased))
         let name = (state.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "unknown" : state)
             .replacingOccurrences(of: "_", with: " ")
         ViewThatFits(in: .horizontal) {
             if compact {
-                Text(name).font(.caption2).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                Text(name).font(.caption2).foregroundStyle(.primary).lineLimit(1).fixedSize()
             } else {
                 Text(name.uppercased())
-                    .font(.caption2.weight(.bold)).foregroundStyle(color)
-                    .padding(.horizontal, 7).padding(.vertical, 4).background(color.opacity(0.12), in: Capsule())
+                    .font(.caption2.weight(.bold)).foregroundStyle(ink)
+                    .padding(.horizontal, 7).padding(.vertical, 4).background(Color(nsColor: tone.tint).opacity(0.12), in: Capsule())
                     .fixedSize()
             }
-            Image(systemName: symbol).font(.system(size: 10)).foregroundStyle(color)
+            Image(systemName: symbol).font(.system(size: 10)).foregroundStyle(ink)
                 .fixedSize().help(name).accessibilityLabel(name)
         }
     }

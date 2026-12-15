@@ -625,6 +625,35 @@ private actor ResolverConcurrencyProbe {
         }
     }
 
+    private static func verifyStatusLabels() {
+        // Test the actual label and its 12% capsule tint on muted surfaces
+        // in both appearances. A bright symbol on white may need more contrast.
+        func luminance(_ color: NSColor, opacity: CGFloat, over gray: CGFloat) -> CGFloat {
+            let rgb = color.usingColorSpace(.sRGB)!
+            let alpha = rgb.alphaComponent * opacity
+            func linear(_ channel: CGFloat) -> CGFloat {
+                let v = channel * alpha + gray * (1 - alpha)
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+        }
+        for dark in [false, true] {
+            NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                let surface: CGFloat = dark ? 0.30 : 0.72
+                for tone in [StatusPill.Tone.positive, .active, .negative, .other] {
+                    let normal = tone.foreground(increased: false)
+                    let label = luminance(normal, opacity: 1, over: surface)
+                    let fill = luminance(tone.tint, opacity: 0.12, over: surface)
+                    let ratio = (max(label, fill) + 0.05) / (min(label, fill) + 0.05)
+                    guard ratio >= 4.5, (label > fill) == dark, tone.foreground(increased: true) == .labelColor else {
+                        fputs("self-test failed: status foreground contrast\n", stderr); exit(1)
+                    }
+                }
+            }
+        }
+        print("Status labels contrasted with each tint and respected increased contrast")
+    }
+
     private static func verifySettingsInstructions() {
         for dark in [false, true] {
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
@@ -718,6 +747,7 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: tracker directory: \(directoryFailures.joined(separator: "; "))\n", stderr); exit(1)
         }
         verifyMenuBarIconPresentation()
+        verifyStatusLabels()
         verifySettingsInstructions()
         verifyMenuBarTargetSelection()
         verifyExploration()
