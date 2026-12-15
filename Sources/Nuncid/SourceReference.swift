@@ -66,9 +66,53 @@ extension EnvironmentValues {
     }
 }
 
+/// Keep the spelling used for lookup. Only a verified GitHub target may
+/// contribute a repository name. Browser endpoints never belong in the label.
+struct SourceCaption {
+    let badge: String
+    let record: String
+
+    init(_ line: TicketLine) {
+        if line.source == "gh" {
+            if let repo = line.verifiedRepository {
+                badge = repo
+                record = "\(line.key) in \(repo) on GitHub"
+            } else {
+                badge = "GitHub"
+                record = "\(line.key) on GitHub"
+            }
+        } else {
+            badge = Tracker(rawValue: line.source)?.rawValue ?? "Tracker"
+            record = "\(line.key) on \(badge)"
+        }
+    }
+
+    func label(linked: Bool) -> String { linked ? "Open \(record)" : record }
+
+    func help(for target: SourceReference) -> String {
+        if target.destination == nil { return "\(record). Control-click to copy the ticket key." }
+        let options = target.line.source == "gh" ? "the link" : "the ticket key or link"
+        return "Open \(record). Control-click to copy \(options)."
+    }
+}
+
+struct SourceBadge: View {
+    let caption: SourceCaption
+    var body: some View {
+        let label = Text(caption.badge).font(.caption2.weight(.semibold))
+        ViewThatFits(in: .horizontal) {
+            label.frame(maxWidth: 90).fixedSize(horizontal: true, vertical: false)
+            label.frame(minWidth: 32)
+        }
+        .lineLimit(1).truncationMode(.middle)
+        .accessibilityLabel(caption.record)
+    }
+}
+
 private struct CopyMenu: ViewModifier {
     @ObservedObject var copy: ReferenceCopy
     let target: SourceReference
+    let caption: SourceCaption
     let bodyScale: CGFloat
     @State private var feedback: String?
     @State private var generation = 0
@@ -97,19 +141,13 @@ private struct CopyMenu: ViewModifier {
         return feedback
     }
 
-    private var help: String {
-        if target.destination == nil { return "Control-click to copy the ticket key" }
-        let options = target.line.source == "gh" ? "the link" : "the ticket key or link"
-        return "Open \(target.line.source.uppercased()) record. Control-click to copy \(options)."
-    }
-
     @ViewBuilder func body(content: Content) -> some View {
         if copy.editing {
-            content
+            content.help(caption.label(linked: target.destination != nil))
         } else {
             content
+                .help(caption.help(for: target))
                 .opacity(notice == nil ? 1 : 0.01)
-                .help(help)
                 .contextMenu { commands }
                 .accessibilityActions { commands }
                 .overlay(alignment: .trailing) {
@@ -117,8 +155,9 @@ private struct CopyMenu: ViewModifier {
                         // This overlay has no layout cost. Keep the receipt readable
                         // when the rest of the ticket is scaled down to fit.
                         let scale = min(1, max(0.1, bodyScale))
-                        Text(notice).font(.system(size: 11 / scale, weight: .semibold))
-                            .fixedSize().padding(.horizontal, 5 / scale).padding(.vertical, 2 / scale)
+                        Text(notice).font(.system(size: 11 / scale, weight: .semibold).width(.condensed))
+                            .fixedSize().padding(.horizontal, 4 / scale).padding(.vertical, 2 / scale)
+                            .frame(minWidth: 44 / scale)
                             .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
                             .measureForCardProbe("copyNotice")
                             .allowsHitTesting(false)
@@ -143,39 +182,37 @@ struct SourceDestinationLink: View {
     @State private var hovering = false
 
     var body: some View {
+        let caption = SourceCaption(line)
         if let copy, let target = SourceReference(line) {
-            label(target.destination).modifier(CopyMenu(copy: copy, target: target, bodyScale: bodyScale))
+            label(caption, url: target.destination)
+                .modifier(CopyMenu(copy: copy, target: target, caption: caption, bodyScale: bodyScale))
         } else {
-            label(line.destinationURL)
+            let url = line.destinationURL
+            label(caption, url: url).help(caption.label(linked: url != nil))
         }
     }
 
-    @ViewBuilder private func label(_ url: URL?) -> some View {
+    @ViewBuilder private func label(_ caption: SourceCaption, url: URL?) -> some View {
         if let destination = url {
-            Link(destination: destination) { linkedLabel }
-                .buttonStyle(.plain)
-                .help("Open \(line.source.uppercased()) record")
-                .accessibilityLabel("Open \(line.key) in \(line.source.uppercased())")
-                .onHover { hovering = $0 }
+            Link(destination: destination) {
+                HStack(spacing: 3) {
+                    SourceBadge(caption: caption)
+                    Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .bold))
+                }
+                .foregroundStyle(hovering ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 3)
+                .background(Color.accentColor.opacity(hovering ? 0.12 : 0.001), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(caption.label(linked: true))
+            .onHover { hovering = $0 }
         } else {
-            Text(line.source.uppercased())
-                .font(.caption2.weight(.semibold))
+            SourceBadge(caption: caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 3)
         }
-    }
-
-    private var linkedLabel: some View {
-        HStack(spacing: 3) {
-            Text(line.source.uppercased())
-            Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .bold))
-        }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(hovering ? Color.accentColor : Color.secondary)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 3)
-        .background(Color.accentColor.opacity(hovering ? 0.12 : 0.001), in: Capsule())
-        .contentShape(Capsule())
     }
 }

@@ -320,6 +320,23 @@ jobs:
               layout(f"long-dark-{zoom}", zoom, "--overlay-layout-dark-probe", "--overlay-long-keys-probe")
               for mode in ("light", "dark"):
                   flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
+                  for variant in ("case", "repo", "long"):
+                      name = f"source-{variant}-{mode}-{zoom}"
+                      args = ["--overlay-source-probe", variant, *flags]
+                      card = layout(name, zoom, *args)
+                      compare(three, card, ("close", "navigation", "pin", "zoom"))
+                      key, _, length, _ = card["resultKey"]
+                      state, _, size, _ = card["resultState"]
+                      x, _, width, _ = card["source"]
+                      px, _, pw, _ = card["primary"]
+                      if (key < px or key + length > state or state + size > x or x + width > px + pw + 0.5
+                              or size < 6 or width < 24 or (variant == "long" and length < 186)):
+                          raise SystemExit(f"Overlapping source or clipped key in {name}: {card}")
+                      if variant == "long" and mode == "dark":
+                          feedback = layout(f"{name}-copy", zoom, "--overlay-copy-failure-probe", *args)
+                          compare(card, feedback, ("resultKey", "resultState", "source"))
+                          if feedback["copyNotice"][0] < state + size:
+                              raise SystemExit(f"Copy feedback covers the state in {name}")
                   github = layout(f"github-guidance-{mode}-{zoom}", zoom, "--overlay-github-guidance-probe", *flags)
                   compare(three, github, ("close", "navigation", "pin", "zoom"))
                   if github["guidance"][1] < github["source"][1] + github["source"][3] - 0.5:
@@ -381,6 +398,15 @@ jobs:
                       _, top, _, height = invalid[row]
                       if top + 0.5 < edge < top + height - 0.5:
                           raise SystemExit(f"Input guidance cuts through {row} in {mode} at {zoom}%: {invalid}")
+          for mode in ("light", "dark"):
+              flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
+              rail = layout(f"source-rail-{mode}-100", "100", "--overlay-source-probe", "rail",
+                            "--overlay-rail-probe", *flags)
+              for position in (2, 3):
+                  x, _, width, _ = rail[f"neighborSource{position}"]
+                  left, _, size, _ = rail[f"neighborState{position}"]
+                  if width < 50 or x + width > left or size < 90 or left + size > 480:
+                      raise SystemExit(f"Neighbor source or status lost in {mode}: {rail}")
           threshold = layout("neighbors-90", "90")
           if "summary" not in threshold or "summary" in three:
               raise SystemExit("Expected the compact layout to switch between 90 and 100 percent")

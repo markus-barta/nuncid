@@ -1032,6 +1032,38 @@ struct SettingsConfirmation {
                     } else if state == "retrying" {
                         overlay.retryStarted("LONGPROJECT1-123456789")
                     }
+                } else if let i = CommandLine.arguments.firstIndex(of: "--overlay-source-probe"),
+                          CommandLine.arguments.indices.contains(i + 1) {
+                    let variant = CommandLine.arguments[i + 1]
+                    if variant == "rail" {
+                        overlay.replacePinnedResults(["blue/first", "red/repository", "green/repository"].map {
+                            TicketLine(key: "Run 42", state: "action-required",
+                                       title: "Check the latest build before merging this change", source: "gh",
+                                       metadata: $0, destination: "https://github.com/\($0)/actions/runs/42",
+                                       identity: "run:\($0):42")
+                        })
+                    } else if variant == "repo" || variant == "run" {
+                        overlay.replacePinnedResults(["blue/widget", "red/widget", "blue/project"].map { repo in
+                            if variant == "run" {
+                                return TicketLine(key: "Run 42", state: "success", title: "Check the latest build", source: "gh",
+                                                  metadata: repo, destination: "https://github.com/\(repo)/actions/runs/42",
+                                                  identity: "run:\(repo):42")
+                            }
+                            return TicketLine(key: "#42", state: "review", title: "Check the latest build", source: "gh",
+                                       metadata: repo, identity: "pr:\(repo):42")
+                        })
+                    } else {
+                        let profiles = variant == "long" ? [String(repeating: "W", count: 64)]
+                            : variant == "none" ? ["None"] : ["acme", "ACME", "Acme"]
+                        let connections = profiles.map {
+                            TrackerConnection.validated(name: $0, endpoints: variant == "none" ? [] : ["https://example.invalid"])!
+                        }
+                        TrackerDirectory.shared.replace(connections: connections, projects: [], persist: false)
+                        overlay.replacePinnedResults(profiles.map {
+                            TicketLine(key: variant == "long" ? "LONGPROJECT1-9223372036854775807" : "TEST-42",
+                                       state: "in-progress", title: "Check the latest build", source: $0)
+                        })
+                    }
                 } else if CommandLine.arguments.contains("--overlay-first-probe") {
                     overlay.replacePinnedResults(Array(lines.prefix(1)))
                 } else if CommandLine.arguments.contains("--overlay-long-keys-probe") {
