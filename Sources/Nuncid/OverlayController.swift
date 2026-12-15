@@ -2571,6 +2571,7 @@ private struct OverlayRootView: View {
         hide()
         return polling() ? ["hidden overlay kept scroll feedback armed"] : []
     }
+    var debugSharingType: NSWindow.SharingType { panel.sharingType }
     var debugOpacity: CGFloat { panel.alphaValue }
     var debugScrollPresentation: [String: Any] {
         ["target": requestedScrollOpacity, "pointerInside": containsPointer,

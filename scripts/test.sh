@@ -25,7 +25,8 @@ trap 'rm -rf "$task_tmp_dir"' EXIT
   # Fail before app setup. The invalid display also blocks the old probe paths.
   NUNCID_PROBE_DISPLAY_ID=invalid python3 - "$repo_dir/.build/debug/Nuncid" <<'CHECK'
 import subprocess, sys
-for args in (["--ocr-probe"], ["--resolve-probe"], ["--resolve-probe", "SAMPLE-42"]):
+for args in (["--ocr-probe"], ["--resolve-probe"], ["--resolve-probe", "SAMPLE-42"],
+             ["--capture-live"], ["--self-test", "--capture-live"]):
     result = subprocess.run([sys.argv[1], *args], capture_output=True, timeout=10)
     if (result.returncode != 64 or result.stdout or
             result.stderr != b"Live content probes were retired. Use --self-test with synthetic data.\n"):

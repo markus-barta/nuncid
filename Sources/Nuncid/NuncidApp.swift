@@ -2116,7 +2116,7 @@ private struct AboutView: View {
 #if DEBUG
         // Old scripts must neither expose local content nor start the app.
         if CommandLine.arguments.dropFirst().contains(where: {
-            $0 == "--ocr-probe" || $0 == "--resolve-probe"
+            $0 == "--ocr-probe" || $0 == "--resolve-probe" || $0 == "--capture-live"
         }) {
             fputs("Live content probes were retired. Use --self-test with synthetic data.\n", stderr)
             Darwin.exit(64)

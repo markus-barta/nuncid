@@ -90,9 +90,6 @@ private final class ExplorationMarkerView: NSView {
         panel.isOpaque = false; panel.backgroundColor = .clear
         panel.hasShadow = false; panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false; panel.sharingType = .none
-#if DEBUG
-        if CommandLine.arguments.contains("--capture-live") { panel.sharingType = .readOnly }
-#endif
         view.appearancePreferences = MarkerAppearancePreferences.load()
         panel.contentView = view
     }
@@ -943,8 +940,9 @@ private final class ExplorationMarkerView: NSView {
                 return outcome == .failed ? nil : Data(#"[{"key":"LATER"}]"#.utf8)
             }
             let session = ExplorationSession(ocr: ScreenOCR(), resolver: TicketResolver(lookupForTesting: { _ in nil }),
-                                             planner: TicketEvidencePlanner(), overlay: OverlayController(allowsCapture: false),
+                                             planner: TicketEvidencePlanner(), overlay: OverlayController(),
                                              screen: ScreenSession(probe: { true }))
+            if session.overlay.debugSharingType != .none { failures.append("a normal inspection card enabled preview sharing") }
             session.isActive = true; session.automaticEnabled = true
             session.screen.set(.locked, active: true)
             let paused = TrackerDiscovery(directory: isolated) { tracker in
@@ -1573,6 +1571,9 @@ private final class ExplorationMarkerView: NSView {
             failures.append("multiple displays retain separate markers but share duplicate ticket lookups and navigation")
         }
         let panels = Array(session.markerSurfaces.values)
+        if overlay.debugSharingType != .readOnly || panels.contains(where: { $0.panel.sharingType != .none }) {
+            failures.append("preview sharing must stay on the synthetic card and off its markers")
+        }
         if panels.contains(where: { NSApp.window(withWindowNumber: $0.panel.windowNumber)?.ignoresMouseEvents != true }) {
             failures.append("a marker must remain identifiable as transparent during screen discovery")
         }

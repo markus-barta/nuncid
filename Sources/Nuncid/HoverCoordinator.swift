@@ -166,11 +166,7 @@ enum LookupSourceLifecyclePolicy {
         activity = appState.menuActivity
         self.appState = appState
         resolver = TicketResolver()
-#if DEBUG
-        overlay = OverlayController(allowsCapture: CommandLine.arguments.contains("--capture-live"))
-#else
         overlay = OverlayController()
-#endif
         overlay.configurePermissionGuide(appState.permissionFlow)
         overlay.onClose = { [weak self] in self?.closePinned() }
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
