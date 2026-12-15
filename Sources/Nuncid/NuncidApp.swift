@@ -1772,7 +1772,7 @@ struct SettingsView: View {
                 Text("During exploration all visible IDs stay marked, with the selected source emphasized. Source scrolling refreshes their positions without discarding the card.").font(.caption).settingsInstruction()
             }
             HStack {
-                Text("Drag the top handle or any edge. Zoom controls appear while the pointer is inside, and the card fits the window without a scrollbar.").font(.caption).settingsInstruction()
+                Text("Drag the detection label or the space beside it to move the card. Drag an edge to resize. Hover to reveal zoom controls.").font(.caption).settingsInstruction()
                 Spacer()
                 Button("Restore Shortcut Default") {
                     guard !HotKey.pin.conflicts(with: state.inspectHotKey) else {
