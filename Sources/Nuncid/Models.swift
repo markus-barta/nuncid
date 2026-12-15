@@ -228,7 +228,7 @@ struct ResolutionContext: Equatable, Sendable {
 
     static func load(defaults: UserDefaults = .standard) -> ResolutionContext {
         ResolutionContext(
-            lastSeenTracker: Tracker(rawValue: defaults.string(forKey: "lastSeenTracker") ?? "ppm") ?? .ppm,
+            lastSeenTracker: recordedTracker(defaults: defaults) ?? .ppm,
             ppmProject: defaults.string(forKey: "lastPPMProject"),
             pmaProject: defaults.string(forKey: "lastPMAProject"),
             additionalProjects: defaults.dictionary(forKey: "lastAdditionalProjects") as? [String: String] ?? [:]
@@ -243,10 +243,12 @@ struct ResolutionContext: Equatable, Sendable {
         return additionalProjects[tracker.rawValue]
     }
 
-    /// The pin already records the project. Keep the legacy project
-    /// fields readable for compatibility, but never extend that history.
-    static func recordConfirmedTracker(_ tracker: Tracker, defaults: UserDefaults) {
-        defaults.set(tracker.rawValue, forKey: "lastSeenTracker")
+    // A legacy tracker name can belong to a different ticket. It remains
+    // readable as a preference but cannot authorize a saved number.
+    static func recordedTracker(defaults: UserDefaults) -> Tracker? {
+        let value = defaults.dictionary(forKey: "lastSeenTracker")?["tracker"] as? String
+            ?? defaults.string(forKey: "lastSeenTracker")
+        return value.flatMap(Tracker.init(rawValue:))
     }
 }
 
@@ -263,7 +265,22 @@ struct PinnedTicketContext: Equatable, Sendable {
         return PinnedTicketContext(project: project.uppercased(), number: number.flatMap { $0 > 0 ? $0 : nil })
     }
 
-    func persist(defaults: UserDefaults = .standard) {
+    func verifiedTracker(defaults: UserDefaults) -> Tracker? {
+        guard let number, let saved = defaults.dictionary(forKey: "lastSeenTracker") as? [String: String],
+              saved["ticket"] == "\(project)-\(number)", let tracker = saved["tracker"] else { return nil }
+        return Tracker(rawValue: tracker)
+    }
+
+    func persist(defaults: UserDefaults = .standard, verifiedBy tracker: Tracker? = nil) {
+        // Keep one binding in the existing slot. Older versions of Forget
+        // clear it too. A project alone never retains the old ticket key.
+        if let tracker, let number {
+            defaults.set(["ticket": "\(project)-\(number)", "tracker": tracker.rawValue], forKey: "lastSeenTracker")
+        } else if let last = ResolutionContext.recordedTracker(defaults: defaults) {
+            defaults.set(last.rawValue, forKey: "lastSeenTracker")
+        } else {
+            defaults.removeObject(forKey: "lastSeenTracker")
+        }
         defaults.set(project, forKey: "pinnedProject")
         if let number { defaults.set(number, forKey: "pinnedNumber") }
         else { defaults.removeObject(forKey: "pinnedNumber") }
