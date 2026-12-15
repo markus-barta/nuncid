@@ -146,7 +146,13 @@ enum LookupSourceLifecyclePolicy {
     private var needsLaunchRefresh = true
     private let entryDefaults: UserDefaults
     private let activity: InspectionActivity
-    private var editState = PinnedEditState()
+    private var editState = PinnedEditState() {
+        didSet {
+            // Deleting the last digit can reveal a pending project. Losing
+            // focus can discard it without changing the visible draft.
+            if editState.appliedProject != oldValue.appliedProject { overlay.refreshManualEntry() }
+        }
+    }
     private var editTask: Task<Void, Never>?
     private var previewedProject: TrackerDirectory.ProjectPreview?
     private var entryPause: @MainActor (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
@@ -188,13 +194,14 @@ enum LookupSourceLifecyclePolicy {
 
     private func connectNavigation() {
         overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
-        overlay.manualEntryNavigation = { [weak self] in
-            guard let self else { return .none }
+        overlay.manualEntryState = { [weak self] in
+            guard let self else { return (.none, nil) }
+            let context = overlay.hasGitHubDraft ? nil : currentContext
+            let project = overlay.hasGitHubDraft ? nil : projectForNumber(in: context)
             // Even with detection off, a suspended scan keeps its results.
-            if exploration.isActive { return .all }
-            guard !overlay.hasGitHubDraft, PinnedTicketContext.load(defaults: entryDefaults)?.number != nil,
-                  !ProjectDescriptor.selectable.isEmpty else { return .none }
-            return .projects
+            if exploration.isActive { return (.all, project) }
+            guard context?.number != nil, !ProjectDescriptor.selectable.isEmpty else { return (.none, project) }
+            return (.projects, project)
         }
         exploration.onStateChange = { [weak self] _, found, activity in
             self?.publishDetectionState(found: found, activity: activity)
@@ -232,6 +239,10 @@ enum LookupSourceLifecyclePolicy {
 
     func captureManualLookup(to url: URL) {
         guard overlay.debugOnProbeDisplay, overlay.isActive, !overlay.debugPermissionGuideVisible else { Darwin.exit(1) }
+        if CommandLine.arguments.contains("-pinnedProject") {
+            guard let project = projectForNumber(in: currentContext),
+                  overlay.debugVisibleStatus == "Numbers use \(project)" else { Darwin.exit(1) }
+        }
         overlay.captureProbe(to: url)
     }
 #endif
@@ -689,6 +700,7 @@ enum LookupSourceLifecyclePolicy {
         let saved = (directory.connections, directory.projects)
         defer { directory.replace(connections: saved.0, projects: saved.1, persist: false) }
         let owners = [Tracker.ppm, .pma].map { ProjectDescriptor(key: "SHARED", name: "Synthetic", aliases: [], tracker: $0) }
+            + [ProjectDescriptor(key: "SAMPLE", name: "Sample", aliases: [], tracker: .ppm)]
         directory.replace(connections: TrackerConnection.defaults, projects: owners, persist: false)
         actor Reads {
             var sent: [CandidateSpec] = []
@@ -715,6 +727,7 @@ enum LookupSourceLifecyclePolicy {
             defer { overlay.hide() }
             let captures = LookupSourceSnapshot.captureCount
             coordinator.performManualLookup()
+            guard overlay.debugVisibleStatus == "Look up a ticket" else { return ["invented a saved project"] }
             guard overlay.debugOnProbeDisplay, overlay.isSticky, overlay.isActive,
                   !overlay.debugPermissionGuideVisible, !coordinator.detection.enabled,
                   !coordinator.exploration.isActive, !coordinator.hasActiveTimers,
@@ -766,19 +779,55 @@ enum LookupSourceLifecyclePolicy {
                   overlay.debugInput == nil, !coordinator.detection.enabled else {
                 return ["manual lookup did not reopen cleanly"]
             }
+            guard overlay.debugVisibleStatus == "Numbers use SHARED" else { return ["manual card hid its saved project"] }
+            // Let the main-run-loop observer deliver each actual defaults change.
+            func changedProject(_ project: String?) async {
+                defaults.set(project, forKey: "pinnedProject")
+                await withCheckedContinuation { done in RunLoop.main.perform { done.resume() } }
+            }
+            let frame = overlay.debugTrackerFrame, priorWrites = pinWrites
+            await changedProject("wwwwwwwwwwww")
+            guard overlay.debugVisibleStatus == "Numbers use WWWWWWWWWWWW",
+                  coordinator.currentContext?.project == "WWWWWWWWWWWW" else { return ["manual project hint became stale"] }
+            await changedProject(nil)
+            guard overlay.debugVisibleStatus == "Look up a ticket", overlay.debugNavigation == .none else {
+                return ["manual card still showed the removed project"]
+            }
+            await changedProject("SHARED")
+            guard overlay.debugVisibleStatus == "Numbers use SHARED", overlay.debugTrackerFrame == frame,
+                  await reads.sent.count == 1, pinWrites == priorWrites, pasteReads == 0 else {
+                return ["manual project refresh moved the card or performed work"]
+            }
+            // A pending project takes precedence over the saved pin, even
+            // after deleting the final digit. Blur retires the continuation.
+            coordinator.handleInput(.letters("sam"))
+            coordinator.commitEditing(automatic: true)
+            guard overlay.debugInput == "SAMPLE-42" else { return ["missing project pause on manual card"] }
+            coordinator.handleInput(.digits("4"))
+            coordinator.handleInput(.backspace)
+            guard overlay.debugVisibleStatus == "Numbers use SAMPLE" else { return ["hint ignored a pending project"] }
+            coordinator.handleInput(.digits("7"))
+            guard overlay.debugInput == "SAMPLE-7" else { return ["number disagreed with the manual project hint"] }
+            coordinator.handleInput(.backspace)
+            coordinator.leaveInput()
+            guard overlay.debugVisibleStatus == "Numbers use SHARED", await reads.sent.count == 1 else {
+                return ["manual card kept a retired project or sent an interrupted number"]
+            }
+            coordinator.handleInput(.escape)
             let projectAction = overlay.onCycleProject
             var projectSteps = 0
             overlay.onCycleProject = { _ in projectSteps += 1 }
             coordinator.handleInput(.letters("sh"))
             guard overlay.debugNavigation == .projects, overlay.debugNavigationInputs(),
-                  projectSteps == 2, overlay.debugInput != nil else {
+                  projectSteps == 2, overlay.debugInput != nil, overlay.debugVisibleStatus != "Numbers use SHARED" else {
                 return ["saved number must allow project steps and ignore result steps"]
             }
             overlay.onCycleProject = projectAction
             coordinator.handleInput(.escape)
             coordinator.handleInput(.paste("https://github.com/example/demo/pull/42"))
             guard let github = coordinator.editTask, overlay.debugNavigation == .none,
-                  overlay.debugNavigationInputs(), !github.isCancelled, overlay.hasGitHubDraft else {
+                  overlay.debugNavigationInputs(), !github.isCancelled, overlay.hasGitHubDraft,
+                  overlay.debugVisibleStatus != "Numbers use SHARED" else {
                 return ["a saved ticket allowed project navigation during a GitHub read"]
             }
             coordinator.resetEditing() // Cancel before dispatch.
@@ -796,7 +845,7 @@ enum LookupSourceLifecyclePolicy {
                 coordinator.performPinCommand() // No app state in this fixture, so no system prompt.
                 guard overlay.debugPermissionGuideVisible else { return ["missing pin access guide"] }
                 coordinator.performManualLookup()
-                guard !overlay.debugPermissionGuideVisible, overlay.debugVisibleStatus == "Look up a ticket",
+                guard !overlay.debugPermissionGuideVisible, overlay.debugVisibleStatus == "Numbers use SHARED",
                       overlay.isActive, flow.needsGuidance, !coordinator.detection.enabled,
                       pasteReads == 0, await reads.sent.count == 1 else {
                     return ["manual lookup retained an access warning or started an extra read"]
@@ -1806,7 +1855,7 @@ enum LookupSourceLifecyclePolicy {
     func performManualLookup() {
         // A menu may be kept open while a global shortcut toggles detection.
         guard !detection.enabled else { return }
-        overlay.openManualLookup()
+        overlay.openManualLookup(defaults: entryDefaults)
     }
 
     func performPinCommand() {
@@ -2038,6 +2087,10 @@ enum LookupSourceLifecyclePolicy {
         previewEditing()
     }
 
+    private func projectForNumber(in context: @autoclosure () -> PinnedTicketContext?) -> String? {
+        editState.appliedProject ?? context()?.project
+    }
+
     private func previewEditing() {
         editTask?.cancel()
         editTask = nil
@@ -2061,7 +2114,7 @@ enum LookupSourceLifecyclePolicy {
             // The first digit may cancel a GitHub read. Don't route the
             // remaining digits of the same entry to the card underneath.
             guard !overlay.showingGitHubGuidance,
-                  let project = editState.appliedProject ?? currentContext?.project else {
+                  let project = projectForNumber(in: currentContext) else {
                 let guidance = missingProjectGuidance
                 resetEditing()
                 showGuidance(guidance)
@@ -2133,7 +2186,7 @@ enum LookupSourceLifecyclePolicy {
             return
         }
         guard let numberBuffer = editState.numberBuffer, let number = Int(numberBuffer), number > 0 else { return }
-        guard let project = editState.appliedProject ?? currentContext?.project else {
+        guard let project = projectForNumber(in: currentContext) else {
             let guidance = missingProjectGuidance
             resetEditing()
             showGuidance(guidance)

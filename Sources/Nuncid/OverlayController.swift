@@ -1491,6 +1491,7 @@ struct AppearanceCardPreview: View {
     @Published var focused = false
     @Published var statusText: String?
     @Published var readStatus: String?
+    @Published var manualProject: String?
 
     let entry = OverlayEntry()
     let referenceCopy = ReferenceCopy()
@@ -1498,6 +1499,9 @@ struct AppearanceCardPreview: View {
 
     private func status(for draft: OverlayEntry.Draft) -> String? {
         if let retry, retry.pending { return "Checking \(retry.target)…" }
+        if let manualProject, !draft.active, guidance == nil, trackerChoice == nil, retry == nil {
+            return "Numbers use \(manualProject)"
+        }
         guard detectionEnabled, !sticky, !permissionRequired, lines.isEmpty,
               !draft.active, statusText?.hasPrefix("Detection on") == true
         else { return statusText }
@@ -1575,7 +1579,7 @@ private struct OverlayRootView: View {
 }
 
 @MainActor final class OverlayController: NSObject, NSWindowDelegate {
-    var manualEntryNavigation: () -> InspectionNavigation = { .none }
+    var manualEntryState: () -> (navigation: InspectionNavigation, project: String?) = { (.none, nil) }
     var onCycleProject: ((Int) -> Void)?
     var onExploreNavigation: ((Int, Bool) -> Bool)?
     var onClose: (() -> Void)?
@@ -1594,7 +1598,19 @@ private struct OverlayRootView: View {
     private var projectsObserver: AnyCancellable?
     // A manual card needs no pixels. This only changes which view is shown.
     // Permission and detection remain owned by the normal capture path.
-    private var manualLookup = false
+    private var manualLookup: Bool { manualDefaults != nil }
+    private var manualDefaults: UserDefaults? {
+        didSet {
+            guard manualDefaults !== oldValue else { return }
+            // Only observe the saved context during an intentional manual session.
+            manualObserver = manualDefaults.map { defaults in
+                NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)
+                    .receive(on: RunLoop.main)
+                    .sink { [weak self] _ in self?.syncNavigation() }
+            }
+        }
+    }
+    private var manualObserver: AnyCancellable?
     private var requiresPermissionGuide: Bool { !manualLookup && viewState.permissionFlow?.needsGuidance == true }
 
     func configurePermissionGuide(_ flow: ScreenRecordingPermissionFlow) {
@@ -2199,7 +2215,7 @@ private struct OverlayRootView: View {
     func setDetectionEnabled(_ enabled: Bool) {
         if viewState.detectionEnabled != enabled { viewState.detectionEnabled = enabled }
         if enabled, manualLookup {
-            manualLookup = false
+            manualDefaults = nil
             if isVisible { renderInspection() }
         }
     }
@@ -2261,16 +2277,27 @@ private struct OverlayRootView: View {
 
     // Keep the controls, help and event handlers in agreement. A manual
     // card reopened over results or a miss retains its usual navigation.
-    private func syncNavigation() {
-        let empty = manualLookup && displayedLines.isEmpty && missedIssue == nil && !hasGitHubEntry
-        let navigation = empty ? manualEntryNavigation() : .all
-        if viewState.navigation != navigation { viewState.navigation = navigation }
+    func refreshManualEntry() {
+        if manualLookup { syncNavigation() }
     }
 
-    func openManualLookup() {
+    private func syncNavigation() {
+        let empty = manualLookup && displayedLines.isEmpty && missedIssue == nil && !hasGitHubEntry
+        let entry = empty ? manualEntryState() : nil
+        let navigation = entry?.navigation ?? .all
+        if viewState.navigation != navigation { viewState.navigation = navigation }
+
+        // Reuse the status line and its full accessibility label and tooltip.
+        // Never replace a loading message, a failed request or a GitHub result.
+        let prompt = statusText == nil || statusText == "Look up a ticket" || statusText == "Ready for a ticket number"
+        let project = prompt ? entry?.project : nil
+        if viewState.manualProject != project { viewState.manualProject = project }
+    }
+
+    func openManualLookup(defaults: UserDefaults) {
         guard !viewState.detectionEnabled, !isVisible || isSticky else { return }
         let wasGuide = requiresPermissionGuide
-        manualLookup = true
+        manualDefaults = defaults
         if isVisible {
             // Refocus instead of rebuilding a draft, pending choice or result.
             if wasGuide { renderInspection() } else { syncNavigation() }
@@ -2306,7 +2333,7 @@ private struct OverlayRootView: View {
     func unpin() {
         guard panel.isVisible, isSticky else { return }
         isSticky = false
-        manualLookup = false
+        manualDefaults = nil
         dismissMiss()
         viewState.updateEntry()
         syncViewState()
@@ -2473,7 +2500,7 @@ private struct OverlayRootView: View {
     }
     func hide() {
         hasGitHubEntry = false
-        manualLookup = false
+        manualDefaults = nil
         heldSubmitKeys.removeAll()
         cancelTrackerChoice()
         resetResultInteraction()

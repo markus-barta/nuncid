@@ -166,6 +166,14 @@ jobs:
                   manual = json.loads((output / f"{name}.json").read_text())
                   check_status(name, manual, zoom)
                   compare(empty, manual, ("close", "navigation", "pin", "zoom"))
+                  name = f"saved-project-{mode}-{zoom}"
+                  preview(name, "--overlay-layout-probe", "--overlay-minimum-stress-probe",
+                          "--overlay-zoom-probe", zoom, *flags, "-pinnedProject", "WWWWWWWWWWWW", "--manual-lookup-capture-probe")
+                  saved = json.loads((output / f"{name}.json").read_text())
+                  check_status(name, saved, zoom)
+                  compare(manual, saved, ("close", "navigation", "pin", "zoom"))
+                  if any(abs(saved["status"][i] - manual["status"][i]) > 0.5 for i in (1, 3)):
+                      raise SystemExit(f"Saved project changed the prompt height or position in {name}")
                   name = f"missing-project-{mode}-{zoom}"
                   preview(name, "--overlay-layout-probe", "--overlay-minimum-stress-probe",
                           "--overlay-zoom-probe", zoom, *flags, "--unscoped-number-probe", "--manual-lookup-capture-probe")
