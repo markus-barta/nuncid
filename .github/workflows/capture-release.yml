@@ -211,7 +211,7 @@ jobs:
                       compare(empty, sample, ("close", "navigation", "pin", "zoom"))
                       if action != "confirm-project":
                           check_choice(name, sample, zoom, 9 if action == "replaced-project" else 19)
-                  for state in ("ready", "reading", "checking", "miss", "link-miss", "context", "typing", "guidance", "retry", "retrying", "missing-paimos", "missing-gh", "confirm-host"):
+                  for state in ("ready", "reading", "checking", "miss", "link-miss", "context", "typing", "guidance", "retry", "retrying", "missing-paimos", "missing-gh", "timed-out", "oversized", "confirm-host"):
                       name = f"status-{state}-{mode}-{zoom}"
                       flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]
                       if mode == "dark":
@@ -222,7 +222,7 @@ jobs:
                           flags.extend(["--overlay-guidance-probe", "--overlay-invalid-entry-probe"])
                       sample = layout(name, zoom, *flags)
                       check_status(name, sample, zoom, state in ("reading", "checking", "retrying"))
-                      if state in ("retry", "retrying", "missing-paimos", "missing-gh", "confirm-host"):
+                      if state in ("retry", "retrying", "missing-paimos", "missing-gh", "timed-out", "oversized", "confirm-host"):
                           left, top, width, height = sample["retry"]
                           _, y, _, h = sample["status"]
                           if (width < 44 or height < 18 or y + h > top + 0.5 or

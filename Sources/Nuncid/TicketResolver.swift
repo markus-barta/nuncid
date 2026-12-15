@@ -22,12 +22,27 @@ private struct PullRequest: Decodable {
     let author: Author?
     let url: String?
 }
+
+/// Only facts observed locally can reach a manual card. Never infer a
+/// diagnosis from untrusted service text or enable diagnostic collection.
+enum ManualLookupProblem: Equatable, Sendable {
+    case unavailable(LookupFailure.Tool), timedOut, oversized
+
+    var heading: String {
+        switch self {
+        case let .unavailable(tool): return tool.unavailableMessage
+        case .timedOut: return "Lookup timed out"
+        case .oversized: return "Reply too large"
+        }
+    }
+}
+
 private struct CacheEntry: Codable {
     let line: TicketLine?
     let savedAt: Date
     // Share an observed cause with waiters and repeat entries in this session.
-    // Executable availability can change between launches. Keep it off disk.
-    var missingTool: LookupFailure.Tool? = nil
+    // Keep transient causes out of the saved cache.
+    var problem: ManualLookupProblem? = nil
     private enum CodingKeys: String, CodingKey { case line, savedAt }
 
     func expiresAt(key: String) -> Date {
@@ -131,9 +146,9 @@ actor TicketResolver {
         toolsUnavailable = true
     }
 #endif
-    private let lookupForTesting: (@Sendable (CandidateSpec) async -> TicketLine?)?
+    private let lookupForTesting: (@Sendable (CandidateSpec) async throws -> TicketLine?)?
 
-    init(lookupForTesting: (@Sendable (CandidateSpec) async -> TicketLine?)? = nil,
+    init(lookupForTesting: (@Sendable (CandidateSpec) async throws -> TicketLine?)? = nil,
          cacheSuiteForTesting: String? = nil) {
         self.lookupForTesting = lookupForTesting
         cacheDefaults = lookupForTesting == nil ? .standard : cacheSuiteForTesting.flatMap(UserDefaults.init(suiteName:))
@@ -161,14 +176,14 @@ actor TicketResolver {
     }
 
     func resolveManual(_ spec: CandidateSpec, retryMiss: Bool = false,
-                       access: TrackerDirectory.IssueAccess? = nil) async -> (line: TicketLine?, missingTool: LookupFailure.Tool?) {
+                       access: TrackerDirectory.IssueAccess? = nil) async -> (line: TicketLine?, problem: ManualLookupProblem?) {
         guard !Task.isCancelled, access?.permits(spec) != false else { return (nil, nil) }
         applyPendingClear()
         // Only a deliberate retry can retire this destination's cached miss.
         // Verified entries and any in-flight read still win.
         if retryMiss { forgetMisses(for: [spec]) }
         let entry = await resolveEntry(spec, generation: cacheGeneration, access: access)
-        return (entry?.line, entry?.missingTool)
+        return (entry?.line, entry?.problem)
     }
 
     struct ScreenMatch: Sendable {
@@ -254,19 +269,19 @@ actor TicketResolver {
         defer { Task { await TrackerReadBudget.shared.release() } }
         guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false,
               access?.permits(spec) != false else { return nil }
-        var missingTool: LookupFailure.Tool?
+        var problem: ManualLookupProblem?
         func executable(_ tool: LookupFailure.Tool) -> URL? {
 #if DEBUG
-            if toolsUnavailable { missingTool = tool; return nil }
+            if toolsUnavailable { problem = .unavailable(tool); return nil }
 #endif
             if let url = Self.findExecutable(named: tool.rawValue) { return url }
-            missingTool = tool
+            problem = .unavailable(tool)
             return nil
         }
 
         let line: TicketLine?
         do {
-            if let lookupForTesting { line = await lookupForTesting(spec) }
+            if let lookupForTesting { line = try await lookupForTesting(spec) }
             else {
                 switch spec {
                 case let .issue(tracker, key):
@@ -292,16 +307,24 @@ actor TicketResolver {
                     } else { line = nil }
                 }
             }
+        } catch ReadFailure.timedOut {
+            // Preserve the short cooldown for repeated scans and waiters.
+            // A deliberate Retry can still skip it immediately.
+            line = nil
+            problem = .timedOut
+        } catch ReadFailure.oversized {
+            // Keep the result transient. Never cache an oversized reply.
+            guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false,
+                  access?.permits(spec) != false else { return nil }
+            return CacheEntry(line: nil, savedAt: Date(), problem: .oversized)
         } catch {
-            // Neither a refused launch nor an oversized reply tells us
-            // whether the ticket exists. Leave the cache untouched.
             return nil
         }
         // Cancellation is not a negative lookup and must never poison the miss cache.
         guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false else { return nil }
         if let access {
-            guard access.performIfAllowed(spec, { remember(line, for: key, missingTool: missingTool) }) else { return nil }
-        } else { remember(line, for: key, missingTool: missingTool) }
+            guard access.performIfAllowed(spec, { remember(line, for: key, problem: problem) }) else { return nil }
+        } else { remember(line, for: key, problem: problem) }
         return cache[key]
     }
 
@@ -432,8 +455,8 @@ actor TicketResolver {
         return line.pullRequestTarget?.identity == line.id ? line : nil
     }
 
-    private func remember(_ line: TicketLine?, for key: String, missingTool: LookupFailure.Tool? = nil) {
-        cache[key] = CacheEntry(line: line, savedAt: Date(), missingTool: missingTool)
+    private func remember(_ line: TicketLine?, for key: String, problem: ManualLookupProblem? = nil) {
+        cache[key] = CacheEntry(line: line, savedAt: Date(), problem: problem)
         scheduleSave()
     }
 
@@ -738,7 +761,7 @@ actor TicketResolver {
         let current = TicketLine(key: "NUNCID-42", state: "open", title: "Test", source: "ppm")
         entries[alias.cacheKey] = CacheEntry(line: current, savedAt: savedAt)
         let miss = CandidateSpec.issue(tracker: .ppm, key: "MISSING-123")
-        entries[miss.cacheKey] = CacheEntry(line: nil, savedAt: Date(), missingTool: .paimos)
+        entries[miss.cacheKey] = CacheEntry(line: nil, savedAt: Date(), problem: .unavailable(.paimos))
         let run = CandidateSpec.workflowRun(id: 7, repo: "example/project")
         let url = "https://github.com/Example/Project/actions/runs/7"
         let validRun = TicketLine(key: "Run 7", state: "success", title: "CI", source: "gh",
@@ -769,7 +792,7 @@ actor TicketResolver {
               await requests.sent.isEmpty else { return ["cache mixed up a project identity or renewed an old result"] }
         guard await loaded.cache.count == 132, await loaded.resolve(spec) == line,
               await loaded.resolve(alias) == current, await loaded.resolve(miss) == nil,
-              await loaded.resolveManual(miss).missingTool == nil,
+              await loaded.resolveManual(miss).problem == nil,
               let restoredRun = await loaded.resolveWithExpiry(run), restoredRun.line == validRun,
               restoredRun.expiresAt == savedAt.addingTimeInterval(300), validRun.destinationURL?.absoluteString == url.lowercased(),
               wrongRun.destinationURL == nil, await loaded.cache[wrongRun.id] == nil,
@@ -895,7 +918,7 @@ actor TicketResolver {
         } else { try checkedLaunch() }
     }
 
-    enum ReadFailure: Error { case oversized, interrupted }
+    enum ReadFailure: Error { case oversized, interrupted, timedOut }
     static let recordByteLimit = 4 * 1024 * 1024
     static let projectByteLimit = 16 * 1024 * 1024
 
@@ -960,6 +983,7 @@ actor TicketResolver {
         if result.count > byteLimit {
             throw exit.succeeded && !Task.isCancelled ? ReadFailure.oversized : .interrupted
         }
+        if exit.timedOut && !Task.isCancelled { throw ReadFailure.timedOut }
         return exit.succeeded && !Task.isCancelled ? result : nil
     }
 }

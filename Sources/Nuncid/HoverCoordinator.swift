@@ -1302,6 +1302,38 @@ enum LookupSourceLifecyclePolicy {
         card.hide()
         print("Missing paimos and gh identified for ticket, pull request and run with scoped retry")
 
+        let labels = ["OTHER-65 on ppm", "PR 42 in example/demo", "Run 43 in example/demo"]
+        for (error, heading) in [(TicketResolver.ReadFailure.timedOut, "Lookup timed out"),
+                                 (.oversized, "Reply too large")] {
+            let attempts = Reads()
+            let reader = TicketResolver(lookupForTesting: { spec in
+                guard let line = await attempts.read(spec) else { throw error }
+                return line
+            })
+            let setup = HoverCoordinator(testResolver: reader, defaults: defaults)
+            let panel = setup.overlay
+            defer { panel.hide() }
+            panel.showExploration([], status: "Ready", near: center)
+            var sent: [CandidateSpec] = []
+            for ((reference, spec), label) in zip(targets, labels) {
+                sent.append(spec)
+                for _ in 0..<(error == .timedOut ? 2 : 1) {
+                    setup.handleInput(.paste(reference))
+                    await setup.editTask?.value
+                    guard panel.debugVisibleStatus == heading + " · " + label, setup.activity.text == heading,
+                          panel.debugRetry != nil, await attempts.sent == sent else {
+                        return ["local failure lost its reason, destination or cooldown"]
+                    }
+                }
+                panel.debugRetry?()
+                await setup.editTask?.value
+                sent.append(spec)
+                guard panel.selectedLine?.title == "Recovered", panel.debugRetry == nil,
+                      await attempts.sent == sent else { return ["local failure did not retry on the same destination"] }
+            }
+        }
+        print("Timeout and size limit preserved manual destinations and immediate retries")
+
         let reads = Reads()
         let resolver = TicketResolver(lookupForTesting: { await reads.read($0) })
         let coordinator = HoverCoordinator(testResolver: resolver, defaults: defaults)
@@ -2508,7 +2540,7 @@ enum LookupSourceLifecyclePolicy {
         activity.entry(checking)
         editTask = Task { [weak self] in
             guard let self, !Task.isCancelled, generation == directGeneration else { return }
-            let (line, missingTool) = await resolver.resolveManual(spec, retryMiss: retry)
+            let (line, problem) = await resolver.resolveManual(spec, retryMiss: retry)
             guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
             overlay.setInput(nil)
             if let line {
@@ -2516,10 +2548,10 @@ enum LookupSourceLifecyclePolicy {
                 activity.selected(line)
             } else {
                 let target = "\(label) in \(repository)"
-                let status = ExplorationPolicy.manualMiss(target, missingTool: missingTool)
+                let status = ExplorationPolicy.manualMiss(target, problem: problem)
                 overlay.showPinnedStatus(status, gitHub: true)
-                activity.status(missingTool?.unavailableMessage ?? "No match")
-                overlay.offerRetry(target, missingTool: missingTool) { [weak self] in
+                activity.status(problem?.heading ?? "No match")
+                overlay.offerRetry(target, problem: problem) { [weak self] in
                     guard let self, generation == directGeneration else { return }
                     exploration.holdPresentation()
                     directGeneration += 1
@@ -2613,7 +2645,7 @@ enum LookupSourceLifecyclePolicy {
                     invalidateDestination(project: project, number: number)
                     return
                 }
-                let (line, missingTool) = await resolver.resolveManual(spec, retryMiss: retry, access: access)
+                let (line, problem) = await resolver.resolveManual(spec, retryMiss: retry, access: access)
                 guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
                 previewedNumber = nil
                 guard access.permits(spec) else {
@@ -2640,10 +2672,10 @@ enum LookupSourceLifecyclePolicy {
                     activity.selected(line)
                 } else {
                     let target = "\(key) on \(tracker.rawValue)"
-                    let status = ExplorationPolicy.manualMiss(target, missingTool: missingTool)
+                    let status = ExplorationPolicy.manualMiss(target, problem: problem)
                     overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: tracker))
-                    activity.status(missingTool?.unavailableMessage ?? "No match for \(key)")
-                    overlay.offerRetry(target, missingTool: missingTool) { [weak self] in
+                    activity.status(problem?.heading ?? "No match for \(key)")
+                    overlay.offerRetry(target, problem: problem) { [weak self] in
                         guard let self, generation == directGeneration else { return }
                         // A retry never asks discovery to pick a different owner.
                         guard connections == directory.connections, connections.contains(where: { $0.tracker == tracker }) else {

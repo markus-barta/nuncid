@@ -902,12 +902,12 @@ private struct PinnedContext: View {
 
 private struct LookupAction {
     enum Kind {
-        case retry(LookupFailure.Tool?)
+        case retry(ManualLookupProblem?)
         case confirmHost(GitHubHostConfirmation)
 
         var heading: String {
             switch self {
-            case let .retry(tool): return tool?.unavailableMessage ?? "No verified match"
+            case let .retry(problem): return problem?.heading ?? "No verified match"
             case .confirmHost: return GitHubHostConfirmation.headline
             }
         }
@@ -2603,8 +2603,8 @@ private struct OverlayRootView: View {
 
     var retryPending: Bool { viewState.retry?.pending == true }
 
-    func offerRetry(_ target: String, missingTool: LookupFailure.Tool? = nil, action: @escaping () -> Void) {
-        offerAction(.retry(missingTool), target: target, action: action)
+    func offerRetry(_ target: String, problem: ManualLookupProblem? = nil, action: @escaping () -> Void) {
+        offerAction(.retry(problem), target: target, action: action)
     }
 
     var hasHostChoice: Bool { viewState.retry?.confirmation != nil }
