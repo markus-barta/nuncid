@@ -1648,7 +1648,7 @@ private struct OverlayContent: View {
     private var pinnedFooter: some View {
         let state = PanelInteractionState(visible: true, pinned: sticky, focused: focused)
         let shortcut = PinCommandPolicy.shortcutHint(for: state, label: shortcutLabel, detectionEnabled: detectionEnabled)
-        if navigation.canCycleResults {
+        if navigation.canCycleResults || selectedLine != nil {
             navigationFooter(shortcut: shortcut)
         } else if navigation.canCycleProjects || shortcut != nil {
             HStack {
@@ -1665,13 +1665,20 @@ private struct OverlayContent: View {
         let typing = focused ? "Type a ticket or project" : "Click the card to type"
         let compactTyping = focused ? "Type ticket or project" : "Click to type"
         let scroll = "Scroll results  ·  ⇧ Scroll projects  ·  \(scrollModifier.symbol) Scroll anywhere"
-        let help = ["Scroll over the card for results. Shift-scroll for projects. Hold \(scrollModifier.title) to scroll from anywhere.",
-                    typing, shortcut].compactMap { $0 }.joined(separator: "  ")
+        let steps = navigation.canCycleResults
+            ? "Scroll over the card for results. Shift-scroll for projects. Hold \(scrollModifier.title) to scroll from anywhere."
+            : (navigation.canCycleProjects ? "Shift-scroll for projects." : nil)
+        let help = [steps, typing, shortcut].compactMap { $0 }.joined(separator: "  ")
         return HStack(spacing: 8) {
             ViewThatFits(in: .horizontal) {
-                Text("\(scroll)  ·  \(typing)")
-                Text("Scroll results  ·  ⇧ Projects  ·  \(scrollModifier.symbol) Anywhere  ·  \(compactTyping)")
-                Text("Scroll results  ·  \(typing)")
+                if navigation.canCycleResults {
+                    Text("\(scroll)  ·  \(typing)")
+                    Text("Scroll results  ·  ⇧ Projects  ·  \(scrollModifier.symbol) Anywhere  ·  \(compactTyping)")
+                    Text("Scroll results  ·  \(typing)")
+                } else if navigation.canCycleProjects {
+                    Text("Shift-scroll for projects  ·  \(typing)")
+                    Text("⇧ Projects  ·  \(compactTyping)")
+                }
                 Text(typing)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2830,22 +2837,22 @@ private struct OverlayRootView: View {
         if let confirmation { offerGitHub(confirmation) }
     }
 
-    // Keep the controls, help and event handlers in agreement. A manual
-    // card reopened over results or a miss retains its usual navigation.
+    // Keep the controls, help and event handlers in agreement. A single
+    // manual result can still belong to a suspended scan with more matches.
     func refreshManualEntry() {
         if manualLookup { syncNavigation() }
     }
 
     private func syncNavigation() {
-        let empty = manualLookup && displayedLines.isEmpty && missedIssue == nil && !hasGitHubEntry
-        let entry = empty ? manualEntryState() : nil
+        let manual = manualLookup && displayedLines.count <= 1 && missedIssue == nil && !hasGitHubEntry
+        let entry = manual ? manualEntryState() : nil
         let navigation = entry?.navigation ?? .all
         if viewState.navigation != navigation { viewState.navigation = navigation }
 
         // Reuse the status line and its full accessibility label and tooltip.
         // Never replace a loading message, a failed request or a GitHub result.
         let prompt = statusText == nil || statusText == "Look up a ticket" || statusText == "Ready for a ticket number"
-        let project = prompt ? entry?.project : nil
+        let project = displayedLines.isEmpty && prompt ? entry?.project : nil
         if viewState.manualProject != project { viewState.manualProject = project }
     }
 
