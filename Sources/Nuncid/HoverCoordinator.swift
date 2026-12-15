@@ -1211,6 +1211,38 @@ enum LookupSourceLifecyclePolicy {
         defer { directory.replace(connections: saved.0, projects: saved.1, persist: false) }
         let project = ProjectDescriptor(key: "OTHER", name: "Synthetic", aliases: [], tracker: .pma)
         directory.replace(connections: TrackerConnection.defaults, projects: [project], persist: false)
+        let targets: [(String, CandidateSpec)] = [
+            ("https://pm.barta.cm/issues/OTHER-65", .issue(tracker: .ppm, key: "OTHER-65")),
+            ("https://github.com/example/demo/pull/42", .pullRequest(number: 42, repo: "example/demo")),
+            ("https://github.com/example/demo/actions/runs/43", .workflowRun(id: 43, repo: "example/demo"))
+        ]
+        let unavailable = HoverCoordinator(testResolver: TicketResolver(withoutToolsForTesting: ()), defaults: defaults)
+        let card = unavailable.overlay
+        defer { card.hide() }
+        card.showExploration([], status: "Ready", near: center)
+        let messages = ["Can’t find paimos · OTHER-65 on ppm", "Can’t find gh · PR 42 in example/demo",
+                        "Can’t find gh · Run 43 in example/demo"]
+        for ((reference, spec), message) in zip(targets, messages) {
+            let github: Bool
+            if case .issue = spec { github = false } else { github = true }
+            for _ in 0..<2 {
+                unavailable.handleInput(.paste(reference))
+                await unavailable.editTask?.value
+                guard card.debugVisibleStatus == message, card.debugRetry != nil,
+                      unavailable.activity.text == (github ? "Can’t find gh" : "Can’t find paimos"),
+                      card.hasGitHubEntry == github, card.missedIssue?.tracker == (github ? nil : .ppm) else {
+                    return ["missing local command lost the cause or original manual destination"]
+                }
+            }
+            card.debugRetry?()
+            await unavailable.editTask?.value
+            guard card.debugVisibleStatus == message, card.debugRetry != nil else {
+                return ["missing command retry lost its target"]
+            }
+        }
+        card.hide()
+        print("Missing paimos and gh identified for ticket, pull request and run with scoped retry")
+
         let reads = Reads()
         let resolver = TicketResolver(lookupForTesting: { await reads.read($0) })
         let coordinator = HoverCoordinator(testResolver: resolver, defaults: defaults)
@@ -1218,18 +1250,14 @@ enum LookupSourceLifecyclePolicy {
         defer { overlay.hide() }
         overlay.showExploration([], status: "Ready", near: center)
 
-        let targets: [(String, CandidateSpec)] = [
-            ("https://pm.barta.cm/issues/OTHER-65", .issue(tracker: .ppm, key: "OTHER-65")),
-            ("https://github.com/example/demo/pull/42", .pullRequest(number: 42, repo: "example/demo")),
-            ("https://github.com/example/demo/actions/runs/43", .workflowRun(id: 43, repo: "example/demo"))
-        ]
         var expected: [CandidateSpec] = []
         for (reference, spec) in targets {
             coordinator.handleInput(.paste(reference))
             await coordinator.editTask?.value
             expected.append(spec)
-            guard let stale = overlay.debugRetry, await reads.sent == expected else {
-                return ["manual failure should offer a retry without a new request"]
+            guard let stale = overlay.debugRetry, await reads.sent == expected,
+                  overlay.debugVisibleStatus?.hasPrefix("No verified match for ") == true else {
+                return ["ordinary manual failure should offer a retry without a tool diagnosis"]
             }
             coordinator.handleInput(.paste(reference))
             await coordinator.editTask?.value
@@ -2424,16 +2452,18 @@ enum LookupSourceLifecyclePolicy {
         activity.entry(checking)
         editTask = Task { [weak self] in
             guard let self, !Task.isCancelled, generation == directGeneration else { return }
-            let line = await resolver.resolve(spec, retryMiss: retry)
+            let (line, missingTool) = await resolver.resolveManual(spec, retryMiss: retry)
             guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
             overlay.setInput(nil)
             if let line {
                 overlay.replacePinnedResults([line], selecting: line.key)
                 activity.selected(line)
             } else {
-                overlay.showPinnedStatus("No verified match for \(label) in \(repository)", gitHub: true)
-                activity.status("No match")
-                overlay.offerRetry("\(label) in \(repository)") { [weak self] in
+                let target = "\(label) in \(repository)"
+                let status = ExplorationPolicy.manualMiss(target, missingTool: missingTool)
+                overlay.showPinnedStatus(status, gitHub: true)
+                activity.status(missingTool?.unavailableMessage ?? "No match")
+                overlay.offerRetry(target) { [weak self] in
                     guard let self, generation == directGeneration else { return }
                     exploration.holdPresentation()
                     directGeneration += 1
@@ -2527,7 +2557,7 @@ enum LookupSourceLifecyclePolicy {
                     invalidateDestination(project: project, number: number)
                     return
                 }
-                let line = await resolver.resolve(spec, retryMiss: retry, access: access)
+                let (line, missingTool) = await resolver.resolveManual(spec, retryMiss: retry, access: access)
                 guard !Task.isCancelled, generation == directGeneration, overlay.isVisible else { return }
                 previewedNumber = nil
                 guard access.permits(spec) else {
@@ -2553,10 +2583,11 @@ enum LookupSourceLifecyclePolicy {
                     ResolutionContext.recordConfirmedTracker(tracker, defaults: entryDefaults)
                     activity.selected(line)
                 } else {
-                    overlay.showPinnedStatus("No verified match for \(key) on \(tracker.rawValue)",
-                                             miss: .init(project: project, number: number, tracker: tracker))
-                    activity.status("No match for \(key)")
-                    overlay.offerRetry("\(key) on \(tracker.rawValue)") { [weak self] in
+                    let target = "\(key) on \(tracker.rawValue)"
+                    let status = ExplorationPolicy.manualMiss(target, missingTool: missingTool)
+                    overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: tracker))
+                    activity.status(missingTool?.unavailableMessage ?? "No match for \(key)")
+                    overlay.offerRetry(target) { [weak self] in
                         guard let self, generation == directGeneration else { return }
                         // A retry never asks discovery to pick a different owner.
                         guard connections == directory.connections, connections.contains(where: { $0.tracker == tracker }) else {

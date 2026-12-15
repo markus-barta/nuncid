@@ -25,6 +25,10 @@ private struct PullRequest: Decodable {
 private struct CacheEntry: Codable {
     let line: TicketLine?
     let savedAt: Date
+    // Share an observed cause with waiters and repeat entries in this session.
+    // Executable availability can change between launches. Keep it off disk.
+    var missingTool: LookupFailure.Tool? = nil
+    private enum CodingKeys: String, CodingKey { case line, savedAt }
 
     func expiresAt(key: String) -> Date {
         savedAt.addingTimeInterval(GitHubRunPreview.cacheLifetime(forCacheKey: key, line: line))
@@ -116,6 +120,13 @@ actor TicketResolver {
     private let cacheDefaults: UserDefaults?
 #if DEBUG
     private var saves = 0
+    private var toolsUnavailable = false
+
+    init(withoutToolsForTesting: Void) {
+        cacheDefaults = nil
+        lookupForTesting = nil
+        toolsUnavailable = true
+    }
 #endif
     private let lookupForTesting: (@Sendable (CandidateSpec) async -> TicketLine?)?
 
@@ -143,12 +154,18 @@ actor TicketResolver {
 
     func resolve(_ spec: CandidateSpec, retryMiss: Bool = false,
                  access: TrackerDirectory.IssueAccess? = nil) async -> TicketLine? {
-        guard !Task.isCancelled, access?.permits(spec) != false else { return nil }
+        await resolveManual(spec, retryMiss: retryMiss, access: access).line
+    }
+
+    func resolveManual(_ spec: CandidateSpec, retryMiss: Bool = false,
+                       access: TrackerDirectory.IssueAccess? = nil) async -> (line: TicketLine?, missingTool: LookupFailure.Tool?) {
+        guard !Task.isCancelled, access?.permits(spec) != false else { return (nil, nil) }
         applyPendingClear()
         // Only a deliberate retry can retire this destination's cached miss.
         // Verified entries and any in-flight read still win.
         if retryMiss { forgetMisses(for: [spec]) }
-        return await resolveEntry(spec, generation: cacheGeneration, access: access)?.line
+        let entry = await resolveEntry(spec, generation: cacheGeneration, access: access)
+        return (entry?.line, entry?.missingTool)
     }
 
     struct ScreenMatch: Sendable {
@@ -234,28 +251,46 @@ actor TicketResolver {
         defer { Task { await TrackerReadBudget.shared.release() } }
         guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false,
               access?.permits(spec) != false else { return nil }
+        var missingTool: LookupFailure.Tool?
+        func executable(_ tool: LookupFailure.Tool) -> URL? {
+#if DEBUG
+            if toolsUnavailable { missingTool = tool; return nil }
+#endif
+            if let url = Self.findExecutable(named: tool.rawValue) { return url }
+            missingTool = tool
+            return nil
+        }
+
         let line: TicketLine?
         if let lookupForTesting { line = await lookupForTesting(spec) }
         else {
             switch spec {
             case let .issue(tracker, key):
                 guard let access else { return nil }
-                line = await resolveIssue(tracker: tracker, key: key, access: access)
+                if TokenParser.canonicalIssueKey(key) == key, let command = executable(.paimos),
+                   let data = await Self.run(command, paimos: .issue(tracker, key: key, access: access)) {
+                    line = Self.issueLine(data: data, tracker: tracker, key: key)
+                } else { line = nil }
             case let .pullRequest(number, repo):
                 guard number > 0, let requestedRepo = CandidatePlanner.validatedGitHubRepo(repo) else { return nil }
-                if let data = await Self.readPullRequest(number: number, repo: requestedRepo) {
+                if let command = executable(.gh),
+                   let data = await Self.readPullRequest(command, number: number, repo: requestedRepo) {
                     // A conflicting reply is not evidence that the requested PR is missing.
                     guard let pull = Self.pullRequestLine(data: data, number: number, repo: repo) else { return nil }
                     line = pull
                 } else { line = nil }
-            case let .workflowRun(id, repo): line = await resolveWorkflowRun(id: id, repo: repo)
+            case let .workflowRun(id, repo):
+                if let arguments = GitHubRunPreview.arguments(id: id, repo: repo),
+                   let command = executable(.gh), let data = await Self.run(command, arguments) {
+                    line = GitHubRunPreview.line(data: data, id: id, repo: repo)
+                } else { line = nil }
             }
         }
         // Cancellation is not a negative lookup and must never poison the miss cache.
         guard generation == cacheGeneration, !Task.isCancelled, screenRead?.current != false else { return nil }
         if let access {
-            guard access.performIfAllowed(spec, { remember(line, for: key) }) else { return nil }
-        } else { remember(line, for: key) }
+            guard access.performIfAllowed(spec, { remember(line, for: key, missingTool: missingTool) }) else { return nil }
+        } else { remember(line, for: key, missingTool: missingTool) }
         return cache[key]
     }
 
@@ -312,12 +347,6 @@ actor TicketResolver {
         return removalSucceeded
     }
 
-    private func resolveIssue(tracker: Tracker, key: String, access: TrackerDirectory.IssueAccess) async -> TicketLine? {
-        guard TokenParser.canonicalIssueKey(key) == key,
-              let data = await Self.readPaimos(.issue(tracker, key: key, access: access)) else { return nil }
-        return Self.issueLine(data: data, tracker: tracker, key: key)
-    }
-
     static func issueLine(data: Data, tracker: Tracker, key: String) -> TicketLine? {
         guard let issue = try? JSONDecoder().decode(PaimosIssue.self, from: data),
               Self.matchesIssueKey(requested: key, returned: issue.issueKey) else { return nil }
@@ -370,8 +399,7 @@ actor TicketResolver {
         return key == result || (key.hasPrefix("GLINT-") && result == "NUNCID-" + key.dropFirst(6))
     }
 
-    private static func readPullRequest(number: Int, repo: String) async -> Data? {
-        guard let executable = findExecutable(named: "gh") else { return nil }
+    private static func readPullRequest(_ executable: URL, number: Int, repo: String) async -> Data? {
         return await run(executable, ["pr", "view", "\(number)", "--repo", repo, "--json",
                                       "author,body,isDraft,number,reviewDecision,state,title,url"])
     }
@@ -398,15 +426,8 @@ actor TicketResolver {
         return line.pullRequestTarget?.identity == line.id ? line : nil
     }
 
-    private func resolveWorkflowRun(id: Int, repo: String) async -> TicketLine? {
-        guard let arguments = GitHubRunPreview.arguments(id: id, repo: repo),
-              let executable = Self.findExecutable(named: "gh"),
-              let data = await Self.run(executable, arguments) else { return nil }
-        return GitHubRunPreview.line(data: data, id: id, repo: repo)
-    }
-
-    private func remember(_ line: TicketLine?, for key: String) {
-        cache[key] = CacheEntry(line: line, savedAt: Date())
+    private func remember(_ line: TicketLine?, for key: String, missingTool: LookupFailure.Tool? = nil) {
+        cache[key] = CacheEntry(line: line, savedAt: Date(), missingTool: missingTool)
         scheduleSave()
     }
 
@@ -678,7 +699,7 @@ actor TicketResolver {
         let current = TicketLine(key: "NUNCID-42", state: "open", title: "Test", source: "ppm")
         entries[alias.cacheKey] = CacheEntry(line: current, savedAt: savedAt)
         let miss = CandidateSpec.issue(tracker: .ppm, key: "MISSING-123")
-        entries[miss.cacheKey] = CacheEntry(line: nil, savedAt: Date())
+        entries[miss.cacheKey] = CacheEntry(line: nil, savedAt: Date(), missingTool: .paimos)
         let run = CandidateSpec.workflowRun(id: 7, repo: "example/project")
         let url = "https://github.com/Example/Project/actions/runs/7"
         let validRun = TicketLine(key: "Run 7", state: "success", title: "CI", source: "gh",
@@ -709,6 +730,7 @@ actor TicketResolver {
               await requests.sent.isEmpty else { return ["cache mixed up a project identity or renewed an old result"] }
         guard await loaded.cache.count == 132, await loaded.resolve(spec) == line,
               await loaded.resolve(alias) == current, await loaded.resolve(miss) == nil,
+              await loaded.resolveManual(miss).missingTool == nil,
               let restoredRun = await loaded.resolveWithExpiry(run), restoredRun.line == validRun,
               restoredRun.expiresAt == savedAt.addingTimeInterval(300), validRun.destinationURL?.absoluteString == url.lowercased(),
               wrongRun.destinationURL == nil, await loaded.cache[wrongRun.id] == nil,
@@ -768,9 +790,7 @@ actor TicketResolver {
         // The resolver also searches absolute paths outside a preview's HOME.
         guard !AutomatedWindowProbe.active else { return nil }
 #endif
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let paths = ["\(home)/.nix-profile/bin/\(name)", "/etc/profiles/per-user/\(NSUserName())/bin/\(name)", "/run/current-system/sw/bin/\(name)", "/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)", "/usr/bin/\(name)"]
-        return paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }).map(URL.init(fileURLWithPath:))
+        return ToolLookup.url(named: name)
     }
 
     private static func excerpt(_ raw: String?, limit: Int = 280) -> String {
