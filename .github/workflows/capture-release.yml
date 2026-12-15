@@ -175,6 +175,16 @@ jobs:
                       or cy + line > y + 0.5 or max(y + h, top + ch) > row or button < 29.5):
                   raise SystemExit(f"Overlapping or undersized tracker controls in {name}: {frames}")
 
+          def check_tracker_name(name, frames, index, zoom):
+              sx, sy, sw, sh = frames["choiceList"]
+              x, y, w, h = frames[f"option{index}"]
+              tx, ty, tw, th = frames["selectedTrackerName" if index == 2 else "trackerName0"]
+              min_width, min_height = (210, 25) if zoom == "30" else (250, 29)
+              if (y < sy - 0.5 or y + h > sy + sh + 0.5 or x < sx - 0.5 or x + w > sx + sw + 0.5
+                      or tx < x or ty < y - 0.5 or tx + tw > x + w - 16 or ty + th > y + h + 0.5
+                      or tw < min_width or th < min_height):
+                  raise SystemExit(f"Clipped or shrunken tracker name in {name}: {frames}")
+
           def check_status(name, frames, zoom, busy=False):
               width, bottom = (300, 130) if zoom == "30" else (420, 260)
               if "guidance" in frames:
@@ -227,6 +237,12 @@ jobs:
                       compare(empty, sample, ("close", "navigation", "pin", "zoom"))
                       if action != "confirm-project":
                           check_choice(name, sample, zoom, 9 if action == "replaced-project" else 19)
+                      if action == "tracker-choice":
+                          check_tracker_name(name, sample, 0, zoom)
+                          # Up from an empty selection reveals the last option.
+                          last = layout(f"last-tracker-{mode}-{zoom}", zoom, *args, "--overlay-choice-highlight-probe")
+                          compare(sample, last, ("choiceKey", "choiceCancel", "choiceList", "close", "navigation", "pin"))
+                          check_tracker_name(f"last-tracker-{mode}-{zoom}", last, 2, zoom)
                   for state in ("ready", "reading", "checking", "miss", "link-miss", "context", "typing", "guidance", "retry", "retrying", "missing-paimos", "missing-gh", "timed-out", "oversized", "confirm-host", "confirm-wrap", "confirm-long"):
                       name = f"status-{state}-{mode}-{zoom}"
                       flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]
