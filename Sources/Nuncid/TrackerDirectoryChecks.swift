@@ -85,7 +85,14 @@ enum TrackerDirectoryChecks {
               "normalized alias and non-contiguous subsequence")
         check(ProjectMatcher.damerauLevenshtein("A👋🏽é", "Aé👋🏽") == 1 &&
               ProjectMatcher.damerauLevenshtein("", "👋🏽") == 1, "adjacent transpositions use whole characters")
+        guard let preview = search.preview(for: "synthetic", current: "") else { return ["missing ranked project"] }
+        check(preview.isCurrent(in: search), "unchanged directory lost its preview")
+        let alternate = TrackerDirectory(connections: TrackerConnection.defaults, projects: [second, first], persists: false)
+        check(!preview.isCurrent(in: alternate), "a different directory reused another winner")
+        search.replace(connections: TrackerConnection.defaults, projects: [first], persist: false)
+        check(preview.isCurrent(in: search), "unrelated catalog changes must preserve a valid preview")
         search.replace(connections: TrackerConnection.defaults, projects: [second, first], persist: false)
+        check(!preview.isCurrent(in: search), "reordered catalog retained an obsolete preview")
         check(search.projectIndex.bestMatch(for: "synthetic") == second, "catalog replacement invalidates ranking order")
         search.replace(connections: [], projects: [first, second], persist: false)
         check(search.projectIndex.bestMatch(for: "test2") == nil, "removed owners leave no selectable terms")

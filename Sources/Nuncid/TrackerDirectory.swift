@@ -130,6 +130,7 @@ final class TrackerDirectory: @unchecked Sendable {
     /// Rebuild only when the configuration or project list changes. Readers
     /// see owners and instance order from the same directory revision.
     private struct Catalog {
+        let identity = CatalogIdentity()
         let connections: [TrackerConnection]
         let enabled: [Tracker]
         let projects: [ProjectDescriptor]
@@ -149,6 +150,10 @@ final class TrackerDirectory: @unchecked Sendable {
             routes = owners.mapValues { verified in order.filter(verified.contains) }
         }
     }
+
+    // One retained identity per immutable set of ranking and routing
+    // inputs. A preview need not retain the project list or search index.
+    fileprivate final class CatalogIdentity: Sendable {}
 
     struct Configuration: Equatable, Sendable {
         let connections: [TrackerConnection]
@@ -212,7 +217,7 @@ final class TrackerDirectory: @unchecked Sendable {
         if let index = snapshot.projectIndex, index.locale == locale { return index }
         let index = ProjectMatcher.Index(ProjectDescriptor.selectable(from: snapshot.projects), locale: locale)
         lock.withLock {
-            if catalog.projects == snapshot.projects { catalog.projectIndex = index }
+            if catalog.identity === snapshot.identity { catalog.projectIndex = index }
         }
         return index
     }
@@ -227,17 +232,34 @@ final class TrackerDirectory: @unchecked Sendable {
         let owners: [Tracker]
         let connections: [TrackerConnection]
 
+        fileprivate let source: CatalogIdentity
+        fileprivate let locale: Locale
+
+        // Reloading an equivalent list must not force another confirmation.
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.query == rhs.query && lhs.current == rhs.current && lhs.key == rhs.key &&
+                lhs.canApplyAutomatically == rhs.canApplyAutomatically &&
+                lhs.owners == rhs.owners && lhs.connections == rhs.connections
+        }
+
         func isCurrent(in directory: TrackerDirectory) -> Bool {
-            directory.preview(for: query, current: current) == self
+            // Reuse only the ranking. IssueAccess still checks authorization
+            // and the live route at every read, launch and cache update.
+            if locale == Locale.current, directory.lock.withLock({ directory.catalog.identity === source }) {
+                return true
+            }
+            return directory.preview(for: query, current: current) == self
         }
     }
 
     func preview(for query: String, current: String) -> ProjectPreview? {
         let snapshot = lock.withLock { catalog }
-        guard let match = projectIndex(for: snapshot).suggestion(for: query, current: current) else { return nil }
+        let index = projectIndex(for: snapshot)
+        guard let match = index.suggestion(for: query, current: current) else { return nil }
         return ProjectPreview(query: query, current: current, key: match.project.key,
                               canApplyAutomatically: match.canApplyAutomatically,
-                              owners: snapshot.routes[match.project.key] ?? [], connections: snapshot.connections)
+                              owners: snapshot.routes[match.project.key] ?? [], connections: snapshot.connections,
+                              source: snapshot.identity, locale: index.locale)
     }
 
     func replace(connections: [TrackerConnection], projects: [ProjectDescriptor], persist: Bool = true) {
