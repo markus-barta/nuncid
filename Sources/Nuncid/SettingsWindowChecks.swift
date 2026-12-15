@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Carbon
 import SwiftUI
 
 @MainActor enum SettingsWindowChecks {
@@ -70,6 +71,21 @@ import SwiftUI
         }
         state.checkProbeIsolation()
         print("Settings shortcut recorder command routing and keyboard checks passed")
+        // Exercise delivered callbacks only. Never change secure input on a
+        // developer's desktop or depend on synthetic system-wide key events.
+        if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+           ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted" {
+            guard EnableSecureEventInput() == noErr else {
+                fputs("self-test failed: could not enter secure input\n", stderr); Darwin.exit(1)
+            }
+            // Balance exactly our own request, even on a failed assertion.
+            let passed = IsSecureEventInputEnabled() && checkShortcutRecording(in: reopened)
+            guard DisableSecureEventInput() == noErr, passed else {
+                fputs("self-test failed: secure input recorder callbacks\n", stderr); Darwin.exit(1)
+            }
+            state.checkProbeIsolation()
+            print("Settings shortcut recorder callbacks passed with secure input enabled")
+        }
         // A local probe must not animate a window to another display's Dock.
         if NuncidWindowPlacement.probeScreen == nil {
             reopened.miniaturize(nil)
