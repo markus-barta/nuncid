@@ -371,6 +371,8 @@ enum AutomatedWindowProbe {
         print("Nuncid migrated Detection and pinned reset checks passed")
     }
 
+    func checkUnscopedNumber() { coordinator.checkUnscopedNumber() }
+
     func finishManualProbe(capture url: URL? = nil) {
         if let url { coordinator.captureManualLookup(to: url) }
         coordinator.endExploration()
@@ -775,6 +777,7 @@ enum AutomatedWindowProbe {
             NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--overlay-layout-dark-probe") ? .darkAqua : .aqua)
             state.permissionFlow.record(preflightGranted: false, access: .missing)
             statusItemController.checkManualCommand()
+            if CommandLine.arguments.contains("--unscoped-number-probe") { state.checkUnscopedNumber() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 state.finishManualProbe(capture: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
                 Darwin.exit(0)

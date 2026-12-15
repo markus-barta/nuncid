@@ -444,7 +444,7 @@ enum EvidenceCandidatePlanner {
                 // Search all known issue namespaces so a real collision remains visible as an
                 // alternate. Global history only breaks this final fallback tie; it never learns.
                 for project in ProjectDescriptor.known {
-                    let isGlobal = project.key == context.project(for: context.lastSeenTracker)
+                    let isGlobal = project.key == context.rememberedProject(for: context.lastSeenTracker)
                     add(
                         .issue(tracker: project.tracker, key: "\(project.key)-\(number)"), token: token, project: project.key,
                         reason: ResolutionReason(
@@ -598,7 +598,8 @@ enum EvidenceCandidatePlanner {
         values += (nearbyProjects + foregroundProjects).compactMap { CandidatePlanner.repo(for: $0.key)?.lowercased() }
         if let pinned,
            let repo = CandidatePlanner.repo(for: pinned.project)?.lowercased() { values.append(repo) }
-        if let repo = CandidatePlanner.repo(for: context.project(for: context.lastSeenTracker))?.lowercased() { values.append(repo) }
+        if let project = context.rememberedProject(for: context.lastSeenTracker),
+           let repo = CandidatePlanner.repo(for: project)?.lowercased() { values.append(repo) }
         var seen = Set<String>()
         return values.filter { seen.insert($0).inserted }
     }

@@ -210,26 +210,20 @@ enum HoverResultPolicy {
 
 struct ResolutionContext: Equatable, Sendable {
     var lastSeenTracker: Tracker
-    var ppmProject: String
-    var pmaProject: String
+    var ppmProject: String?
+    var pmaProject: String?
     var additionalProjects: [String: String] = [:]
 
     static func load(defaults: UserDefaults = .standard) -> ResolutionContext {
         ResolutionContext(
             lastSeenTracker: Tracker(rawValue: defaults.string(forKey: "lastSeenTracker") ?? "ppm") ?? .ppm,
-            ppmProject: defaults.string(forKey: "lastPPMProject") ?? "PAI",
-            pmaProject: defaults.string(forKey: "lastPMAProject") ?? "START",
+            ppmProject: defaults.string(forKey: "lastPPMProject"),
+            pmaProject: defaults.string(forKey: "lastPMAProject"),
             additionalProjects: defaults.dictionary(forKey: "lastAdditionalProjects") as? [String: String] ?? [:]
         )
     }
 
     static let storedKeys = ["lastSeenTracker", "lastPPMProject", "lastPMAProject", "lastAdditionalProjects"]
-
-    func project(for tracker: Tracker) -> String {
-        if tracker == .ppm { return ppmProject }
-        if tracker == .pma { return pmaProject }
-        return additionalProjects[tracker.rawValue] ?? TrackerDirectory.shared.projects.first(where: { $0.tracker == tracker })?.key ?? ppmProject
-    }
 
     func rememberedProject(for tracker: Tracker) -> String? {
         if tracker == .ppm { return ppmProject }
@@ -239,12 +233,17 @@ struct ResolutionContext: Equatable, Sendable {
 
     mutating func saw(project: String, on tracker: Tracker, defaults: UserDefaults = .standard) {
         lastSeenTracker = tracker
-        if tracker == .ppm { ppmProject = project } else if tracker == .pma { pmaProject = project }
-        else { additionalProjects[tracker.rawValue] = project }
         defaults.set(tracker.rawValue, forKey: "lastSeenTracker")
-        defaults.set(ppmProject, forKey: "lastPPMProject")
-        defaults.set(pmaProject, forKey: "lastPMAProject")
-        defaults.set(additionalProjects, forKey: "lastAdditionalProjects")
+        if tracker == .ppm {
+            ppmProject = project
+            defaults.set(project, forKey: "lastPPMProject")
+        } else if tracker == .pma {
+            pmaProject = project
+            defaults.set(project, forKey: "lastPMAProject")
+        } else {
+            additionalProjects[tracker.rawValue] = project
+            defaults.set(additionalProjects, forKey: "lastAdditionalProjects")
+        }
     }
 }
 
@@ -252,11 +251,13 @@ struct PinnedTicketContext: Equatable, Sendable {
     var project: String
     var number: Int?
 
-    static func load(defaults: UserDefaults = .standard, fallback: ResolutionContext = .load()) -> PinnedTicketContext {
-        PinnedTicketContext(
-            project: defaults.string(forKey: "pinnedProject") ?? fallback.project(for: fallback.lastSeenTracker),
-            number: defaults.object(forKey: "pinnedNumber") as? Int
-        )
+    /// Only a saved pin can supply a project when the card is empty.
+    /// A tracker preference or a historical default is not a pin.
+    static func load(defaults: UserDefaults = .standard) -> PinnedTicketContext? {
+        guard let project = defaults.object(forKey: "pinnedProject") as? String,
+              TokenParser.canonicalIssueKey("\(project)-1") != nil else { return nil }
+        let number = defaults.object(forKey: "pinnedNumber") as? Int
+        return PinnedTicketContext(project: project.uppercased(), number: number.flatMap { $0 > 0 ? $0 : nil })
     }
 
     func persist(defaults: UserDefaults = .standard) {

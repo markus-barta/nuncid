@@ -1063,7 +1063,7 @@ private struct OverlayContent: View {
         let spacious = height >= 144
         let title = statusText ?? "Ready for a ticket number"
         let busy = title.hasPrefix("Checking") || title.hasPrefix("Reading")
-        let hint = spacious && detectionEnabled ? "Type a number, paste a ticket key, or point at an ID." :
+        let hint = spacious && detectionEnabled ? "Type a ticket key, paste a link, or point at an ID." :
             focused ? "Type a key like SAMPLE-42 or paste a link." : "Click to type or paste a ticket key."
         return VStack(spacing: 0) {
             VStack(spacing: spacious ? 10 : 4) {
@@ -2259,7 +2259,7 @@ private struct OverlayRootView: View {
         guard interactionPreferences.restorePinned, !panel.isVisible else { return }
         resetResultInteraction()
         isSticky = true; displayedLines = []; selectedIndex = 0
-        statusText = "Ready for a ticket number"
+        statusText = PinnedTicketContext.load(defaults: windowDefaults) == nil ? "Look up a ticket" : "Ready for a ticket number"
         anchorMouse = NSEvent.mouseLocation
         renderPinned(useSavedPosition: true)
         panel.orderFrontRegardless()
