@@ -841,60 +841,28 @@ actor TicketResolver {
             process.standardError = FileHandle.nullDevice
         }
         stdout.fileHandleForReading.readabilityHandler = { output.receive($0) }
-        // Attach before launch so even a process that exits immediately wakes
-        // the waiter. Finishing a stream is idempotent and survives early exit.
-        let (exit, completion) = AsyncStream<Void>.makeStream()
-        process.terminationHandler = { _ in completion.finish() }
+        let exit: ProcessExecutionPolicy.Exit
         do {
-            if let paimos {
-                guard try paimos.performIfAllowed({ try process.run() }) else { throw CancellationError() }
-            } else { try process.run() }
+            exit = try await ProcessExecutionPolicy.run(process, timeout: timeout) {
+                if let paimos {
+                    guard try paimos.performIfAllowed({ try process.run() }) else { throw CancellationError() }
+                } else { try process.run() }
+            }
         } catch {
-            completion.finish()
             _ = output.finish(stdout.fileHandleForReading, drain: false)
             if let stderr { _ = errorOutput.finish(stderr.fileHandleForReading, drain: false) }
             return nil
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
-        let timer = Task {
-            do { try await Task.sleep(until: deadline, clock: .continuous) }
-            catch { return }
-            completion.finish()
-        }
-        // Task cancellation also ends next(). A wake-up alone never releases
-        // the lookup slot: confirm termination before reading process status.
-        var waiter = exit.makeAsyncIterator()
-        _ = await waiter.next()
-        timer.cancel()
-        let timedOut = process.isRunning && !Task.isCancelled
-        if process.isRunning { await terminate(process) }
-        let signalled = process.terminationReason == .uncaughtSignal
-        let succeeded = !timedOut && !signalled && !Task.isCancelled && process.terminationStatus == 0
-        let result = output.finish(stdout.fileHandleForReading, drain: succeeded)
+        let result = output.finish(stdout.fileHandleForReading, drain: exit.succeeded)
         if let diagnostics, let stderr, let observation {
             let bytes = errorOutput.finish(stderr.fileHandleForReading,
-                                           drain: !succeeded && !timedOut && !signalled && !Task.isCancelled)
-            if !succeeded && !Task.isCancelled {
+                                           drain: !exit.succeeded && !exit.timedOut && !exit.signalled && !Task.isCancelled)
+            if !exit.succeeded && !Task.isCancelled {
                 let failure = LookupFailure(tool: diagnostics, status: process.terminationStatus,
-                                            signalled: signalled, timedOut: timedOut, stderr: bytes)
+                                            signalled: exit.signalled, timedOut: exit.timedOut, stderr: bytes)
                 Task { @MainActor in DeveloperLog.shared.recordError(failure, observed: observation) }
             }
         }
-        return succeeded && !Task.isCancelled ? result : nil
-    }
-
-    private static func terminate(_ process: Process) async {
-        if process.isRunning { process.terminate() }
-        if process.isRunning { await uncancelledPause(nanoseconds: ProcessExecutionPolicy.terminationGraceNanoseconds) }
-        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        while process.isRunning { await uncancelledPause(nanoseconds: ProcessExecutionPolicy.killGraceNanoseconds) }
-    }
-
-    private static func uncancelledPause(nanoseconds: UInt64) async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .nanoseconds(Int(nanoseconds))) {
-                continuation.resume()
-            }
-        }
+        return exit.succeeded && !Task.isCancelled ? result : nil
     }
 }

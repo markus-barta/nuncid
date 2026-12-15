@@ -7,7 +7,7 @@ enum GitHubRead {
 
     /// Only affect gh children launched by Nuncid. Keep terminal settings,
     /// account selection and all other CLI configuration intact.
-    static var childEnvironment: [String: String] {
+    private static var childEnvironment: [String: String] {
         var child = ProcessInfo.processInfo.environment
         child["GH_TELEMETRY"] = "false"
         child["GH_NO_UPDATE_NOTIFIER"] = "1"
@@ -25,6 +25,18 @@ enum GitHubRead {
             child.removeValue(forKey: "GH_REPO")
             process.environment = child
         }
+    }
+
+    /// Only an explicit Developer action can request this check.
+    /// No account details or tool diagnostics are collected, even on failure.
+    static func signInCheck(_ executable: URL) -> Process {
+        let process = Process()
+        process.executableURL = executable
+        Request(arguments: ["auth", "status", "--hostname", "github.com", "--active", "--no-refresh"]).configure(process)
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        return process
     }
 
     func request(id: Int, repo: String) -> Request? {

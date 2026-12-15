@@ -415,7 +415,14 @@ enum ScreenReferenceChecks {
             child?["GH_TELEMETRY"] == "false" && child?["GH_NO_UPDATE_NOTIFIER"] == "1"
                 && child?["GH_PROMPT_DISABLED"] == "1"
         }
-        check(quiet(GitHubRead.childEnvironment), "Developer checks suppress optional CLI activity")
+        let signIn = GitHubRead.signInCheck(URL(fileURLWithPath: "/dev/null"))
+        check(quiet(signIn.environment), "Developer checks suppress optional CLI activity")
+        check(signIn.arguments == ["auth", "status", "--hostname", "github.com", "--active", "--no-refresh"]
+              && signIn.environment?["GH_HOST"] == "github.com" && signIn.environment?["GH_REPO"] == nil,
+              "only the active github.com account, without refreshing credentials")
+        check([signIn.standardInput, signIn.standardOutput, signIn.standardError].allSatisfy {
+            ($0 as? FileHandle) === FileHandle.nullDevice
+        }, "sign-in checks must discard all streams")
         for command in [GitHubRead.pr, .run] {
             let process = Process()
             command.request(id: 42, repo: "Example/Project.git")?.configure(process)

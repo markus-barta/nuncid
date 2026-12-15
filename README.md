@@ -200,6 +200,7 @@ paimos --instance <configured-name> --json project list --all
 paimos --instance <configured-name> --json issue get <key>
 gh pr view https://github.com/<owner>/<repo>/pull/<number> --json …
 gh run view <id> --repo github.com/<owner>/<repo> --json …
+gh auth status --hostname github.com --active --no-refresh
 ```
 
 Those tools use your existing credentials for read-only lookups. Paimos requests project lists and can send ticket keys to configured trackers. GitHub can receive the repository name and a pull request number or workflow run ID. These identifiers can come from detection or manual entry. Nuncid never writes to either service. Scan and lookup-marker panels opt out of screen capture.
@@ -207,6 +208,8 @@ Those tools use your existing credentials for read-only lookups. Paimos requests
 Detection scans awake displays in sections and may reread a wider area for context. It compares the front window’s title for changes only when **Refresh when the source window changes** is on. This option is off by default. Nuncid checks the Screen Recording switch once a second on an unlocked, awake desktop. It also checks whether macOS exposes window titles, without keeping their text. Once access is confirmed and detection is off, the window-list checks stop unless source markers or Settings are visible. Opening the menu, starting detection, returning to the app, unlocking or changing displays or Spaces rechecks access. Manual ticket entry uses no foreground app identifier or window title.
 
 Nuncid caches results locally and remembers the pinned number, project and last confirmed tracker. Lookups no longer use or update the project history for individual apps or tracker profiles. Existing history stays on your Mac until you choose **Settings → Privacy → Forget Titles & Context** or change a tracker profile or browser endpoint. Both actions also clear cached results and remembered choices.
+
+Opening **Settings → Developer** checks locally for installed tools and configured profiles. **Check github.com sign-in** asks the GitHub CLI to contact github.com for the active account with credential refresh disabled. Nuncid discards the output and uses only the exit status. **Sign-in not verified** can mean the network is unavailable or the CLI is too old for this check.
 
 **Developer mode** keeps up to 24 recent decisions with their IDs and 16 error notes in memory. Turning it off, choosing **Clear notes** or **Forget Titles & Context**, changing a tracker profile or browser link, or quitting Nuncid clears those notes. Tool error notes use fixed descriptions and omit the original output.
 
