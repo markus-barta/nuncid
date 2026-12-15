@@ -1649,6 +1649,7 @@ private actor ResolverConcurrencyProbe {
         let negativeDisplay = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
         let negativeScreen = CGRect(x: -1920, y: -120, width: 1920, height: 1080)
         let syntheticCapture = CapturePlan(
+            displayID: 2,
             rect: CGRect(x: -1820, y: 100, width: 200, height: 50),
             displayBounds: negativeDisplay,
             screenFrame: negativeScreen
