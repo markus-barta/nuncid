@@ -949,7 +949,14 @@ struct SettingsConfirmation {
                     let message: String
                     let state = CommandLine.arguments[index + 1]
                     let target = state == "missing-gh" ? "Run 123456789 in example/demo" : "LONGPROJECT1-123456789 on sample-tracker"
-                    let missingTool: LookupFailure.Tool? = state == "missing-gh" ? .gh : state == "missing-paimos" ? .paimos : nil
+                    let problem: ManualLookupProblem?
+                    switch state {
+                    case "missing-gh": problem = .unavailable(.gh)
+                    case "missing-paimos": problem = .unavailable(.paimos)
+                    case "timed-out": problem = .timedOut
+                    case "oversized": problem = .oversized
+                    default: problem = nil
+                    }
                     switch state {
                     case "confirm-host": message = GitHubHostConfirmation.headline
                     case "reading": message = "Reading text… · Esc to cancel"
@@ -957,16 +964,16 @@ struct SettingsConfirmation {
                     case "link-miss":
                         message = ExplorationPolicy.missStatus(literal: "LONGPROJECT1-123456789",
                             specs: [.issue(tracker: Tracker(rawValue: "sample-tracker")!, key: "LONGPROJECT1-123456789")])
-                    case "miss", "retry", "retrying", "missing-gh", "missing-paimos":
-                        message = ExplorationPolicy.manualMiss(target, missingTool: missingTool)
+                    case "miss", "retry", "retrying", "missing-gh", "missing-paimos", "timed-out", "oversized":
+                        message = ExplorationPolicy.manualMiss(target, problem: problem)
                     case "context": message = "#123456789 · Reference type and scope needed. Add context or paste a complete reference."
                     default: message = "Ready for a ticket number"
                     }
                     overlay.replacePinnedResults([], status: message)
                     if state == "confirm-host", let choice = GitHubHostConfirmation(.pullRequest(number: 123456789, repo: "example/sample-project")) {
                         overlay.showGitHubConfirmation(choice)
-                    } else if state == "retry" || missingTool != nil {
-                        overlay.offerRetry(target, missingTool: missingTool) {}
+                    } else if state == "retry" || problem != nil {
+                        overlay.offerRetry(target, problem: problem) {}
                     } else if state == "retrying" {
                         overlay.retryStarted("LONGPROJECT1-123456789")
                     }
