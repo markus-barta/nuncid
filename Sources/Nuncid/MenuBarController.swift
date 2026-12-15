@@ -7,39 +7,76 @@ enum MenuBarScanOutcome: Equatable {
     case permissionRequired
 }
 
-enum MenuBarPointerClick: Equatable {
-    case left(controlKey: Bool)
-    case right
-}
-
-enum MenuBarClickAction: Equatable {
-    case scanOnce
-    case openMenu
-}
-
-enum MenuBarClickRoutingPolicy {
-    static func action(for click: MenuBarPointerClick) -> MenuBarClickAction {
-        switch click {
-        case let .left(controlKey): return controlKey ? .openMenu : .scanOnce
-        case .right: return .openMenu
-        }
-    }
-}
-
 enum MenuBarAccessibilityPolicy {
     static let openMenuActionName = "Open Nuncid menu"
 }
 
-enum MenuBarClickRouter {
-    static func route(
-        _ click: MenuBarPointerClick,
-        scanOnce: () -> Void,
-        openMenu: () -> Void
-    ) {
-        switch MenuBarClickRoutingPolicy.action(for: click) {
-        case .scanOnce: scanOnce()
-        case .openMenu: openMenu()
+// currentEvent remains the last event even after a cancelled click. Keep
+// mouse provenance only while AppKit is actually dispatching the gesture.
+// Nested events must not inherit the enclosing click.
+@MainActor final class NuncidApplication: NSApplication {
+    private(set) var mouseDispatch: NSEvent?
+
+    override func sendEvent(_ event: NSEvent) {
+        let enclosing = mouseDispatch
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp: mouseDispatch = event
+        default:
+            if enclosing == nil { return super.sendEvent(event) }
+            mouseDispatch = nil
         }
+        defer { mouseDispatch = enclosing }
+        super.sendEvent(event)
+    }
+}
+
+struct MenuBarClickRouter {
+    enum Action { case toggleDetection, openMenu, ignore }
+    private var lastRelease = -TimeInterval.infinity
+
+    @MainActor mutating func action(for button: NSStatusBarButton) -> Action {
+        let event = NSApp.currentEvent
+        let dispatch = (NSApp as? NuncidApplication)?.mouseDispatch
+        return action(for: event, dispatch: dispatch, now: ProcessInfo.processInfo.systemUptime,
+                      fromAppContent: isContentEvent(event, button))
+    }
+
+    // The menu bar may present the button in another window on another
+    // display. Exclude our own content, not a different window number.
+    @MainActor private func isContentEvent(_ event: NSEvent?, _ sender: NSStatusBarButton) -> Bool {
+        guard let window = event?.window, window !== sender.window,
+              NSApp.windows.contains(window), let view = window.contentView else { return false }
+        func hasStatusButton(_ view: NSView) -> Bool {
+            view is NSStatusBarButton || view.subviews.contains(where: hasStatusButton)
+        }
+        return !hasStatusButton(view)
+    }
+
+    mutating func action(for event: NSEvent?, dispatch: NSEvent?, now: TimeInterval, fromAppContent: Bool) -> Action {
+        guard let dispatch else {
+            // currentEvent is often the last movement, modifier or system
+            // event when an accessibility command invokes the button.
+            switch event?.type {
+            case .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+                 .rightMouseDown, .rightMouseUp, .rightMouseDragged,
+                 .otherMouseDown, .otherMouseUp, .otherMouseDragged: return .ignore
+            case .keyDown, .keyUp: return event?.isARepeat == true ? .ignore : .openMenu
+            default: return .openMenu
+            }
+        }
+        // A button can synchronously track the up event inside mouseDown.
+        // Match the live dispatch even if the main thread was busy.
+        guard let event, event.timestamp <= now, event.timestamp > lastRelease else { return .ignore }
+        switch (dispatch.type, event.type) {
+        case (.leftMouseDown, .leftMouseUp), (.rightMouseDown, .rightMouseUp):
+            guard dispatch.timestamp <= event.timestamp else { return .ignore }
+        case (.leftMouseUp, .leftMouseUp), (.rightMouseUp, .rightMouseUp):
+            guard dispatch.timestamp == event.timestamp else { return .ignore }
+        default: return .ignore
+        }
+        lastRelease = event.timestamp
+        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) { return .openMenu }
+        return fromAppContent ? .ignore : .toggleDetection
     }
 }
 
@@ -94,6 +131,8 @@ enum MenuBarClickRouter {
     private let state: AppState
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let scanFeedback = MenuBarScanFeedbackController()
+    private var clickRouter = MenuBarClickRouter()
+    private var handlingClick = false
     private var cancellables = Set<AnyCancellable>()
     private var menuActionTargets: [MenuBarActionTarget] = []
 
@@ -122,21 +161,18 @@ enum MenuBarClickRouter {
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
-        guard let event = NSApp.currentEvent else { return }
-        let click: MenuBarPointerClick
-        switch event.type {
-        case .leftMouseUp: click = .left(controlKey: event.modifierFlags.contains(.control))
-        case .rightMouseUp: click = .right
-        default: return
+        // Opening the menu calls performClick with a temporary menu attached.
+        guard !handlingClick, statusItem.menu == nil else { return }
+        handlingClick = true
+        defer { handlingClick = false }
+        switch clickRouter.action(for: sender) {
+        case .ignore: break
+        case .toggleDetection: toggleDetection(from: sender)
+        case .openMenu: openMenu(from: sender)
         }
-        MenuBarClickRouter.route(
-            click,
-            scanOnce: { [weak self] in self?.scanOnce(from: sender) },
-            openMenu: { [weak self] in self?.openMenu(from: sender) }
-        )
     }
 
-    private func scanOnce(from button: NSStatusBarButton) {
+    private func toggleDetection(from button: NSStatusBarButton) {
         let outcome = state.performMenuBarScan()
         switch outcome {
         case .armed:
@@ -150,11 +186,12 @@ enum MenuBarClickRouter {
     }
 
     private func openMenu(from button: NSStatusBarButton) {
+        guard statusItem.menu == nil else { return }
         state.refreshScreenRecordingAccess()
         let menu = makeMenu()
         statusItem.menu = menu
+        defer { statusItem.menu = nil }
         button.performClick(nil)
-        statusItem.menu = nil
     }
 
     private func makeMenu() -> NSMenu {
@@ -495,14 +532,120 @@ enum MenuBarFeedback: String, CaseIterable {
 }
 
 #if DEBUG
-enum MenuBarClickRoutingProbe {
+@MainActor enum MenuBarClickRoutingProbe {
+    // Let AppKit deliver a synthetic release to our own unordered panel.
+    // No status item, global events, permission prompts or detection.
+    private final class Receiver: NSPanel {
+        var received: ((NSEvent) -> Void)?
+        override func sendEvent(_ event: NSEvent) { received?(event) }
+    }
+
+    static func checkDispatch() -> [String] {
+        guard let app = NSApp as? NuncidApplication else { return ["missing Nuncid event dispatcher"] }
+        let origin = NuncidWindowPlacement.probeScreen?.visibleFrame.origin ?? .zero
+        let panel = Receiver(contentRect: CGRect(origin: origin, size: CGSize(width: 24, height: 24)),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let now = ProcessInfo.processInfo.systemUptime
+        let up = NSEvent.mouseEvent(with: .leftMouseUp, location: CGPoint(x: 8, y: 8), modifierFlags: [],
+                                    timestamp: now, windowNumber: panel.windowNumber, context: nil,
+                                    eventNumber: 1, clickCount: 1, pressure: 0)!
+        var router = MenuBarClickRouter()
+        var received = 0
+        panel.received = { event in
+            if router.action(for: event, dispatch: app.mouseDispatch, now: now, fromAppContent: false) == .toggleDetection {
+                received += 1
+            }
+        }
+        app.sendEvent(up)
+        app.sendEvent(up)
+        // A separate router simulates a cancelled release that was never consumed.
+        var cancelled = MenuBarClickRouter()
+        guard received == 1, !panel.isVisible, app.mouseDispatch == nil,
+              cancelled.action(for: up, dispatch: app.mouseDispatch, now: now, fromAppContent: false) == .ignore
+        else { return ["status button reused a cancelled release or lost its event dispatch"] }
+        print("Panel received one eligible release and ignored the residual event")
+        return []
+    }
+
+    @MainActor private final class ButtonTarget: NSObject {
+        var router = MenuBarClickRouter()
+        var received: [MenuBarClickRouter.Action] = []
+        @objc func pressed(_ sender: NSStatusBarButton) { received.append(router.action(for: sender)) }
+    }
+
+    // Only on a hosted runner. Send a mouse pair to this process's status
+    // window via AppKit's local queue, without moving the system pointer.
+    static func checkMountedButton() async -> [String] {
+        guard ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+              ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted",
+              NuncidWindowPlacement.probeScreen == nil else { return [] }
+        // AppKit may enter a nested tracking loop during mouse-down.
+        let watchdog = DispatchWorkItem {
+            fputs("hosted status dispatch stalled\n", stderr)
+            Darwin.exit(1)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: watchdog)
+        defer { watchdog.cancel() }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        defer { NSStatusBar.system.removeStatusItem(item) }
+        guard let button = item.button else { return ["missing hosted status button"] }
+        let target = ButtonTarget()
+        button.title = "N"
+        button.target = target
+        button.action = #selector(ButtonTarget.pressed(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        let ready = ContinuousClock.now + .seconds(2)
+        repeat {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            button.window?.contentView?.layoutSubtreeIfNeeded()
+            if let window = button.window, window.isVisible, !button.visibleRect.isEmpty { break }
+        } while ContinuousClock.now < ready
+        guard let window = button.window else { return ["missing hosted status window"] }
+        let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        let hit = window.contentView?.hitTest(center)
+        if !window.isVisible { print("hosted status window hidden") }
+        if button.visibleRect.isEmpty { print("hosted status button empty") }
+        if hit == nil { print("hosted status center did not hit") }
+        else if hit === button || hit?.isDescendant(of: button) == true { print("hosted hit status button") }
+        else { print("hosted center hit another view") }
+        var downs = 0, ups = 0
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]) { event in
+            if event.window === window {
+                if event.type == .leftMouseDown || event.type == .rightMouseDown { downs += 1 }
+                else { ups += 1 }
+            }
+            return event
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+        for (index, kind) in ["left", "control", "right"].enumerated() {
+            let time = ProcessInfo.processInfo.systemUptime
+            func event(_ type: NSEvent.EventType, _ time: TimeInterval) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: center, modifierFlags: kind == "control" ? .control : [],
+                                   timestamp: time, windowNumber: window.windowNumber, context: nil,
+                                   eventNumber: index + 1, clickCount: 1, pressure: 1)!
+            }
+            NSApp.postEvent(event(kind == "right" ? .rightMouseUp : .leftMouseUp, time), atStart: true)
+            NSApp.postEvent(event(kind == "right" ? .rightMouseDown : .leftMouseDown, time - 0.001), atStart: true)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while target.received.count <= index && ContinuousClock.now < deadline {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            guard target.received.count == index + 1 else {
+                if downs <= index { print("hosted status missed down") }
+                if ups <= index { print("hosted status missed up") }
+                if target.received.count > index + 1 { print("hosted status duplicate") }
+                return ["hosted status dispatch count for \(kind)"]
+            }
+            guard target.received[index] == (index == 0 ? .toggleDetection : .openMenu) else {
+                return ["hosted status route for \(kind)"]
+            }
+        }
+        print("Hosted status button routed local left, Control and right releases")
+        return []
+    }
+
     static func runAndExit() -> Never {
-        var scans = 0
-        var menus = 0
-        MenuBarClickRouter.route(.left(controlKey: false), scanOnce: { scans += 1 }, openMenu: { menus += 1 })
-        guard scans == 1, menus == 0 else { Darwin.exit(1) }
-        MenuBarClickRouter.route(.right, scanOnce: { scans += 1 }, openMenu: { menus += 1 })
-        guard scans == 1, menus == 1 else { Darwin.exit(1) }
+        SelfTests.verifyMenuBarActivation()
         print("menu click routing probe passed: left=1 target-selection request, right=0 scans")
         Darwin.exit(0)
     }

@@ -583,6 +583,55 @@ private actor ResolverConcurrencyProbe {
         }
     }
 
+    static func verifyMenuBarActivation() {
+        var router = MenuBarClickRouter()
+        func mouse(_ type: NSEvent.EventType, _ time: TimeInterval, control: Bool = false) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: control ? .control : [],
+                               timestamp: time, windowNumber: 42, context: nil,
+                               eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        let left = mouse(.leftMouseUp, 1)
+        func key(_ type: NSEvent.EventType, repeating: Bool = false) -> NSEvent {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 2,
+                             windowNumber: 42, context: nil, characters: " ",
+                             charactersIgnoringModifiers: " ", isARepeat: repeating, keyCode: 49)!
+        }
+        let appKit = NSEvent.otherEvent(with: .appKitDefined, location: .zero, modifierFlags: [], timestamp: 2,
+                                        windowNumber: 42, context: nil, subtype: 0, data1: 0, data2: 0)!
+        func action(_ event: NSEvent?, at now: TimeInterval, dispatch: NSEvent? = nil, content: Bool = false) -> MenuBarClickRouter.Action {
+            router.action(for: event, dispatch: dispatch, now: now, fromAppContent: content)
+        }
+        let right = mouse(.rightMouseUp, 3)
+        let control = mouse(.leftMouseUp, 4, control: true)
+        let cancelled = mouse(.leftMouseUp, 5)
+        let late = mouse(.leftMouseUp, 6)
+        let next = mouse(.leftMouseUp, 7)
+        guard NSApp is NuncidApplication,
+              action(left, at: 1.01, dispatch: left) == .toggleDetection,
+              action(left, at: 1.02, dispatch: left) == .ignore,
+              action(key(.keyDown), at: 2) == .openMenu,
+              action(key(.keyDown, repeating: true), at: 2) == .ignore,
+              action(key(.flagsChanged), at: 2) == .openMenu,
+              action(mouse(.mouseMoved, 2), at: 2) == .openMenu,
+              action(appKit, at: 2) == .openMenu,
+              action(nil, at: 2) == .openMenu,
+              action(right, at: 3.8, dispatch: right) == .openMenu,
+              action(right, at: 3.8, dispatch: right) == .ignore,
+              action(control, at: 4, dispatch: mouse(.leftMouseDown, 3.8)) == .openMenu,
+              action(cancelled, at: 5, dispatch: cancelled, content: true) == .ignore,
+              action(cancelled, at: 5.001) == .ignore,
+              action(cancelled, at: 5.02, dispatch: mouse(.leftMouseDown, 5.01)) == .ignore,
+              action(cancelled, at: 5.01, dispatch: right) == .ignore,
+              action(late, at: 6.51) == .ignore,
+              action(late, at: 6.51, dispatch: late) == .toggleDetection,
+              action(next, at: 6.9, dispatch: next) == .ignore,
+              action(next, at: 7.5, dispatch: mouse(.leftMouseDown, 6)) == .toggleDetection,
+              action(left, at: 1.1, dispatch: left) == .ignore else {
+            fputs("self-test failed: only a fresh left click on the status button may toggle detection\n", stderr); exit(1)
+        }
+        print("Status menu handled non-pointer activation and reserved detection for a fresh left click")
+    }
+
     private static func verifyMenuBarTargetSelection() {
         let start = Date(timeIntervalSince1970: 1_000)
         let target = CGPoint(x: 400, y: 300)
@@ -816,38 +865,7 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: emitted hover state drives the current menu bar icon\n", stderr)
             exit(1)
         }
-        var menuBarScanCount = 0
-        var menuBarOpenCount = 0
-        MenuBarClickRouter.route(
-            .left(controlKey: false),
-            scanOnce: { menuBarScanCount += 1 },
-            openMenu: { menuBarOpenCount += 1 }
-        )
-        guard menuBarScanCount == 1, menuBarOpenCount == 0,
-              MenuBarClickRoutingPolicy.action(for: .left(controlKey: false)) == .scanOnce else {
-            fputs("self-test failed: menu bar left click exactly-once routing\n", stderr)
-            exit(1)
-        }
-        MenuBarClickRouter.route(
-            .left(controlKey: true),
-            scanOnce: { menuBarScanCount += 1 },
-            openMenu: { menuBarOpenCount += 1 }
-        )
-        guard menuBarScanCount == 1, menuBarOpenCount == 1,
-              MenuBarClickRoutingPolicy.action(for: .left(controlKey: true)) == .openMenu else {
-            fputs("self-test failed: menu bar control-click zero-scan secondary routing\n", stderr)
-            exit(1)
-        }
-        MenuBarClickRouter.route(
-            .right,
-            scanOnce: { menuBarScanCount += 1 },
-            openMenu: { menuBarOpenCount += 1 }
-        )
-        guard menuBarScanCount == 1, menuBarOpenCount == 2,
-              MenuBarClickRoutingPolicy.action(for: .right) == .openMenu else {
-            fputs("self-test failed: menu bar right click zero-scan routing\n", stderr)
-            exit(1)
-        }
+        verifyMenuBarActivation()
         guard MenuBarAccessibilityPolicy.openMenuActionName == "Open Nuncid menu" else {
             fputs("self-test failed: menu bar accessibility menu action\n", stderr)
             exit(1)
