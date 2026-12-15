@@ -2329,6 +2329,41 @@ private struct OverlayRootView: View {
         return []
     }
 
+    func checkEarlyChoice(near point: CGPoint) async -> [String] {
+        guard windowDefaults !== UserDefaults.standard else { return ["tracker test requires isolated preferences"] }
+        zoom = InspectionZoom(30)
+        showExploration([], status: "Ready", near: point)
+        defer { hide() }
+        let prefix = String(repeating: "W", count: 63)
+        let options = [Tracker(rawValue: prefix + "W")!, .pma, Tracker(rawValue: prefix + "A")!]
+        var replies: [Tracker] = []
+        func present() -> Bool {
+            chooseTracker(for: "LONGPROJECT1-9223372036854775807", options: options, verified: false) {
+                if let tracker = $0 { replies.append(tracker) }
+            }
+        }
+        func visible(_ choice: TrackerChoice, _ index: Int) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !choice.selection.isVisible(index) && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return choice.selection.isVisible(index) && debugChoice?.highlighted == index && replies.isEmpty
+        }
+        // No layout or actor yield before Up. The view can first appear
+        // with a selection that already points outside the viewport.
+        guard debugOnProbeDisplay, present(), debugChoiceKey(126), let first = debugChoice,
+              await visible(first, 2) else { return ["early Up did not reveal the final tracker"] }
+        guard debugChoiceKey(125), await visible(first, 0), debugChoiceKey(126),
+              cancelTrackerChoice(), present(), debugChoiceKey(125), let second = debugChoice,
+              second.id != first.id, await visible(second, 0),
+              debugChoiceKey(126), await visible(second, 2), debugReturn(),
+              replies == [options[2]], debugChoice == nil else {
+            return ["a replaced tracker choice scrolled or answered the wrong row"]
+        }
+        print("Early Up revealed the last tracker and a replacement confirmed only its own visible row")
+        return []
+    }
+
     func checkScrolledChoice(near point: CGPoint) async -> [String] {
         guard windowDefaults !== UserDefaults.standard else { return ["tracker test requires isolated preferences"] }
         showExploration([], status: "Ready", near: point)
