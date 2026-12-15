@@ -14,7 +14,8 @@ import uuid
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
-assert os.environ.get("CI") == "true", "Run on CI, never on the operator's displays"
+if os.environ.get("CI") != "true" or not __debug__:
+    raise SystemExit("Run only on CI with assertions enabled, never on the operator's displays")
 SIGN = ROOT / ".build/artifacts/sparkle/Sparkle/bin/sign_update"
 SEED = base64.b64encode(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")).decode()
 PUBLIC = base64.b64encode(bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")).decode()
@@ -31,7 +32,40 @@ def sign(path):
     return subprocess.check_output([str(SIGN), "--ed-key-file", "-", "-p", str(path)], input=SEED, text=True).strip()
 
 
-def fixture(expect_failure):
+def wait_for_quit_install(process, installed, identifier):
+    exit_status = process.wait(timeout=15)
+    assert exit_status == 0, "Normal quit did not succeed"
+    for _ in range(300):
+        try:
+            info = plistlib.loads((installed / "Contents/Info.plist").read_bytes())
+        except FileNotFoundError:
+            pass  # The bundle may be between moves.
+        else:
+            assert info["CFBundleIdentifier"] == identifier
+            if info["CFBundleVersion"] == "2":
+                subprocess.run(["codesign", "--verify", "--deep", "--strict", str(installed)], check=True)
+                return time.monotonic()
+        time.sleep(0.1)
+    raise AssertionError("Sparkle did not install build 2 after normal quit")
+
+
+def verify_later_launch(installed, output, installed_at):
+    # Observe the quit fixture while the other two update cycles run.
+    time.sleep(max(0, installed_at + 5 - time.monotonic()))
+    assert output.read_text() == "quitting-with-update", "Unexpected relaunch after normal quit"
+    subprocess.run([str(installed / "Contents/MacOS/Nuncid"), "--reopen-after-quit-probe"],
+                   check=True, timeout=15)
+    assert output.read_text() == "installed;preferences-preserved"
+    print("Normal quit installed signed build 2 without a relaunch during observation, later launch preserved preferences")
+
+
+def fixture(mode):
+    name, expected = {
+        "reject": ("rejection", "rejected;installed-app-preserved"),
+        "restart": ("upgrade", "installed;preferences-preserved"),
+        "quit": ("quit", "quitting-with-update"),
+    }[mode]
+    expect_failure = mode == "reject"
     # Keep test bundles out of Trash (AppCleaner may watch it). CI disposes of
     # its isolated machine; no local app or preference domain is touched.
     root = Path(tempfile.mkdtemp(prefix="nuncid-update-integration-"))
@@ -51,6 +85,7 @@ def fixture(expect_failure):
                     SUPublicEDKey=PUBLIC, SUFeedURL=base + "/appcast.xml",
                     SURequireSignedFeed=True, SUVerifyUpdateBeforeExtraction=True,
                     NuncidProbeResultPath=str(output), NuncidProbeExpectsFailure=expect_failure,
+                    NuncidProbeNormalQuit=mode == "quit",
                     SUEnableAutomaticChecks=True, SUAutomaticallyUpdate=True, SUAllowsAutomaticUpdates=True)
         if build == "2":
             data.update(NuncidVersionScheme="inspr-calver-3", NuncidCanonicalVersion="991231235959.0.0", NuncidReleaseSequence=9999)
@@ -75,11 +110,10 @@ def fixture(expect_failure):
     feed = root / "download/appcast.xml"
     feed.write_bytes(ET.tostring(rss, encoding="utf-8", xml_declaration=True) + b"\n")
     sign(feed)
-    log_path = ROOT / ".build" / ("update-rejection.log" if expect_failure else "update-upgrade.log")
+    log_path = ROOT / ".build" / f"update-{name}.log"
     with log_path.open("w") as log:
         process = subprocess.Popen([str(installed / "Contents/MacOS/Nuncid")], stdout=log, stderr=log)
         try:
-            expected = "rejected;installed-app-preserved" if expect_failure else "installed;preferences-preserved"
             observed = ""
             for _ in range(120):
                 if output.exists():
@@ -90,6 +124,8 @@ def fixture(expect_failure):
                         raise AssertionError(f"Sparkle integration: {observed}; inspect {log_path}")
                 time.sleep(1)
             assert observed == expected, f"Sparkle integration timed out: {observed}; inspect {log_path}"
+            if mode == "quit":
+                return installed, output, wait_for_quit_install(process, installed, identifier)
             installed_build = plistlib.loads((installed / "Contents/Info.plist").read_bytes())["CFBundleVersion"]
             assert installed_build == ("1" if expect_failure else "2")
             print(expected)
@@ -124,6 +160,8 @@ with tempfile.TemporaryDirectory(dir=ROOT / ".build") as directory:
             if process.poll() is None:
                 process.terminate()
             process.wait(timeout=10)
-fixture(True)
-fixture(False)
+quit_install = fixture("quit")
+fixture("reject")
+fixture("restart")
+verify_later_launch(*quit_install)
 print("Real Sparkle signature rejection, staging, user-triggered install, relaunch and preference preservation passed")

@@ -16,7 +16,12 @@ import Combine
             try? value.write(to: result, atomically: true, encoding: .utf8)
         }
         let defaults = UserDefaults.standard
+        let normalQuit = Bundle.main.object(forInfoDictionaryKey: "NuncidProbeNormalQuit") as? Bool == true
         if Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "2" {
+            if normalQuit && !CommandLine.arguments.contains("--reopen-after-quit-probe") {
+                record("unexpected-automatic-relaunch")
+                Darwin.exit(1)
+            }
             record(defaults.string(forKey: "updateProbe.preserved") == "yes" ? "installed;preferences-preserved" : "preferences-lost")
             Darwin.exit(0)
         }
@@ -39,6 +44,11 @@ import Combine
                     }
                     guard let restart = driver.presentation.action, case .restart = restart else {
                         record("missing-restart"); Darwin.exit(1)
+                    }
+                    if normalQuit {
+                        record("quitting-with-update")
+                        NSApp.terminate(nil)
+                        return
                     }
                     menu.performActionForItem(at: 0)
                     guard driver.state == .ready, driver.canAct, menu.items[0].title == restart.title,
