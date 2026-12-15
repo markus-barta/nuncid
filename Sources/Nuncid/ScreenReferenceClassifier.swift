@@ -61,7 +61,7 @@ enum ScreenReferenceClassifier {
         return compiled
     }
     private static let url = regex(#"(?i)https?://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/(pull|actions/runs)/([0-9]+)(?![\w.-])"#)
-    private static let issueURL = regex(#"(?i)(https?://[^\s?#]+?)/(?:issues|p/([a-z][a-z0-9]{1,11}))/([a-z][a-z0-9]{1,11})-([0-9]+)(?:/)?(?![\w./%-])"#)
+    private static let issueURL = regex(#"((?i:https?)://[^\s?#]+?)/(?:(?i:issues)|(?i:p)/([A-Za-z][A-Za-z0-9]{1,11}))/([A-Za-z][A-Za-z0-9]{1,11})-([0-9]+)(?:/)?(?![\w./%-])"#)
     private static let label = regex(#"(?i)(?<![\w-])(?:release-)?(PR|pull[ -]+request|ticket|issue)\s*(?:number\s*|no\.?\s*|[:#]\s*)?([0-9]+)(?![\w]|\.[0-9])"#)
     private static let words = regex(#"'[^']*'|"[^"]*"|[;&|\n]|[^\s;&|]+"#)
     private static let inheritedLabel = regex(#"(?i)(?:\bgh\s+pr\s+(?:view|checks|diff|merge)|\bgh\s+run\s+view|\bPR|\bpull[ -]+request|\bticket|\bissue)\s*[:#]?\s*$"#)

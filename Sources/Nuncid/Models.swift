@@ -174,8 +174,8 @@ struct TicketLine: Codable, Hashable, Identifiable, Sendable {
               let repo = gitHubRepository else { return nil }
         let identity = CandidateSpec.pullRequest(number: number, repo: repo).cacheKey
         let expected = "https://github.com/\(repo)/pull/\(number)"
-        guard id == "gh:\(key)" || id.lowercased() == identity,
-              destination == nil || destination?.lowercased() == expected,
+        guard id.containsOnlyASCII, id == "gh:\(key)" || id.lowercased() == identity,
+              destination.map({ $0.containsOnlyASCII && $0.lowercased() == expected }) ?? true,
               let url = URL(string: expected) else { return nil }
         return (identity, url)
     }
@@ -188,7 +188,8 @@ struct TicketLine: Codable, Hashable, Identifiable, Sendable {
         default:
             // Cached cards follow current Settings, including endpoint migration,
             // primary changes, and deliberately unconfigured browser links.
-            guard let connection = TrackerDirectory.shared.connections.first(where: { $0.id == source }),
+            guard TokenParser.canonicalIssueKey(key) == key,
+                  let connection = TrackerDirectory.shared.connections.first(where: { $0.id == source }),
                   let destination = connection.destination(key: key) else { return nil }
             return URL(string: destination)
         }
@@ -395,7 +396,7 @@ struct PinnedEditState: Equatable {
         if literal != nil { literal?.append("-"); return }
         let prefix = projectQuery.isEmpty ? appliedPrefix + (numberBuffer ?? "") : projectQuery
         clear()
-        literal = prefix.uppercased() + "-"
+        literal = (prefix.containsOnlyASCII ? prefix.uppercased() : prefix) + "-"
     }
 
     mutating func appendDigits(_ value: String) {
@@ -405,7 +406,10 @@ struct PinnedEditState: Equatable {
     }
 
     mutating func appendLetters(_ value: String) {
-        if literal != nil { literal?.append(value.uppercased()); return }
+        if literal != nil {
+            literal?.append(value.containsOnlyASCII ? value.uppercased() : value)
+            return
+        }
         numberBuffer = nil
         if projectQuery.isEmpty { endContinuation() }
         projectQuery += value
@@ -494,6 +498,7 @@ enum ProjectMatcher {
 
         func suggestion(for rawQuery: String, current: String? = nil) -> Suggestion? {
             if rawQuery.contains(where: \.isNumber) {
+                guard rawQuery.containsOnlyASCII else { return nil }
                 let exact = rawQuery.uppercased()
                 return projects.first { $0.key == exact }.map { Suggestion(project: $0, canApplyAutomatically: true) }
             }
@@ -538,7 +543,12 @@ enum ProjectMatcher {
             let supported = winner.score > 0 && terms[winner.index].contains { term in
                 term.contains { query.contains($0) }
             }
-            return Suggestion(project: projects[winner.index], canApplyAutomatically: supported)
+            let project = projects[winner.index]
+            // Keep accented names and aliases searchable. A fuzzy Unicode
+            // resemblance alone must wait for deliberate confirmation.
+            let intentional = rawQuery.containsOnlyASCII
+                || ([project.name] + project.aliases).contains { $0.utf8.elementsEqual(rawQuery.utf8) }
+            return Suggestion(project: project, canApplyAutomatically: supported && intentional)
         }
     }
 

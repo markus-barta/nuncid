@@ -33,15 +33,19 @@ private struct CacheEntry: Codable {
     /// Never reuse a card under another profile, ticket or repository.
     /// A valid miss has no card to check and keeps its shorter expiry.
     func restored(for key: String) -> CacheEntry? {
+        guard key.containsOnlyASCII else { return nil }
         guard let line else { return self }
+        guard line.id.containsOnlyASCII else { return nil }
         if key.hasPrefix("issue:") {
             guard line.source.lowercased() != "gh", !line.source.utf8.contains(UInt8(ascii: ":")),
                   line.id == "\(line.source):\(line.key)" else { return nil }
-            if key == "issue:\(line.id)" { return self }
             let prefix = "issue:\(line.source):"
             guard key.hasPrefix(prefix),
                   TicketResolver.matchesIssueKey(requested: String(key.dropFirst(prefix.count)), returned: line.key) else { return nil }
-            return self
+            let canonical = line.key.uppercased()
+            if line.key == canonical { return self }
+            return CacheEntry(line: TicketLine(key: canonical, state: line.state, title: line.title,
+                source: line.source, metadata: line.metadata, detail: line.detail), savedAt: savedAt)
         }
         if key.hasPrefix("run:") {
             return line.id == key && line.workflowRunTarget != nil ? self : nil
@@ -164,6 +168,7 @@ actor TicketResolver {
         if lookupForTesting == nil, case let .issue(tracker, _) = spec,
            !TrackerDirectory.shared.connections.contains(where: { $0.tracker == tracker }) { return nil }
         let key = spec.cacheKey
+        guard key.containsOnlyASCII else { return nil }
         if let entry = cache[key], entry.isFresh(key: key, at: Date()) { return entry }
         // Wake on completion, cancellation or clear. If the owner was cancelled,
         // the first surviving caller takes over and the rest join that lookup.
@@ -295,7 +300,7 @@ actor TicketResolver {
 
     func forgetMisses(for specs: [CandidateSpec]) {
         applyPendingClear()
-        for spec in specs {
+        for spec in specs where spec.cacheKey.containsOnlyASCII {
             if let entry = cache[spec.cacheKey], entry.line == nil {
                 cache.removeValue(forKey: spec.cacheKey)
                 scheduleSave()
@@ -323,7 +328,8 @@ actor TicketResolver {
     }
 
     private func resolveIssue(tracker: Tracker, key: String) async -> TicketLine? {
-        guard TrackerDirectory.shared.connections.contains(where: { $0.tracker == tracker }),
+        guard TokenParser.canonicalIssueKey(key) == key,
+              TrackerDirectory.shared.connections.contains(where: { $0.tracker == tracker }),
               let data = await Self.readPaimos(tracker, ["issue", "get", key]) else { return nil }
         return Self.issueLine(data: data, tracker: tracker, key: key)
     }
@@ -331,18 +337,19 @@ actor TicketResolver {
     static func issueLine(data: Data, tracker: Tracker, key: String) -> TicketLine? {
         guard let issue = try? JSONDecoder().decode(PaimosIssue.self, from: data),
               Self.matchesIssueKey(requested: key, returned: issue.issueKey) else { return nil }
+        let canonical = issue.issueKey.uppercased()
         let metadata = [
             issue.type?.replacingOccurrences(of: "_", with: " "),
             issue.priority.map { "\($0) priority" },
         ].compactMap { $0 }.joined(separator: " · ")
         return TicketLine(
-            key: issue.issueKey,
+            key: canonical,
             state: issue.status,
             title: issue.title,
             source: tracker.rawValue,
             metadata: metadata,
             detail: Self.excerpt(issue.description),
-            destination: TrackerDirectory.shared.connections.first { $0.tracker == tracker }?.destination(key: issue.issueKey)
+            destination: TrackerDirectory.shared.connections.first { $0.tracker == tracker }?.destination(key: canonical)
         )
     }
 
@@ -352,7 +359,8 @@ actor TicketResolver {
     }
 
     static func matchesIssueKey(requested: String, returned: String) -> Bool {
-        let key = requested.uppercased(), result = returned.uppercased()
+        guard let key = TokenParser.canonicalIssueKey(requested),
+              let result = TokenParser.canonicalIssueKey(returned) else { return false }
         return key == result || (key.hasPrefix("GLINT-") && result == "NUNCID-" + key.dropFirst(6))
     }
 
@@ -553,6 +561,11 @@ actor TicketResolver {
         let differentProfile = CandidateSpec.issue(tracker: .pma, key: line.key)
         entries[differentProfile.cacheKey] = CacheEntry(line: line, savedAt: savedAt)
         entries["issue:ppm:SAMPLE-901"] = CacheEntry(line: line, savedAt: savedAt)
+        let forged = TicketLine(key: "ſAMPLE-902", state: "open", title: "Test", source: "ppm")
+        entries["issue:ppm:SAMPLE-902"] = CacheEntry(line: forged, savedAt: savedAt)
+        entries["issue:ppm:KEY-73"] = CacheEntry(line: nil, savedAt: savedAt)
+        let mixed = TicketLine(key: "keY-74", state: "open", title: "Test", source: "ppm")
+        entries["issue:ppm:KEY-74"] = CacheEntry(line: mixed, savedAt: savedAt)
         let alias = CandidateSpec.issue(tracker: .ppm, key: "GLINT-42")
         let current = TicketLine(key: "NUNCID-42", state: "open", title: "Test", source: "ppm")
         entries[alias.cacheKey] = CacheEntry(line: current, savedAt: savedAt)
@@ -581,7 +594,12 @@ actor TicketResolver {
               await loaded.cache[sameNumber.cacheKey] == nil, await loaded.cache[crossed.id] == nil else {
             return ["reload must preserve a valid legacy PR and discard only crossed repository rows"]
         }
-        guard await loaded.cache.count == 131, await loaded.resolve(spec) == line,
+        guard await loaded.cache["issue:ppm:SAMPLE-902"] == nil, await loaded.cache["issue:ppm:KEY-73"] == nil,
+              await loaded.resolve(.issue(tracker: .ppm, key: "KEY-74")) == nil,
+              let fixed = await loaded.resolveWithExpiry(.issue(tracker: .ppm, key: "KEY-74")),
+              fixed.line.id == "ppm:KEY-74", fixed.expiresAt == savedAt.addingTimeInterval(900),
+              await requests.sent.isEmpty else { return ["cache mixed up a project identity or renewed an old result"] }
+        guard await loaded.cache.count == 132, await loaded.resolve(spec) == line,
               await loaded.resolve(alias) == current, await loaded.resolve(miss) == nil,
               let restoredRun = await loaded.resolveWithExpiry(run), restoredRun.line == validRun,
               restoredRun.expiresAt == savedAt.addingTimeInterval(300), validRun.destinationURL?.absoluteString == url.lowercased(),
