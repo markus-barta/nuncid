@@ -206,12 +206,16 @@ enum OverlayMetrics {
 
     static func boundedTextHeight(_ text: String, font: NSFont, width: CGFloat, lineLimit: Int) -> CGFloat {
         guard !text.isEmpty, width > 0, lineLimit > 0 else { return 0 }
+        // AppKit can stop once enough lines are laid out. Leave room
+        // for taller fallback glyphs to finish the last visible line.
+        let row = lineHeight(for: font)
+        let limit = row * CGFloat(lineLimit)
         let bounds = (text as NSString).boundingRect(
-            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            with: CGSize(width: width, height: limit + 3 * row),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: font]
         )
-        return min(ceil(bounds.height), lineHeight(for: font) * CGFloat(lineLimit))
+        return min(ceil(bounds.height), limit)
     }
 
     static func lineHeight(for font: NSFont) -> CGFloat {

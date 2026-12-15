@@ -1406,6 +1406,14 @@ private actor ResolverConcurrencyProbe {
               changed.window.height < mixed.window.height else {
             fputs("self-test failed: same-width card change or independent title and detail slots\n", stderr); exit(1)
         }
+        let titleFont = NSFont.systemFont(ofSize: 17, weight: .semibold)
+        let wrapped = String(repeating: "🌎 Straße 空 مرحبا ", count: 40)
+        for limit in 1...4 {
+            let measured = OverlayMetrics.boundedTextHeight(wrapped, font: titleFont, width: 160, lineLimit: limit)
+            guard measured == OverlayMetrics.lineHeight(for: titleFont) * CGFloat(limit) else {
+                fputs("self-test failed: clipped multilingual card text\n", stderr); exit(1)
+            }
+        }
         var shortTemporaryPreferences = customPresentation
         shortTemporaryPreferences.alternativePreviews = 6
         shortTemporaryPreferences.customWidth = 420
