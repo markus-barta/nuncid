@@ -7,39 +7,23 @@ enum MenuBarScanOutcome: Equatable {
     case permissionRequired
 }
 
-enum MenuBarPointerClick: Equatable {
-    case left(controlKey: Bool)
-    case right
-}
-
-enum MenuBarClickAction: Equatable {
-    case scanOnce
-    case openMenu
-}
-
-enum MenuBarClickRoutingPolicy {
-    static func action(for click: MenuBarPointerClick) -> MenuBarClickAction {
-        switch click {
-        case let .left(controlKey): return controlKey ? .openMenu : .scanOnce
-        case .right: return .openMenu
-        }
-    }
-}
-
 enum MenuBarAccessibilityPolicy {
     static let openMenuActionName = "Open Nuncid menu"
 }
 
-enum MenuBarClickRouter {
-    static func route(
-        _ click: MenuBarPointerClick,
-        scanOnce: () -> Void,
-        openMenu: () -> Void
-    ) {
-        switch MenuBarClickRoutingPolicy.action(for: click) {
-        case .scanOnce: scanOnce()
-        case .openMenu: openMenu()
-        }
+struct MenuBarClickRouter {
+    enum Action { case toggleDetection, openMenu }
+    private var lastToggle = -TimeInterval.infinity
+
+    // A keyboard or accessibility action can arrive without a mouse event.
+    // An unrelated or already handled event must not start detection.
+    mutating func action(for event: NSEvent?, buttonWindow: Int?) -> Action {
+        guard let event, event.type == .leftMouseUp,
+              let buttonWindow, event.windowNumber == buttonWindow,
+              !event.modifierFlags.contains(.control),
+              event.timestamp > lastToggle else { return .openMenu }
+        lastToggle = event.timestamp
+        return .toggleDetection
     }
 }
 
@@ -94,6 +78,7 @@ enum MenuBarClickRouter {
     private let state: AppState
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let scanFeedback = MenuBarScanFeedbackController()
+    private var clickRouter = MenuBarClickRouter()
     private var cancellables = Set<AnyCancellable>()
     private var menuActionTargets: [MenuBarActionTarget] = []
 
@@ -122,21 +107,15 @@ enum MenuBarClickRouter {
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
-        guard let event = NSApp.currentEvent else { return }
-        let click: MenuBarPointerClick
-        switch event.type {
-        case .leftMouseUp: click = .left(controlKey: event.modifierFlags.contains(.control))
-        case .rightMouseUp: click = .right
-        default: return
+        // Opening the menu calls performClick with a temporary menu attached.
+        guard statusItem.menu == nil else { return }
+        switch clickRouter.action(for: NSApp.currentEvent, buttonWindow: sender.window?.windowNumber) {
+        case .toggleDetection: toggleDetection(from: sender)
+        case .openMenu: openMenu(from: sender)
         }
-        MenuBarClickRouter.route(
-            click,
-            scanOnce: { [weak self] in self?.scanOnce(from: sender) },
-            openMenu: { [weak self] in self?.openMenu(from: sender) }
-        )
     }
 
-    private func scanOnce(from button: NSStatusBarButton) {
+    private func toggleDetection(from button: NSStatusBarButton) {
         let outcome = state.performMenuBarScan()
         switch outcome {
         case .armed:
@@ -150,11 +129,12 @@ enum MenuBarClickRouter {
     }
 
     private func openMenu(from button: NSStatusBarButton) {
+        guard statusItem.menu == nil else { return }
         state.refreshScreenRecordingAccess()
         let menu = makeMenu()
         statusItem.menu = menu
+        defer { statusItem.menu = nil }
         button.performClick(nil)
-        statusItem.menu = nil
     }
 
     private func makeMenu() -> NSMenu {
@@ -495,14 +475,9 @@ enum MenuBarFeedback: String, CaseIterable {
 }
 
 #if DEBUG
-enum MenuBarClickRoutingProbe {
+@MainActor enum MenuBarClickRoutingProbe {
     static func runAndExit() -> Never {
-        var scans = 0
-        var menus = 0
-        MenuBarClickRouter.route(.left(controlKey: false), scanOnce: { scans += 1 }, openMenu: { menus += 1 })
-        guard scans == 1, menus == 0 else { Darwin.exit(1) }
-        MenuBarClickRouter.route(.right, scanOnce: { scans += 1 }, openMenu: { menus += 1 })
-        guard scans == 1, menus == 1 else { Darwin.exit(1) }
+        SelfTests.verifyMenuBarActivation()
         print("menu click routing probe passed: left=1 target-selection request, right=0 scans")
         Darwin.exit(0)
     }
