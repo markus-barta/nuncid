@@ -875,10 +875,37 @@ private struct PinnedContext: View {
     }
 }
 
-private struct ManualRetry {
+private struct LookupAction {
+    enum Kind {
+        case retry(LookupFailure.Tool?)
+        case confirmHost
+
+        var heading: String {
+            switch self {
+            case let .retry(tool): return tool?.unavailableMessage ?? "No verified match"
+            case .confirmHost: return GitHubHostConfirmation.headline
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .retry: return "Retry"
+            case .confirmHost: return "Look up on github.com"
+            }
+        }
+
+        var image: String {
+            switch self {
+            case .retry: return "arrow.clockwise"
+            case .confirmHost: return "globe"
+            }
+        }
+    }
+
     let id = UUID()
     let target: String
-    let missingTool: LookupFailure.Tool?
+    let kind: Kind
+    var description: String { "\(kind.label) · \(target)" }
     let perform: ((UUID) -> Void)?
     var pending: Bool { perform == nil }
 
@@ -910,7 +937,7 @@ private struct OverlayContent: View {
     let onCycleProject: (Int) -> Void
     var navigation: InspectionNavigation = .all
     var guidance: EntryGuidance? = nil
-    var retry: ManualRetry? = nil
+    var retry: LookupAction? = nil
     var onDismissGuidance: () -> Void = {}
     var trackerChoice: TrackerChoice? = nil
     var liveResize = false
@@ -1060,11 +1087,11 @@ private struct OverlayContent: View {
             .overlay(alignment: .top) { Divider() }
         } else if let retry {
             Button(action: retry.submit) {
-                Label("Retry", systemImage: "arrow.clockwise")
+                Label(retry.kind.label, systemImage: retry.kind.image)
             }
             .disabled(retry.pending)
-            .help("Retry \(retry.target)")
-            .accessibilityLabel("Retry \(retry.target)")
+            .help(retry.description)
+            .accessibilityLabel(retry.description)
             .measureForCardProbe("retry")
             .frame(maxWidth: .infinity)
             .frame(height: 34)
@@ -1121,7 +1148,7 @@ private struct OverlayContent: View {
         if let retry, !retry.pending {
             // Reserve a full line for the destination even on the smallest card.
             VStack(spacing: height < 54 ? 0 : 4) {
-                Text(retry.missingTool?.unavailableMessage ?? "No verified match").font(.headline)
+                Text(retry.kind.heading).font(.headline)
                 Text(retry.target).font(.callout).foregroundStyle(.secondary)
                     .lineLimit(height < 54 ? 1 : 2)
                     .minimumScaleFactor(0.92).truncationMode(.middle)
@@ -1543,7 +1570,7 @@ struct AppearanceCardPreview: View {
 
     @Published var trackerChoice: TrackerChoice?
     @Published var guidance: EntryGuidance?
-    @Published var retry: ManualRetry?
+    @Published var retry: LookupAction?
     @Published var preferences = PresentationPreferences.load()
     @Published var scrollModifier = PopupInteractionPreferences.load().scrollModifier
     @Published var liveResize = false
@@ -1608,6 +1635,7 @@ private struct OverlayRootView: View {
     var onExploreNavigation: ((Int, Bool) -> Bool)?
     var onClose: (() -> Void)?
     var onInput: ((PinnedInputEvent) -> Void)?
+    var onConfirmGitHub: ((CandidateSpec) -> Void)?
     private var readPaste = { NSPasteboard.general.string(forType: .string) ?? "" }
     var onLeaveInput: (() -> Void)?
     var onSelectionChange: ((TicketLine) -> Void)?
@@ -1737,8 +1765,12 @@ private struct OverlayRootView: View {
     var debugInput: String? { viewState.entry.draft.text }
     var debugGuidance: EntryGuidance? { viewState.guidance }
     var debugChoice: TrackerChoice? { viewState.trackerChoice }
+    var debugHostAction: (() -> Void)? {
+        guard let action = viewState.retry, case .confirmHost = action.kind else { return nil }
+        return action.submit
+    }
     var debugRetry: (() -> Void)? {
-        guard let action = viewState.retry, !action.pending else { return nil }
+        guard let action = viewState.retry, case .retry = action.kind, !action.pending else { return nil }
         return action.submit
     }
     func debugChoiceKey(_ code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> Bool {
@@ -2276,7 +2308,7 @@ private struct OverlayRootView: View {
     }
 
     func showExploration(_ lines: [TicketLine], selecting id: String? = nil, status: String?, near point: CGPoint,
-                         refreshing: Bool = false, gitHub: Bool = false) {
+                         refreshing: Bool = false, gitHub: Bool = false, confirmation: GitHubHostConfirmation? = nil) {
         let visible = Array(lines.prefix(HoverResultPolicy.maximumResults))
         let index = id.flatMap { selected in visible.firstIndex { $0.id == selected } } ?? 0
         if refreshing {
@@ -2297,6 +2329,7 @@ private struct OverlayRootView: View {
         if isSticky { renderPinned(useSavedPosition: false) } else { renderTemporary() }
         if !refreshing { panel.orderFrontRegardless() }
         if previousID != selectedLine?.id, let selectedLine { onSelectionChange?(selectedLine) }
+        if let confirmation { offerGitHub(confirmation) }
     }
 
     // Keep the controls, help and event handlers in agreement. A manual
@@ -2477,19 +2510,31 @@ private struct OverlayRootView: View {
     var retryPending: Bool { viewState.retry?.pending == true }
 
     func offerRetry(_ target: String, missingTool: LookupFailure.Tool? = nil, action: @escaping () -> Void) {
+        offerAction(.retry(missingTool), target: target, action: action)
+    }
+
+    func offerGitHub(_ confirmation: GitHubHostConfirmation) {
+        guard hasGitHubEntry, statusText == confirmation.status else { return }
+        offerAction(.confirmHost, target: confirmation.target) { [weak self] in
+            guard let self, hasGitHubEntry, statusText == confirmation.status else { return }
+            onConfirmGitHub?(confirmation.spec)
+        }
+    }
+
+    private func offerAction(_ kind: LookupAction.Kind, target: String, action: @escaping () -> Void) {
         guard isVisible, selectedLine == nil, !requiresPermissionGuide else { return }
         manualMiss = true
-        viewState.retry = ManualRetry(target: target, missingTool: missingTool) { [weak self] id in
+        viewState.retry = LookupAction(target: target, kind: kind) { [weak self] id in
             guard let self, viewState.retry?.id == id, isVisible, !requiresPermissionGuide else { return }
-            // Consume this exact button before dispatch. A stale click must
-            // never retry a newer failure, even for the same key.
+            // Consume only this button. A queued click cannot confirm or
+            // retry a later reference even when it has the same number.
             clearRetry()
             action()
         }
     }
 
     func retryStarted(_ target: String) {
-        viewState.retry = ManualRetry(target: target, missingTool: nil, perform: nil)
+        viewState.retry = LookupAction(target: target, kind: .retry(nil), perform: nil)
     }
 
     func clearRetry() {

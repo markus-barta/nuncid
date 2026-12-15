@@ -194,6 +194,13 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func connectNavigation() {
+        overlay.onConfirmGitHub = { [weak self] spec in
+            guard let self else { return }
+            exploration.holdPresentation()
+            directGeneration += 1
+            resetEditing()
+            resolveGitHub(spec)
+        }
         overlay.onCycleProject = { [weak self] direction in self?.cycleProject(direction) }
         overlay.manualEntryState = { [weak self] in
             guard let self else { return (.none, nil) }
@@ -719,6 +726,33 @@ enum LookupSourceLifecyclePolicy {
         guard await reads.sent == expected, overlay.selectedLine?.key == "SAMPLE-56" else {
             return ["explicit key, deliberate project or visible ticket continuation changed"]
         }
+        let savedPin = PinnedTicketContext.load(defaults: defaults)
+        for (command, spec) in [("gh pr view 61 -Rexample/demo", CandidateSpec.pullRequest(number: 61, repo: "example/demo")),
+                                ("gh run view 62 --repo example/demo", .workflowRun(id: 62, repo: "example/demo"))] {
+            coordinator.handleInput(.paste(command))
+            guard let stale = overlay.debugHostAction, coordinator.editTask == nil, coordinator.currentContext == nil,
+                  overlay.debugVisibleStatus == GitHubHostConfirmation(spec)?.status,
+                  await reads.sent == expected else { return ["bare repository sent a lookup or lost its target"] }
+            coordinator.handleInput(.paste(command))
+            stale()
+            guard let confirm = overlay.debugHostAction, coordinator.editTask == nil else { return ["old host button stayed live"] }
+            confirm()
+            confirm()
+            await coordinator.editTask?.value
+            expected.append(spec)
+            guard await reads.sent == expected, overlay.debugHostAction == nil,
+                  PinnedTicketContext.load(defaults: defaults) == savedPin else {
+                return ["host choice must resolve only the displayed target once"]
+            }
+            coordinator.handleInput(.paste(command))
+            guard let repeated = overlay.debugHostAction, coordinator.editTask == nil else {
+                return ["host choice must not become a preference or a cached approval"]
+            }
+            coordinator.handleInput(.letters("S"))
+            repeated()
+            guard await reads.sent == expected, overlay.debugHostAction == nil else { return ["editing retained host choice"] }
+        }
+        print("Bare GitHub commands waited for one target-specific click and retired stale choices")
         return []
     }
 
@@ -2435,6 +2469,12 @@ enum LookupSourceLifecyclePolicy {
                           replacingProject: project == nil ? replacing : nil)
         case let .github(spec):
             resolveGitHub(spec)
+        case let .confirmGitHub(spec):
+            guard let confirmation = GitHubHostConfirmation(spec) else { return }
+            overlay.setInput(nil)
+            overlay.showPinnedStatus(confirmation.status, gitHub: true)
+            overlay.offerGitHub(confirmation)
+            activity.status(GitHubHostConfirmation.headline)
         }
     }
 

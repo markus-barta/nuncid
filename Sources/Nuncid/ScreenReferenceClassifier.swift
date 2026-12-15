@@ -18,6 +18,7 @@ enum ScreenReferenceDecision: Hashable, Sendable {
     case ignore
     case unresolved
     case lookup(CandidateSpec)
+    case confirmGitHub(CandidateSpec)
 }
 
 struct ClassifiedScreenReference: Hashable, Sendable {
@@ -34,13 +35,21 @@ struct ClassifiedScreenReference: Hashable, Sendable {
     var scopeWithheld = false
     var contextGroup: Int? = nil
 
+    /// Identified target, including an unconfirmed one. Only lookupSpecs
+    /// can authorize dispatch to an automatic worker.
     var spec: CandidateSpec? {
-        if case let .lookup(spec) = decision { return spec }
+        switch decision {
+        case let .lookup(spec), let .confirmGitHub(spec): return spec
+        case .ignore, .unresolved: return nil
+        }
+    }
+    var gitHubConfirmation: CandidateSpec? {
+        if case let .confirmGitHub(spec) = decision { return spec }
         return nil
     }
     var isVisibleCandidate: Bool { decision != .ignore }
     var lookupSpecs: [CandidateSpec] {
-        guard let spec else { return [] }
+        guard case let .lookup(spec) = decision else { return [] }
         guard category == .issue, !hasExplicitURL,
               case let .issue(_, key) = spec, let project = key.split(separator: "-").first else { return [spec] }
         return TrackerDirectory.shared.routes(for: String(project)).map { .issue(tracker: $0, key: key) }
@@ -112,6 +121,7 @@ enum ScreenReferenceClassifier {
         let verb: String
         let number: Word
         let scope: [String]
+        let explicitHost: Bool
         let invalidScope: Bool
         let span: NSRange
     }
@@ -125,6 +135,7 @@ enum ScreenReferenceClassifier {
     enum Paste: Equatable {
         case issue(project: String?, number: Int, tracker: Tracker?)
         case github(CandidateSpec)
+        case confirmGitHub(CandidateSpec)
         case rejected(EntryGuidance)
     }
 
@@ -173,8 +184,9 @@ enum ScreenReferenceClassifier {
             guard !command.invalidScope, Set(command.scope).count == 1, let repo = command.scope.first else {
                 return .rejected(command.category == .workflowRun ? .workflow : .pullRequest)
             }
-            return .github(command.category == .workflowRun
-                ? .workflowRun(id: number, repo: repo) : .pullRequest(number: number, repo: repo))
+            let spec: CandidateSpec = command.category == .workflowRun
+                ? .workflowRun(id: number, repo: repo) : .pullRequest(number: number, repo: repo)
+            return command.explicitHost ? .github(spec) : .confirmGitHub(spec)
         } else {
             guard label.firstMatch(in: text, options: .anchored, range: fullRange(text)) != nil,
                   TokenParser.parse([text]).count == 1 else { return incomplete }
@@ -191,6 +203,7 @@ enum ScreenReferenceClassifier {
             case .unknown: return incomplete
             }
         }
+        if let target = reference.gitHubConfirmation { return .confirmGitHub(target) }
         switch spec {
         case let .issue(tracker, _):
             guard isLink, case let .issueKey(project, number) = reference.token.kind else { return incomplete }
@@ -225,6 +238,7 @@ enum ScreenReferenceClassifier {
         let tokens = Dictionary(grouping: TokenParser.parse(bounded), by: \.fragmentIndex)
         var result: [ClassifiedScreenReference] = []
         var explicitRepos: [WindowScope: Set<String>] = [:]
+        var publicRepos: [WindowScope: Set<String>] = [:]
         var visibleCount = 0
         for index in candidates {
             let fragment = fragments[index]
@@ -272,11 +286,13 @@ enum ScreenReferenceClassifier {
                 }
                 result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason, hasExplicitURL: hasExplicitURL, projectInferred: projectInferred, scopeWithheld: scopeWithheld, contextGroup: fragment.contextGroup))
             }
-            func remember(_ category: ScreenReferenceCategory, _ number: Int, _ repo: String) {
+            func remember(_ category: ScreenReferenceCategory, _ number: Int, _ repo: String, explicitHost: Bool) {
                 guard let group = fragment.contextGroup, number > 0 else { return }
-                explicitRepos[WindowScope(group: group, category: category, number: number), default: []].insert(repo)
+                let key = WindowScope(group: group, category: category, number: number)
+                explicitRepos[key, default: []].insert(repo)
+                if explicitHost { publicRepos[key, default: []].insert(repo) }
             }
-            func resolve(_ range: NSRange, category: ScreenReferenceCategory, number: Int, scopes: [String], invalid: Bool, reason: String, projectInferred: Bool = false, hasExplicitURL: Bool = false) {
+            func resolve(_ range: NSRange, category: ScreenReferenceCategory, number: Int, scopes: [String], invalid: Bool, reason: String, projectInferred: Bool = false, hasExplicitURL: Bool = false, explicitHost: Bool = false) {
                 let unique = Set(scopes)
                 let spec: CandidateSpec?
                 if !invalid, unique.count == 1, let scope = unique.first, number > 0 {
@@ -288,8 +304,15 @@ enum ScreenReferenceClassifier {
                     case .unknown: spec = nil
                     }
                 } else { spec = nil }
+                let decision: ScreenReferenceDecision
+                if let spec {
+                    // Built-in project mappings name github.com. A bare repository
+                    // flag or slug alone does not establish a GitHub host.
+                    decision = category == .issue || hasExplicitURL || projectInferred || explicitHost
+                        ? .lookup(spec) : .confirmGitHub(spec)
+                } else { decision = number <= 0 ? .ignore : .unresolved }
                 append(range, kind: .bareNumber(number), category: category,
-                       decision: number <= 0 ? .ignore : spec.map(ScreenReferenceDecision.lookup) ?? .unresolved,
+                       decision: decision,
                        reason: spec == nil ? (invalid || unique.count > 1 ? "Conflicting or invalid scope" : "\(category == .issue ? "Project" : "Repository") needed") : reason,
                        hasExplicitURL: hasExplicitURL, projectInferred: spec != nil && projectInferred,
                        scopeWithheld: spec == nil && (invalid || unique.count > 1) && (category == .pullRequest || category == .workflowRun))
@@ -315,19 +338,22 @@ enum ScreenReferenceClassifier {
                 guard let number = Int(ns.substring(with: numberRange)) else { continue }
                 let repo = repository(ns.substring(with: match.range(at: 1)), pasted: pasted)
                 let category: ScreenReferenceCategory = ns.substring(with: match.range(at: 2)).lowercased() == "pull" ? .pullRequest : .workflowRun
-                if let repo { remember(category, number, repo) }
+                if let repo { remember(category, number, repo, explicitHost: true) }
                 resolve(numberRange, category: category, number: number, scopes: repo.map { [$0] } ?? [], invalid: repo == nil, reason: "Explicit GitHub reference URL", hasExplicitURL: true)
             }
             lazy var inferred = repositoryScopes(in: neighbors, project: project)
             for command in commandValues {
                 guard let number = Int(command.number.text) else { continue }
                 let inherited = command.scope.isEmpty && !command.invalidScope
-                if !command.invalidScope { for repo in Set(command.scope) { remember(command.category, number, repo) } }
+                if !command.invalidScope {
+                    for repo in Set(command.scope) { remember(command.category, number, repo, explicitHost: command.explicitHost) }
+                }
                 resolve(command.number.range, category: command.category, number: number,
                         scopes: inherited ? inferred.scopes : command.scope,
                         invalid: command.invalidScope || (command.scope.isEmpty && inferred.invalid),
                         reason: "Explicit gh \(command.category == .workflowRun ? "run" : "pr") \(command.verb) command",
-                        projectInferred: inherited && inferred.projectOnly)
+                        projectInferred: inherited && inferred.projectOnly,
+                        explicitHost: inherited ? inferred.explicitHost : command.explicitHost)
             }
             // A known explicit issue key can contain a long number; numeric/hash
             // heuristics must not reinterpret that key. Paths/compound names still win.
@@ -384,7 +410,7 @@ enum ScreenReferenceClassifier {
                     let window = NSRange(location: start, length: min(ns.length, NSMaxRange(range) + 100) - start)
                     if category == .pullRequest {
                         let repos = window.length == ns.length ? lineRepos : repositoryScopes(in: context(in: window), project: project)
-                        resolve(range, category: category, number: number, scopes: repos.scopes, invalid: repos.invalid, reason: "Attached PR label and local repository context", projectInferred: repos.projectOnly)
+                        resolve(range, category: category, number: number, scopes: repos.scopes, invalid: repos.invalid, reason: "Attached PR label and local repository context", projectInferred: repos.projectOnly, explicitHost: repos.explicitHost)
                     } else {
                         let scopes = window.length == ns.length ? lineProjects : projects(in: window)
                         resolve(range, category: category, number: number, scopes: scopes, invalid: false, reason: "Attached issue label and local project context")
@@ -417,7 +443,8 @@ enum ScreenReferenceClassifier {
                   reference.category == .pullRequest || reference.category == .workflowRun,
                   let group = reference.contextGroup,
                   let number = mentionedNumber(reference) else { continue }
-            guard let repos = explicitRepos[WindowScope(group: group, category: reference.category, number: number)], !repos.isEmpty else { continue }
+            let key = WindowScope(group: group, category: reference.category, number: number)
+            guard let repos = explicitRepos[key], !repos.isEmpty else { continue }
             if repos.count > 1 {
                 if let own = repository(of: reference.spec), repos.contains(own), !reference.projectInferred { continue }
                 result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .unresolved, reason: "Conflicting or invalid scope", contextGroup: group)
@@ -426,8 +453,12 @@ enum ScreenReferenceClassifier {
             guard let repo = repos.first else { continue }
             let spec: CandidateSpec = reference.category == .workflowRun ? .workflowRun(id: number, repo: repo) : .pullRequest(number: number, repo: repo)
             let current = repository(of: reference.spec)
-            guard current != repo, current == nil || reference.projectInferred else { continue }
-            result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .lookup(spec), reason: "Unique \(reference.category == .pullRequest ? "pull request" : "workflow run") in this window", contextGroup: group)
+            let publicHost = publicRepos[key]?.contains(repo) == true
+            if current == repo {
+                guard publicHost, reference.gitHubConfirmation != nil else { continue }
+            } else if current != nil && !reference.projectInferred { continue }
+            let decision: ScreenReferenceDecision = publicHost ? .lookup(spec) : .confirmGitHub(spec)
+            result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: decision, reason: "Unique \(reference.category == .pullRequest ? "pull request" : "workflow run") in this window", contextGroup: group)
         }
         // Numeric clutter must not consume the discovery budget before later
         // real references. Retain only as many ignored diagnostics as fit.
@@ -456,6 +487,7 @@ enum ScreenReferenceClassifier {
             var i = start + 1
             var repos: [String] = []
             var invalid = false
+            var explicitHost = false
             func takeRepo() -> Bool {
                 guard i < parts.count else { return false }
                 let word = normalizedFlag(parts[i].text)
@@ -467,8 +499,10 @@ enum ScreenReferenceClassifier {
                 else if word.hasPrefix("-R"), word.count > 2 { raw = String(word.dropFirst(2)) }
                 else { return false }
                 if i < parts.count, endClipped, NSMaxRange(parts[i].range) == ns.length { invalid = true }
-                if let raw, let repo = repository(unquote(raw), pasted: strict) { repos.append(repo) }
-                else { invalid = true }
+                if let raw, let flag = repositoryFlag(unquote(raw), pasted: strict) {
+                    repos.append(flag.repo)
+                    explicitHost = explicitHost || flag.explicitHost
+                } else { invalid = true }
                 i += 1
                 return true
             }
@@ -500,7 +534,7 @@ enum ScreenReferenceClassifier {
             let end = i < parts.count ? parts[i].range.location : ns.length
             if ids.count == 1, !unsupported {
                 if endClipped, NSMaxRange(ids[0].range) == ns.length { invalid = true }
-                result.append(Command(category: category, verb: verb, number: ids[0], scope: repos, invalidScope: invalid,
+                result.append(Command(category: category, verb: verb, number: ids[0], scope: repos, explicitHost: explicitHost, invalidScope: invalid,
                     span: NSRange(location: parts[start].range.location, length: end - parts[start].range.location)))
             }
         }
@@ -527,8 +561,9 @@ enum ScreenReferenceClassifier {
 
     private static let canonicalRepos = Set(ProjectDescriptor.presentationHints.compactMap { CandidatePlanner.repo(for: $0.key) })
 
-    private static func repositoryScopes(in lines: [OCRContextFragment], project: NSRegularExpression?) -> (scopes: [String], invalid: Bool, projectOnly: Bool) {
+    private static func repositoryScopes(in lines: [OCRContextFragment], project: NSRegularExpression?) -> (scopes: [String], invalid: Bool, projectOnly: Bool, explicitHost: Bool) {
         var repos: [String] = []
+        var explicitHost = false
         var invalid = false
         var sawRepository = false
         var sawProject = false
@@ -554,8 +589,11 @@ enum ScreenReferenceClassifier {
             for match in repoFlag.matches(in: line, range: fullRange(line)) {
                 guard complete(match.range) else { invalid = true; continue }
                 let raw = unquote(ns.substring(with: match.range(at: 1)))
-                if let repo = repository(raw) { repos.append(repo); sawRepository = true }
-                else { invalid = true }
+                if let flag = repositoryFlag(raw, pasted: false) {
+                    repos.append(flag.repo)
+                    sawRepository = true
+                    explicitHost = explicitHost || flag.explicitHost
+                } else { invalid = true }
             }
             for match in repoStart.matches(in: line, range: fullRange(line)) {
                 guard complete(match.range),
@@ -575,6 +613,7 @@ enum ScreenReferenceClassifier {
                 }
                 repos.append(repo)
                 sawRepository = true
+                explicitHost = true
             }
             for match in slug.matches(in: line, range: fullRange(line)) {
                 let raw = ns.substring(with: match.range(at: 1)).lowercased()
@@ -586,7 +625,15 @@ enum ScreenReferenceClassifier {
                 if let repo = CandidatePlanner.repo(for: key) { repos.append(repo); sawProject = true }
             }
         }
-        return (repos, invalid, !sawRepository && sawProject)
+        return (repos, invalid, !sawRepository && sawProject, explicitHost)
+    }
+
+    private static func repositoryFlag(_ raw: String, pasted: Bool) -> (repo: String, explicitHost: Bool)? {
+        let prefix = "github.com/"
+        let qualified = raw.containsOnlyASCII && raw.lowercased().hasPrefix(prefix)
+        let slug = qualified ? String(raw.dropFirst(prefix.count)) : raw
+        guard let repo = repository(slug, pasted: pasted) else { return nil }
+        return (repo, qualified)
     }
 
     // A dotted name in an explicit paste is literal. In OCR, repeated

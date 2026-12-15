@@ -21,6 +21,7 @@ private struct ExplorationJob {
     let specs: [CandidateSpec]
     let contextReason: String
     var category: ScreenReferenceCategory = .unknown
+    var confirmation: GitHubHostConfirmation?
     var explicitIssue = false
     var revision: UInt64?
     var outcome: ExplorationOutcome = .queued
@@ -460,9 +461,10 @@ private final class ExplorationMarkerView: NSView {
         }
         // An unresolved GitHub mention can have no request specs at all.
         let pendingGitHub = lines.isEmpty && (job.category == .pullRequest || job.category == .workflowRun)
-        overlay.showExploration(lines, selecting: job.lines.first?.id, status: status, near: point,
-                                refreshing: refreshing, gitHub: pendingGitHub)
-        onStateChange?(true, job.outcome == .matched, status ?? job.lines.first?.title ?? "Exploring")
+        overlay.showExploration(lines, selecting: job.lines.first?.id, status: job.confirmation?.status ?? status, near: point,
+                                refreshing: refreshing, gitHub: pendingGitHub, confirmation: job.confirmation)
+        let activity = job.confirmation == nil ? status : GitHubHostConfirmation.headline
+        onStateChange?(true, job.outcome == .matched, activity ?? job.lines.first?.title ?? "Exploring")
     }
 
     private func navigationIDs() -> [String] {
@@ -766,13 +768,16 @@ private final class ExplorationMarkerView: NSView {
                 }
             }
             let link = reference.category == .issue && reference.hasExplicitURL && !specs.isEmpty
-            let id = ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor, explicitIssue: link)
+            let confirmation = reference.gitHubConfirmation.flatMap(GitHubHostConfirmation.init)
+            let id = confirmation.map { "confirm:" + $0.spec.cacheKey }
+                ?? ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor, explicitIssue: link)
             if jobs[id] == nil {
                 guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
                 jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs,
                                           contextReason: reference.reason, category: reference.category,
-                                          explicitIssue: link, revision: revision)
-                notes?.record(token: token.raw, reason: reference.reason, used: reference.spec != nil)
+                                          confirmation: confirmation, explicitIssue: link, revision: revision)
+                notes?.record(token: token.raw, reason: confirmation == nil ? reference.reason : GitHubHostConfirmation.headline,
+                              used: !specs.isEmpty)
             }
             let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0,
                                                   explicitIssue: link)
@@ -1254,6 +1259,50 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    /// An OCR suggestion may present a target without submitting a request.
+    private static func checkGitHubHost(overlay: OverlayController) async -> [String] {
+        let fixture = ExplorationLookupFixture()
+        let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
+        let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(),
+                                         overlay: overlay, screen: ScreenSession(probe: { true }))
+        var approved: [CandidateSpec] = []
+        overlay.onConfirmGitHub = { approved.append($0) }
+        session.isActive = true
+        session.automaticEnabled = true
+        session.presentationHeld = true
+        defer { session.end(); overlay.hide(); overlay.onConfirmGitHub = nil }
+        let frame = NuncidWindowPlacement.probeScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 900, height: 600)
+        let display = ExplorationDisplay(id: 1, frame: frame, content: frame, quartzBounds: frame)
+        let tile = ExplorationTile(display: display, bounds: frame)
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        var stale: (() -> Void)?
+        for (index, kind) in ["pr", "run"].enumerated() {
+            let text = "gh " + kind + " view 77 --repo example/demo"
+            let bounds = CGRect(x: frame.midX, y: frame.midY + CGFloat(index) * 55, width: 120, height: 20)
+            let fragments = [RecognizedTextFragment(text: text, confidence: 1, normalizedBounds: .zero,
+                                                    screenBounds: bounds, spans: [])]
+            var reads = Set<String>()
+            session.publish(ScreenReferenceClassifier.classify(.init(lines: [text])), phase: .complete,
+                            observation: nil, fragments: fragments, tile: tile, windows: [],
+                            captureBounds: frame, contextReads: &reads)
+            guard let id = session.occurrences.first(where: { $0.anchor.bounds == bounds })?.jobID,
+                  session.jobs[id]?.specs.isEmpty == true else { return ["bare repository entered the worker queue"] }
+            session.select(id, retry: true, near: center)
+            session.refreshSelection()
+            stale?()
+            guard let action = overlay.debugHostAction, approved.isEmpty, session.workers.isEmpty,
+                  overlay.hasGitHubEntry, overlay.debugOnProbeDisplay else { return ["screen host choice was lost or bypassed"] }
+            stale = action
+        }
+        stale?()
+        stale?()
+        guard approved == [.workflowRun(id: 77, repo: "example/demo")], await fixture.calls == 0 else {
+            return ["host choice crossed PR and run targets or sent an automatic read"]
+        }
+        print("Screen GitHub references waited for one exact host choice with zero automatic reads")
+        return []
+    }
+
     /// A link to the first owner must not inherit another owner's hit.
     /// Exercise classification, overlapping tiles, real dispatch and retry.
     private static func checkLinkIsolation(overlay: OverlayController) async -> [String] {
@@ -1400,6 +1449,7 @@ private final class ExplorationMarkerView: NSView {
         let overlay = OverlayController(allowsCapture: true)
         failures += await checkOwnerDispatch(overlay: overlay)
         failures += await checkLinkIsolation(overlay: overlay)
+        failures += await checkGitHubHost(overlay: overlay)
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
         let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay,

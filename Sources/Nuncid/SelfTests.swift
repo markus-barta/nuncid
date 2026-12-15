@@ -210,7 +210,14 @@ private actor ResolverConcurrencyProbe {
         check("START 203", [.issue(tracker: .pma, key: "START-203")])
         check("START ticket 203", [.issue(tracker: .pma, key: "START-203")])
         check("PHAROS #203", [.issue(tracker: .ppm, key: "PHAROS-203")])
-        check("markus-barta/nuncid PR #20", [.pullRequest(number: 20, repo: "markus-barta/nuncid")])
+        let pull = CandidateSpec.pullRequest(number: 20, repo: "markus-barta/nuncid")
+        let bare = "markus-barta/nuncid PR #20"
+        check(bare, [])
+        if ScreenReferenceClassifier.classify(.init(lines: [bare])).compactMap(\.gitHubConfirmation) != [pull] {
+            failures.append("a bare repository needs a github.com decision even for a known slug")
+        }
+        check("NUNCID PR #20", [pull])
+        check("https://github.com/markus-barta/nuncid PR #20", [pull])
         check("https://github.com/example/custom/pull/42", [.pullRequest(number: 42, repo: "example/custom")])
         for unsafe in ["203", "300", "#300", "ticket 203", "inspire 203", "Pharos issue 203",
                        "START PHAROS ticket 203",

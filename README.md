@@ -148,8 +148,15 @@ unresolved. It does **not** trigger a broad namespace search, and Option retry d
 not invent missing scope. Add nearby context or paste a complete typed reference.
 Intentional pinned number entry remains separate and keeps its explicit project.
 
-GitHub Actions runs have their own identities and read-only summary adapter:
-`gh run view <id> --repo <validated-repository> --json <fixed-summary-fields>`.
+GitHub lookups use github.com. A full GitHub link, a host-qualified repository flag
+or a built-in project mapping supplies that destination. If a command or label gives
+only an owner and repository, Nuncid waits for you to choose **Look up on github.com**
+unless a matching GitHub link establishes the host. This choice applies to the
+displayed reference only. For a repository on another host, leave the card
+unconfirmed and use that host directly.
+
+GitHub Actions runs have their own identities and read-only summary adapter.
+`gh run view <id> --repo github.com/<validated-repository> --json <fixed-summary-fields>`.
 The preview includes title/workflow, status/conclusion, branch/commit, timing and
 link. Nuncid never executes pictured commands or downloads logs or artifacts.
 Paste one reference at a time. A Paimos link uses only the tracker configured
@@ -191,8 +198,8 @@ Nuncid launches only local, read-only commands:
 ```text
 paimos --instance <configured-name> --json project list --all
 paimos --instance <configured-name> --json issue get <key>
-gh pr view … --json …
-gh run view … --json …
+gh pr view https://github.com/<owner>/<repo>/pull/<number> --json …
+gh run view <id> --repo github.com/<owner>/<repo> --json …
 ```
 
 Those tools use your existing credentials for read-only lookups. Paimos requests project lists and can send ticket keys to configured trackers. GitHub can receive the repository name and a pull request number or workflow run ID. These identifiers can come from detection or manual entry. Nuncid never writes to either service. Scan and lookup-marker panels opt out of screen capture.

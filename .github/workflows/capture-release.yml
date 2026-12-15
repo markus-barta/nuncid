@@ -195,7 +195,7 @@ jobs:
                       compare(empty, sample, ("close", "navigation", "pin", "zoom"))
                       if action != "confirm-project":
                           check_choice(name, sample, zoom, 9 if action == "replaced-project" else 19)
-                  for state in ("ready", "reading", "checking", "miss", "link-miss", "context", "typing", "guidance", "retry", "retrying", "missing-paimos", "missing-gh"):
+                  for state in ("ready", "reading", "checking", "miss", "link-miss", "context", "typing", "guidance", "retry", "retrying", "missing-paimos", "missing-gh", "confirm-host"):
                       name = f"status-{state}-{mode}-{zoom}"
                       flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]
                       if mode == "dark":
@@ -206,7 +206,7 @@ jobs:
                           flags.extend(["--overlay-guidance-probe", "--overlay-invalid-entry-probe"])
                       sample = layout(name, zoom, *flags)
                       check_status(name, sample, zoom, state in ("reading", "checking", "retrying"))
-                      if state in ("retry", "retrying", "missing-paimos", "missing-gh"):
+                      if state in ("retry", "retrying", "missing-paimos", "missing-gh", "confirm-host"):
                           left, top, width, height = sample["retry"]
                           _, y, _, h = sample["status"]
                           if (width < 44 or height < 18 or y + h > top + 0.5 or
@@ -214,9 +214,12 @@ jobs:
                               raise SystemExit(f"Retry overlaps status or clips in {name}: {sample}")
                           if state != "retrying":
                               x, y, w, h = sample["retryTarget"]
-                              if x < 0 or y < 57.5 or h < 12 or y + h > top or w < (155 if state == "missing-gh" else 235):
+                              if x < 0 or y < 57.5 or h < 12 or y + h > top or w < (155 if state in ("missing-gh", "confirm-host") else 235):
                                   raise SystemExit(f"Retry destination clipped or too small in {name}")
-                          if state == "retry":
+                          if state == "confirm-host":
+                              if width < 130 or left < 0 or left + width > (300 if zoom == "30" else 420):
+                                  raise SystemExit(f"GitHub confirmation clipped in {name}")
+                          elif state == "retry":
                               before_retry = sample
                           else:
                               compare(before_retry, sample, ("retry",))

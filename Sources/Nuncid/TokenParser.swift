@@ -169,7 +169,7 @@ enum CandidatePlanner {
     /// Explicit GitHub CLI/URL scope only. Reject hosts, paths, shell syntax,
     /// empty components and option-like owner names before constructing argv.
     static func validatedGitHubRepo(_ raw: String) -> String? {
-        guard raw.containsOnlyASCII else { return nil }
+        guard raw.containsOnlyASCII, !raw.contains(where: \.isNewline) else { return nil }
         let value = raw.lowercased()
         let parts = value.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2,
@@ -177,7 +177,9 @@ enum CandidatePlanner {
               parts[1].range(of: #"^[a-z0-9_.-]{1,100}$"#, options: .regularExpression) != nil,
               parts[1] != ".", parts[1] != ".." else { return nil }
         let repo = parts[1].hasSuffix(".git") ? String(parts[1].dropLast(4)) : String(parts[1])
-        guard !repo.isEmpty, repo != ".", repo != ".." else { return nil }
+        // The confirmation and the child process validate independently.
+        // Re-validating the displayed slug must never strip another suffix.
+        guard !repo.isEmpty, repo != ".", repo != "..", !repo.hasSuffix(".git") else { return nil }
         return "\(parts[0])/\(repo)"
     }
 
