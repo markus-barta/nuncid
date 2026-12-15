@@ -61,6 +61,24 @@ enum TrackerDirectoryChecks {
         let collision = found + [ProjectDescriptor(key: "HNET", name: "Other HNET", aliases: [], tracker: .ppm)]
         check(ProjectMatcher.cycle(1, projects: [], current: "HNET", tracker: .ppm) == nil, "empty catalog cannot crash project cycling")
         check(ProjectMatcher.bestMatch(for: "HNET", projects: []) == nil, "empty catalog has no project match")
+        let legacy = ProjectDescriptor(key: "GLINT", name: "Old name", aliases: [], tracker: .ppm)
+        let current = ProjectDescriptor(key: "NUNCID", name: "Current", aliases: [], tracker: .ppm)
+        let shared = ProjectDescriptor(key: "NUNCID", name: "Other", aliases: [], tracker: .pma)
+        let catalog = [legacy, current, legacy, shared, legacy]
+        check(!legacy.isSelectable && ProjectMatcher.cycle(1, projects: [legacy], current: "GLINT", tracker: .ppm) == nil,
+              "hidden history alone cannot enable project arrows")
+        for direction in [-1, 1] {
+            check(ProjectMatcher.cycle(direction, projects: [legacy, current, legacy], current: "OTHER", tracker: nil) == current,
+                  "one selectable project did not wrap")
+            check(ProjectMatcher.cycle(direction, projects: catalog, current: "NUNCID", tracker: .pma) == current &&
+                  ProjectMatcher.cycle(direction, projects: catalog, current: "NUNCID", tracker: extra) == shared &&
+                  ProjectMatcher.cycle(direction, projects: catalog, current: "GLINT", tracker: .ppm) == shared,
+                  "project cycling lost its owner, fallback or history exclusion")
+        }
+        let searchable = ProjectDescriptor.selectable(from: catalog)
+        check(searchable.count == 2 && searchable.allSatisfy { $0.aliases.contains("glint") },
+              "project search lost its legacy alias")
+        print("Project arrows skipped legacy entries and preserved owner order in both directions")
         let first = ProjectDescriptor(key: "TEST", name: "Synthetic", aliases: ["Büro", "workroom"], tracker: .ppm)
         let second = ProjectDescriptor(key: "TEST2", name: "Synthetic", aliases: [], tracker: .pma)
         let search = TrackerDirectory(connections: TrackerConnection.defaults, projects: [first, second], persists: false)
