@@ -430,7 +430,7 @@ struct PinnedEditState: Equatable {
             numberBuffer?.append(value)
             return
         }
-        if value != "-", !hasInput {
+        if value != "-", projectQuery.isEmpty {
             // Correcting a separator that interrupted a pending read must
             // resume that project, even while the old card is still visible.
             literal = value

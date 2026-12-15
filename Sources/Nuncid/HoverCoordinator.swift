@@ -902,6 +902,26 @@ enum LookupSourceLifecyclePolicy {
             }
             // A pending project takes precedence over the saved pin, even
             // after deleting the final digit. Blur retires the continuation.
+            for automatic in [false, true] {
+                for paste in [false, true] {
+                    coordinator.handleInput(.letters("sam"))
+                    if automatic { coordinator.commitEditing(automatic: true) }
+                    else { coordinator.handleInput(.submit) }
+                    coordinator.handleInput(.digits("4"))
+                    coordinator.handleInput(.backspace)
+                    coordinator.handleInput(.text("."))
+                    if paste { coordinator.handleInput(.paste("73")) }
+                    else {
+                        coordinator.handleInput(.backspace)
+                        coordinator.handleInput(.digits("73"))
+                    }
+                    guard overlay.debugInput == "SAMPLE-73", coordinator.editTask != nil else {
+                        return ["a separator after the last digit switched to the stored project"]
+                    }
+                    coordinator.resetEditing()
+                    overlay.setInput(nil)
+                }
+            }
             coordinator.handleInput(.letters("sam"))
             coordinator.commitEditing(automatic: true)
             guard overlay.debugInput == "SAMPLE-42", !overlay.acceptsEntrySpace() else {
