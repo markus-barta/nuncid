@@ -77,8 +77,14 @@ private struct CacheEntry: Codable {
             destination: line.destination, identity: key), savedAt: savedAt)
     }
 
+    func freshUntil(key: String, at now: Date) -> Date? {
+        guard now >= savedAt else { return nil }
+        let deadline = expiresAt(key: key)
+        return now < deadline ? deadline : nil
+    }
+
     func isFresh(key: String, at now: Date) -> Bool {
-        now >= savedAt && now < expiresAt(key: key)
+        freshUntil(key: key, at: now) != nil
     }
 }
 
@@ -132,6 +138,19 @@ actor TicketResolver {
     private var cacheGeneration = 0
     private var removalSucceeded = true
     private var pendingSave: Task<Void, Never>?
+
+    // One wall-clock deadline for the entire snapshot. A sleeping Mac can
+    // retire it on wake. Reading a card never extends its lifetime.
+    private struct Snapshot {
+        let bytes: Data
+        let expiresAt: Date
+
+        func schedule(on timer: DispatchSourceTimer) {
+            timer.schedule(wallDeadline: .now() + max(0, expiresAt.timeIntervalSinceNow))
+        }
+    }
+    private var snapshot: Snapshot?
+    private var expiryTimer: DispatchSourceTimer?
     // A key is present for the full lifetime of its owner, even with no waiters.
     private var inFlight: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
     private let defaultsKey = "resolutionCacheV1"
@@ -152,6 +171,9 @@ actor TicketResolver {
          cacheSuiteForTesting: String? = nil) {
         self.lookupForTesting = lookupForTesting
         cacheDefaults = lookupForTesting == nil ? .standard : cacheSuiteForTesting.flatMap(UserDefaults.init(suiteName:))
+        guard cacheDefaults != nil else { return }
+        let timer = DispatchSource.makeTimerSource()
+        expiryTimer = timer
         let observation = lookupForTesting == nil ? DeveloperObservation() : nil
         if let data = cacheDefaults?.data(forKey: defaultsKey),
            let decoded = try? JSONDecoder().decode([String: CacheEntry].self, from: data) {
@@ -160,14 +182,23 @@ actor TicketResolver {
             // size of an old snapshot that may have completely expired.
             cache.reserveCapacity(min(1_024, decoded.count))
             var skipped = 0
-            for (key, entry) in decoded where entry.isFresh(key: key, at: now) {
+            var latest = now
+            for (key, entry) in decoded {
+                guard let expiry = entry.freshUntil(key: key, at: now) else { continue }
                 guard let restored = entry.restored(for: key) else { skipped += 1; continue }
                 cache[key] = restored
+                latest = max(latest, expiry)
             }
+            snapshot = Snapshot(bytes: data, expiresAt: latest)
+            snapshot?.schedule(on: timer)
             if skipped > 0, let observation {
                 Task { @MainActor [skipped] in DeveloperLog.shared.recordCacheMismatches(skipped, observed: observation) }
             }
         }
+        timer.setEventHandler { [weak self] in
+            Task { await self?.retireSnapshot() }
+        }
+        timer.activate()
     }
 
     func resolve(_ spec: CandidateSpec, retryMiss: Bool = false,
@@ -375,6 +406,8 @@ actor TicketResolver {
         for key in inFlight.keys { finishLookup(key) }
         pendingSave?.cancel()
         pendingSave = nil
+        snapshot = nil
+        expiryTimer?.schedule(deadline: .distantFuture)
         cache.removeAll()
         cacheDefaults?.removeObject(forKey: defaultsKey)
         removalSucceeded = cacheDefaults?.object(forKey: defaultsKey) == nil
@@ -473,15 +506,37 @@ actor TicketResolver {
 
     private func persist(generation: Int) {
         applyPendingClear()
-        guard generation == cacheGeneration, let cacheDefaults else { return }
+        guard generation == cacheGeneration, let cacheDefaults, let expiryTimer else { return }
         pendingSave = nil
         let now = Date()
-        cache = cache.filter { $0.value.isFresh(key: $0.key, at: now) }
+        var latest = now
+        cache = cache.filter { key, entry in
+            guard let expiry = entry.freshUntil(key: key, at: now) else { return false }
+            latest = max(latest, expiry)
+            return true
+        }
         if let data = try? JSONEncoder().encode(cache) {
 #if DEBUG
             saves += 1
 #endif
             cacheDefaults.set(data, forKey: defaultsKey)
+            snapshot = Snapshot(bytes: data, expiresAt: latest)
+            snapshot?.schedule(on: expiryTimer)
+        }
+    }
+
+    private func retireSnapshot(at now: Date = Date()) {
+        applyPendingClear()
+        guard pendingSave == nil, let snapshot, let cacheDefaults, let expiryTimer else { return }
+        // A previous callback can arrive after a newer save or a clock change.
+        guard now >= snapshot.expiresAt else {
+            snapshot.schedule(on: expiryTimer)
+            return
+        }
+        self.snapshot = nil
+        cache.removeAll()
+        if cacheDefaults.data(forKey: defaultsKey) == snapshot.bytes {
+            cacheDefaults.removeObject(forKey: defaultsKey)
         }
     }
 
@@ -711,7 +766,71 @@ actor TicketResolver {
         return []
     }
 
+    private func expireDuringSave(_ line: TicketLine) -> Bool {
+        remember(line, for: "issue:\(line.id)")
+        retireSnapshot(at: .distantFuture)
+        return pendingSave != nil && cache["issue:\(line.id)"]?.line == line
+    }
+
+    private static func checkIdleExpiry() async -> [String] {
+        let suite = "NuncidSelfTests.Expiry.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["isolated expiry fixture unavailable"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func launch() -> TicketResolver {
+            TicketResolver(lookupForTesting: { _ in nil }, cacheSuiteForTesting: suite)
+        }
+        let line = TicketLine(key: "SAMPLE-1", state: "open", title: "Test", source: "ppm")
+        let key = "issue:\(line.id)"
+        let now = Date(timeIntervalSinceReferenceDate: Date.timeIntervalSinceReferenceDate.rounded(.down))
+        let old = [key: CacheEntry(line: line, savedAt: now.addingTimeInterval(-901))]
+        let mixed = ["issue:ppm:MISS-1": CacheEntry(line: nil, savedAt: now),
+                     key: CacheEntry(line: line, savedAt: now),
+                     "issue:ppm:OLD-1": CacheEntry(line: nil, savedAt: now.addingTimeInterval(-61))]
+        guard let expired = try? JSONEncoder().encode(old),
+              let valid = try? JSONEncoder().encode(mixed) else { return ["expiry fixture encoding failed"] }
+        let stored = "resolutionCacheV1"
+        defaults.set(true, forKey: "keep")
+        defaults.set(expired, forKey: stored)
+        let stale = launch()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await stale.snapshot != nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard await stale.snapshot == nil, defaults.object(forKey: stored) == nil,
+              await stale.saves == 0 else { return ["expired cache survived launch without further reads"] }
+
+        defaults.set(valid, forKey: stored)
+        let loaded = launch()
+        guard let last = await loaded.snapshot?.expiresAt, last == now.addingTimeInterval(900) else {
+            return ["snapshot deadline must follow the last usable row"]
+        }
+        await loaded.retireSnapshot(at: last.addingTimeInterval(-0.1))
+        guard defaults.data(forKey: stored) == valid else { return ["a shorter miss discarded a fresh title"] }
+        await loaded.retireSnapshot(at: last)
+        guard defaults.object(forKey: stored) == nil, await loaded.cache.isEmpty,
+              await loaded.snapshot == nil else { return ["last expiry must retire the snapshot"] }
+
+        defaults.set(valid, forKey: stored)
+        let changed = launch()
+        let other = Data([1, 2, 3])
+        defaults.set(other, forKey: stored)
+        await changed.retireSnapshot(at: .distantFuture)
+        let unreadable = launch()
+        guard await unreadable.snapshot == nil, defaults.data(forKey: stored) == other else {
+            return ["expiry removed a replacement or unreadable cache"]
+        }
+        defaults.set(valid, forKey: stored)
+        let saving = launch()
+        guard await saving.expireDuringSave(line), defaults.data(forKey: stored) == valid,
+              await saving.clearCache().value, await saving.snapshot == nil,
+              defaults.bool(forKey: "keep") else { return ["retirement raced a save, Forget or a preference"] }
+        print("Idle cache expired after its last entry and respected replacement, save and Forget")
+        return []
+    }
+
     static func checkCachePersistence() async -> [String] {
+        let expiryFailures = await checkIdleExpiry()
+        guard expiryFailures.isEmpty else { return expiryFailures }
         let sessionFailures = await checkScreenPause()
         guard sessionFailures.isEmpty else { return sessionFailures }
         let suite = "NuncidSelfTests.Cache.\(UUID().uuidString)"
@@ -723,6 +842,7 @@ actor TicketResolver {
         guard await resolver.syntheticBurst(line) else { return ["cache writes must share a fixed deadline"] }
         await resolver.pendingSave?.value
         guard await resolver.saves == 1, let bytes = defaults.data(forKey: resolver.defaultsKey),
+              await resolver.snapshot?.bytes == bytes,
               var entries = try? JSONDecoder().decode([String: CacheEntry].self, from: bytes),
               entries.count == 128, entries["issue:ppm:OLD-1"] == nil else {
             return ["a burst should persist only fresh entries in one cache write"]
