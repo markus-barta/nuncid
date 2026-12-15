@@ -207,7 +207,7 @@ enum LookupSourceLifecyclePolicy {
             let project = overlay.hasGitHubDraft ? nil : projectForNumber(in: context)
             // Even with detection off, a suspended scan keeps its results.
             if exploration.isActive { return (.all, project) }
-            guard context?.number != nil, !ProjectDescriptor.selectable.isEmpty else { return (.none, project) }
+            guard context?.number != nil, ProjectDescriptor.known.contains(where: { $0.isSelectable }) else { return (.none, project) }
             return (.projects, project)
         }
         exploration.onStateChange = { [weak self] _, found, activity in
@@ -2579,7 +2579,7 @@ enum LookupSourceLifecyclePolicy {
         guard let number = context.number else {
             showGuidance(.number); return
         }
-        let projects = ProjectDescriptor.selectable
+        let projects = ProjectDescriptor.known
         let tracker = overlay.selectedLine.flatMap { Tracker(rawValue: $0.source) } ?? overlay.missedIssue?.tracker
         guard let next = ProjectMatcher.cycle(direction, projects: projects, current: context.project, tracker: tracker) else {
             showGuidance(.noProjects); return
