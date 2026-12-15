@@ -192,7 +192,7 @@ enum LookupSourceLifecyclePolicy {
         overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         overlay.onPauseDraft = { [weak self] in self?.pauseDraft() }
         // A pending or verified key can remain in the header without a draft.
-        overlay.acceptsEntrySpace = { [weak self] in self?.editState.acceptsSpace == true }
+        overlay.acceptsEntrySpace = { [weak self] in self?.editState.hasInput == true }
         overlay.onConfirmGitHub = { [weak self] spec in
             guard let self else { return }
             exploration.holdPresentation()
@@ -207,7 +207,7 @@ enum LookupSourceLifecyclePolicy {
             let project = overlay.hasGitHubDraft ? nil : projectForNumber(in: context)
             // Even with detection off, a suspended scan keeps its results.
             if exploration.isActive { return (.all, project) }
-            guard context?.number != nil, !ProjectDescriptor.selectable.isEmpty else { return (.none, project) }
+            guard context?.number != nil, ProjectDescriptor.known.contains(where: { $0.isSelectable }) else { return (.none, project) }
             return (.projects, project)
         }
         exploration.onStateChange = { [weak self] _, found, activity in
@@ -1855,6 +1855,66 @@ enum LookupSourceLifecyclePolicy {
         defer { card.hide() }
         let pin = PinnedTicketContext(project: "VIEW", number: 1)
         pin.persist(defaults: defaults, verifiedBy: .ppm)
+        card.onInput = { [weak coordinator] in coordinator?.handleInput($0) }
+        for local in [true, false] {
+            for prefix in [false, true] {
+                coordinator.detection.toggle()
+                if prefix { coordinator.editState.rememberProject("NEXT", typedPrefix: "next") }
+                coordinator.handleInput(.digits("9"))
+                guard let timer = coordinator.editTask,
+                      card.debugInput == (prefix ? "NEXT-9" : "VIEW-9"),
+                      card.debugEditingKey(51), card.debugEditingKey(51, release: true),
+                      card.debugInput == nil, !card.acceptsEntrySpace(), coordinator.editTask == nil,
+                      coordinator.previewedNumber == nil, timer.isCancelled else {
+                    return ["last digit did not clear the visible draft and cancel its pause"]
+                }
+                if local {
+                    guard card.debugEditingKey(53) else { return ["card missed Escape"] }
+                } else { coordinator.escapeInspection() }
+                await timer.value
+                guard !coordinator.detection.enabled, !coordinator.editState.hasInput,
+                      coordinator.editState.appliedProject == nil, !coordinator.editState.canContinueWithHyphen,
+                      card.isSticky, card.isVisible, card.selectedLine == first, card.debugInput == nil,
+                      PinnedTicketContext.load(defaults: defaults) == pin else {
+                    return ["an erased number retained an interrupted project or disturbed the pin"]
+                }
+            }
+        }
+        coordinator.detection.toggle()
+        coordinator.handleInput(.digits("93"))
+        coordinator.handleInput(.backspace)
+        guard card.debugInput == "VIEW-9", card.debugEditingKey(53), card.debugEditingKey(53, repeated: true),
+              coordinator.detection.enabled, card.debugInput == nil, coordinator.editTask == nil else {
+            return ["Escape after a partial deletion did not clear just the draft"]
+        }
+        coordinator.escapeInspection()
+        guard !coordinator.detection.enabled else { return ["second Escape did not stop detection"] }
+        for miss in [true, false] {
+            coordinator.detection.toggle()
+            if miss {
+                card.showPinnedStatus("No verified match for OTHER-44",
+                                      miss: .init(project: "OTHER", number: 44, tracker: .pma))
+                coordinator.handleInput(.digits("9"))
+                guard card.debugInput == "OTHER-9" else { return ["missing correctable miss"] }
+            } else {
+                card.replacePinnedResults([first])
+                coordinator.resolveDirect(project: "NEXT", number: 7, explicitTracker: .pma, directory: directory)
+                coordinator.editState.rememberProject("NEXT", typedPrefix: "nex")
+                guard let pending = coordinator.editTask else { return ["missing project continuation"] }
+                coordinator.handleInput(.text("."))
+                guard pending.isCancelled else { return ["separator did not interrupt the project"] }
+            }
+            coordinator.handleInput(.backspace)
+            coordinator.escapeInspection()
+            coordinator.handleInput(.digits("7"))
+            guard !coordinator.detection.enabled, card.missedIssue == nil, card.debugInput == "VIEW-7",
+                  coordinator.previewedNumber?.project == "VIEW", !coordinator.editState.canContinueWithHyphen,
+                  PinnedTicketContext.load(defaults: defaults) == pin else {
+                return [miss ? "erased digit retained a miss" : "erased separator retained a project"]
+            }
+            coordinator.escapeInspection()
+        }
+        print("One Escape stopped detection after the final digit was erased and preserved the pin")
         for number in [1, 2] {
             coordinator.detection.toggle()
             coordinator.resolveDirect(project: "NEXT", number: number, explicitTracker: .pma, directory: directory)
@@ -2225,7 +2285,17 @@ enum LookupSourceLifecyclePolicy {
         coordinator.handleInput(.backspace)
         coordinator.leaveInput()
         guard coordinator.editState.appliedProject == nil else { return ["empty number retained a project on blur"] }
+        // Escape on an empty temporary card closes it. Reopen the same
+        // verified result for the subsequent shared-project input.
+        guard let last = overlay.selectedLine, last.key == "OTHER-50", !overlay.isSticky,
+              !coordinator.detection.enabled else { return ["missing temporary card after blur"] }
+        coordinator.detection.toggle()
         coordinator.handleInput(.escape)
+        guard !overlay.isVisible, !coordinator.detection.enabled, coordinator.editTask == nil,
+              !coordinator.editState.hasInput, await requests.sent == expected else {
+            return ["Escape after erasing all digits did not close the temporary card"]
+        }
+        overlay.showExploration([last], status: nil, near: center)
         coordinator.handleInput(.letters("shared"))
         coordinator.commitEditing(automatic: true)
         guard overlay.isChoosingTracker else { return ["shared prefix did not prompt"] }
@@ -2385,20 +2455,17 @@ enum LookupSourceLifecyclePolicy {
 
     func escapeInspection() {
         if overlay.cancelLookupReview() || overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
-        if editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft {
-            directGeneration += 1; resetEditing(); overlay.setInput(nil)
-        } else {
-            // A submitted ticket has no typing buffer. Stopping detection
-            // keeps a pin open, so retire the pending read explicitly.
-            if previewedNumber != nil, editTask != nil {
-                directGeneration += 1
-                resetEditing()
-                overlay.setInput(nil)
-            } else {
-                overlay.dismissMiss()
-            }
-            stopDetection()
-        }
+        let clearOnly = editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft
+        // An erased draft can still retain a project for corrections.
+        // Retire that destination even when the pin stays open, but keep a
+        // verified ticket's header unless there's a draft or pending read.
+        let pendingTicket = previewedNumber != nil && editTask != nil
+        directGeneration += 1
+        resetEditing()
+        if clearOnly || pendingTicket { overlay.setInput(nil) }
+        guard !clearOnly else { return }
+        overlay.dismissMiss()
+        stopDetection()
     }
 
     private func publishDetectionState(found: Bool = false, activity: String) {
@@ -2717,7 +2784,7 @@ enum LookupSourceLifecyclePolicy {
         guard let number = context.number else {
             showGuidance(.number); return
         }
-        let projects = ProjectDescriptor.selectable
+        let projects = ProjectDescriptor.known
         let tracker = overlay.selectedLine.flatMap { Tracker(rawValue: $0.source) } ?? overlay.missedIssue?.tracker
         guard let next = ProjectMatcher.cycle(direction, projects: projects, current: context.project, tracker: tracker) else {
             showGuidance(.noProjects); return

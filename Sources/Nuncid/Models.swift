@@ -419,8 +419,7 @@ struct PinnedEditState: Equatable {
     private(set) var appliedProject: String?
     private var appliedPrefix = ""
     var canContinueWithHyphen: Bool { !appliedPrefix.isEmpty }
-    var hasInput: Bool { literal != nil || numberBuffer != nil || !projectQuery.isEmpty }
-    var acceptsSpace: Bool { literal != nil || numberBuffer?.isEmpty == false || !projectQuery.isEmpty }
+    var hasInput: Bool { literal != nil || numberBuffer?.isEmpty == false || !projectQuery.isEmpty }
 
     var completeKey: (project: String, number: Int)? {
         guard let literal, literal.utf8.count <= 32,
@@ -528,9 +527,10 @@ struct ProjectDescriptor: Hashable, Identifiable, Codable, Sendable {
         .init(key: "PHAROS", name: "Pharos", aliases: ["pharos", "pharos crm"], tracker: .ppm),
         .init(key: "START", name: "Start AGM", aliases: ["start", "start agm"], tracker: .pma),
     ]
+    var isSelectable: Bool { key != "GLINT" }
     static var selectable: [ProjectDescriptor] { selectable(from: known) }
     static func selectable(from projects: [ProjectDescriptor]) -> [ProjectDescriptor] {
-        projects.filter { $0.key != "GLINT" }.map { project in
+        projects.filter { $0.isSelectable }.map { project in
             project.key == "NUNCID"
                 ? ProjectDescriptor(key: project.key, name: project.name, aliases: project.aliases + ["glint"], tracker: project.tracker)
                 : project
@@ -540,11 +540,23 @@ struct ProjectDescriptor: Hashable, Identifiable, Codable, Sendable {
 
 enum ProjectMatcher {
     static func cycle(_ direction: Int, projects: [ProjectDescriptor], current: String, tracker: Tracker?) -> ProjectDescriptor? {
-        guard !projects.isEmpty else { return nil }
-        let index = projects.firstIndex { $0.key == current && $0.tracker == tracker }
-            ?? projects.firstIndex { $0.key == current } ?? 0
-        let step = direction < 0 ? -1 : 1
-        return projects[(index + step + projects.count) % projects.count]
+        // Search aliases are irrelevant to arrows. Prefer the visible
+        // tracker, then the first owner of the key, then the first project.
+        guard let first = projects.firstIndex(where: { $0.isSelectable }) else { return nil }
+        var matched: Int?
+        for i in projects.indices where projects[i].key == current && projects[i].isSelectable {
+            if matched == nil { matched = i }
+            if tracker == nil || projects[i].tracker == tracker {
+                matched = i
+                break
+            }
+        }
+        let index = matched ?? first
+        if direction < 0 {
+            let end = index == first ? projects.endIndex : index
+            return projects[..<end].last(where: { $0.isSelectable })
+        }
+        return projects[(index + 1)...].first(where: { $0.isSelectable }) ?? projects[first]
     }
 
     /// One immutable set of search terms per directory revision. Keep
