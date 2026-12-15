@@ -1345,20 +1345,16 @@ private actor ResolverConcurrencyProbe {
             TicketLine(key: "NUNCID-16", state: "done", title: "Short title", source: "ppm"),
             TicketLine(key: "HAUSV-38", state: "in-progress", title: "A much longer title that wraps and proves the primary card does not move while identities travel", source: "ppm", metadata: "ticket · high priority", detail: "Longer supporting detail occupies the stable slot without pushing either spatial rail.")
         ]
-        let stablePrimary = OverlayMetrics.stablePrimaryHeight(
+        let stablePrimary = OverlayMetrics.stableSlots(
             lines: variedPrimaryLines,
             preferences: presentation,
             width: presentation.width.points
         )
         let individualPrimaryHeights = variedPrimaryLines.map({
-            OverlayMetrics.primaryHeight(line: $0, preferences: presentation, width: presentation.width.points)
+            OverlayMetrics.primarySlots(line: $0, preferences: presentation, width: presentation.width.points).height
         })
-        guard individualPrimaryHeights.allSatisfy({ stablePrimary >= $0 }),
-              OverlayMetrics.stablePrimaryTitleHeight(
-                  lines: variedPrimaryLines,
-                  preferences: presentation,
-                  width: presentation.width.points
-              ) == variedPrimaryLines.map({
+        guard individualPrimaryHeights.allSatisfy({ stablePrimary.height >= $0 }),
+              stablePrimary.title == variedPrimaryLines.map({
                   OverlayMetrics.primaryTitleHeight(
                       line: $0,
                       preferences: presentation,
@@ -1366,6 +1362,22 @@ private actor ResolverConcurrencyProbe {
                   )
               }).max() else {
             fputs("self-test failed: stable primary slot and ticket-key motion policy\n", stderr); exit(1)
+        }
+        // The title and supporting text maxima need not come from the same
+        // result. A new title on the same ID and width must resize its slot.
+        let multiline = TicketLine(key: "APP-1", state: "open", title: "First\nSecond", source: "ppm")
+        let detail = TicketLine(key: "APP-2", state: "open", title: "Short", source: "ppm", detail: "One\nTwo")
+        let shortened = TicketLine(key: "APP-1", state: "open", title: "First", source: "ppm")
+        let width = CardWidth.standard.points
+        let single = OverlayMetrics.primarySlots(line: detail, preferences: .defaults, width: width)
+        let tall = OverlayMetrics.primarySlots(line: multiline, preferences: .defaults, width: width)
+        let mixed = OverlayMetrics.sizing(lines: [multiline, detail], preferences: .defaults)
+        let changed = OverlayMetrics.sizing(lines: [shortened, detail], preferences: .defaults)
+        guard tall.title > single.title, mixed.window == mixed.content.size,
+              mixed.content.slots == .init(height: single.height - single.title + tall.title, title: tall.title),
+              changed.content.slots == single, changed.window.width == mixed.window.width,
+              changed.window.height < mixed.window.height else {
+            fputs("self-test failed: same-width card change or independent title and detail slots\n", stderr); exit(1)
         }
         var shortTemporaryPreferences = customPresentation
         shortTemporaryPreferences.alternativePreviews = 6
@@ -1378,9 +1390,9 @@ private actor ResolverConcurrencyProbe {
             visibleFrame: CGRect(x: 0, y: 0, width: 1_200, height: 800)
         )
         let shortTemporaryNeighbors = OverlayMetrics.visibleAlternativeCount(
-            lines: previewLines,
+            lineCount: previewLines.count,
             preferences: shortTemporaryPreferences,
-            width: shortTemporarySize.width,
+            primary: OverlayMetrics.stableSlots(lines: previewLines, preferences: shortTemporaryPreferences, width: shortTemporarySize.width).height,
             totalHeight: shortTemporarySize.height,
             sticky: false
         )
@@ -1438,12 +1450,12 @@ private actor ResolverConcurrencyProbe {
                                                            lines: shortLines, preferences: .defaults)
         let bodyHeight = shortLayout.size.height - InspectionZoom.headerHeight
         let reserved = 2 * (OverlayMetrics.compactRowHeight(shortTemporaryPreferences) + OverlayMetrics.sectionSpacing)
-        let measured = OverlayMetrics.stablePrimaryHeight(lines: shortLines, preferences: shortTemporaryPreferences,
-                                                          width: shortLayout.size.width)
-        guard shortLayout.compactNeighbors, shortLayout == loneLayout, !normalLayout.compactNeighbors,
+        let measured = OverlayMetrics.stableSlots(lines: shortLines, preferences: shortTemporaryPreferences,
+                                                  width: shortLayout.size.width)
+        guard shortLayout.slots == measured, shortLayout.compactNeighbors, shortLayout == loneLayout, !normalLayout.compactNeighbors,
               normalLayout.size == CGSize(width: 590, height: 600),
               shortLayout.size.width > requestedCard.width,
-              reserved + measured <= OverlayMetrics.pinnedBodyHeight(totalHeight: shortLayout.size.height) else {
+              reserved + measured.height <= OverlayMetrics.pinnedBodyHeight(totalHeight: shortLayout.size.height) else {
             fputs("self-test failed: adjacent IDs and stable primary slot on a short card\n", stderr)
             exit(1)
         }
@@ -1502,17 +1514,17 @@ private actor ResolverConcurrencyProbe {
             visibleFrame: shortVisibleFrame
         )
         let shortAlternativeCount = OverlayMetrics.visibleAlternativeCount(
-            lines: shortStressLines,
+            lineCount: shortStressLines.count,
             preferences: presentation,
-            width: shortOverlay.width,
+            primary: OverlayMetrics.stableSlots(lines: shortStressLines, preferences: presentation, width: shortOverlay.width).height,
             totalHeight: shortOverlay.height,
             sticky: true
         )
-        let shortPrimaryHeight = OverlayMetrics.primaryHeight(
+        let shortPrimaryHeight = OverlayMetrics.primarySlots(
             line: shortStressLines[0],
             preferences: presentation,
             width: shortOverlay.width
-        )
+        ).height
         let shortBodyBudget = OverlayMetrics.pinnedBodyHeight(totalHeight: shortOverlay.height)
         let shortUsedHeight = shortPrimaryHeight + OverlayMetrics.sectionSpacing +
             OverlayMetrics.alternativeBlockHeight(
