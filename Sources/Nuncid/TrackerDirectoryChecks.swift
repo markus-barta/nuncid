@@ -501,6 +501,12 @@ enum TrackerDiscoveryChecks {
         guard discarded.contains("Instances changed"), directory.projects.isEmpty else {
             return ["an old project list committed after switching away and back"]
         }
+        let removal = TrackerDiscovery(directory: directory) { _ in
+            directory.replace(connections: [], projects: [], persist: false)
+            return nil
+        }
+        guard await removal.refresh().hasPrefix("Profile removed.") else { return ["removed profile looked like a read failure"] }
+        directory.replace(connections: profiles, projects: [], persist: false)
         await reads.respond(#"[{"key":"TEST0"}]"#, for: .ppm)
         await discovery.refreshUnknownProjects(["TEST0"])
         guard await reads.calls[.ppm] == 8, directory.routes(for: "TEST0") == [.ppm] else {
@@ -564,7 +570,10 @@ enum TrackerDiscoveryChecks {
         let queued = request(.ppm)
         var launches = 0
         func start(_ request: TicketResolver.PaimosRead) -> Bool {
-            request.performIfAllowed { launches += 1 }
+            request.performIfAllowed {
+                // Both launch paths must allow ordinary directory reads.
+                if directory.connections == profiles { launches += 1 }
+            }
         }
         let access = TrackerDirectory.IssueAccess(.manual, directory: directory)
         let issue = TicketResolver.PaimosRead.issue(.ppm, key: "SAMPLE-1", access: access)
@@ -572,6 +581,8 @@ enum TrackerDiscoveryChecks {
               issue.arguments == ["--instance", "ppm", "--json", "issue", "get", "SAMPLE-1"] else {
             return ["read command does not match the authorized request"]
         }
+        guard start(issue), start(queued), launches == 2 else { return ["current requests could not start"] }
+        launches = 0
         directory.replace(connections: [], projects: [], persist: false)
         guard !start(queued) else { return ["removed profile launched a pending project read"] }
         directory.replace(connections: profiles, projects: [], persist: false)

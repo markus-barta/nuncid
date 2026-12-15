@@ -352,7 +352,7 @@ actor TicketResolver {
         func performIfAllowed(_ launch: () throws -> Void) rethrows -> Bool {
             switch self {
             case let .issue(tracker, key, access):
-                return try access.performIfAllowed(.issue(tracker: tracker, key: key), launch)
+                return try access.startRead(.issue(tracker: tracker, key: key), launch)
             case let .projects(tracker, directory, revision):
                 return try directory.startProjectRead(tracker, revision: revision, launch)
             }
