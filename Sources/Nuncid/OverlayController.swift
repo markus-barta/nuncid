@@ -2372,12 +2372,19 @@ private struct OverlayRootView: View {
         // with a selection that already points outside the viewport.
         guard debugOnProbeDisplay, present(), debugChoiceKey(126), let first = debugChoice,
               await visible(first, 2) else { return ["early Up did not reveal the final tracker"] }
-        guard debugChoiceKey(125), await visible(first, 0), debugChoiceKey(126),
-              cancelTrackerChoice(), present(), debugChoiceKey(125), let second = debugChoice,
-              second.id != first.id, await visible(second, 0),
-              debugChoiceKey(126), await visible(second, 2), debugReturn(),
-              replies == [options[2]], debugChoice == nil else {
-            return ["a replaced tracker choice scrolled or answered the wrong row"]
+        guard debugChoiceKey(125), await visible(first, 0) else {
+            return ["Down did not wrap to the first tracker"]
+        }
+        guard debugChoiceKey(126), cancelTrackerChoice(), present(), debugChoiceKey(125),
+              let second = debugChoice, second.id != first.id, await visible(second, 0) else {
+            return ["a replaced tracker choice did not start at its first row"]
+        }
+        guard debugChoiceKey(126), await visible(second, 2) else {
+            return ["Up did not reveal the last tracker in a replacement"]
+        }
+        guard debugReturn() else { return ["replacement did not receive Return"] }
+        guard replies == [options[2]], debugChoice == nil else {
+            return ["a replaced tracker choice answered the wrong row"]
         }
         print("Early Up revealed the last tracker and a replacement confirmed only its own visible row")
         return []
