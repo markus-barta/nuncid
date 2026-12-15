@@ -22,20 +22,32 @@ enum OverlayMetrics {
         width: CGFloat? = nil
     ) -> CGFloat {
         let resolvedWidth = max(360, width ?? (preferences.width == .custom ? preferences.customWidth : preferences.width.points))
-        guard !lines.isEmpty else { return sticky ? 264 : 208 }
-        let primary = stablePrimaryHeight(lines: lines, preferences: preferences, width: resolvedWidth)
+        let primary = stableSlots(lines: lines, preferences: preferences, width: resolvedWidth)
+        return preferredHeight(count: lines.count, primary: primary.height, sticky: sticky, preferences: preferences)
+    }
+
+    private static func preferredHeight(count: Int, primary: CGFloat, sticky: Bool,
+                                        preferences: PresentationPreferences) -> CGFloat {
+        guard count > 0 else { return sticky ? 264 : 208 }
         let alternatives = NeighborRailPolicy.displayedCount(
-            fitted: min(preferences.alternativePreviews, max(0, lines.count - 1)),
-            lineCount: lines.count
+            fitted: min(preferences.alternativePreviews, max(0, count - 1)),
+            lineCount: count
         )
         let rail = alternativeBlockHeight(count: alternatives, sticky: sticky, preferences: preferences)
         let body = primary + (rail > 0 ? sectionSpacing + rail : 0)
         return ceil(body + (sticky ? pinnedReservedChromeHeight : outerPadding * 2 + 28))
     }
 
+    struct Slots: Equatable {
+        let height: CGFloat
+        let title: CGFloat
+    }
+
     struct InspectionLayout: Equatable {
         let size: CGSize
         var compactNeighbors = false
+        // Only measurements at size.width apply to the displayed card.
+        let slots: Slots
     }
 
     /// The standard 80% step lands at exactly 10 pt. Allow half a point
@@ -57,21 +69,22 @@ enum OverlayMetrics {
     static func inspectionLayout(requested: CGSize, lines: [TicketLine],
                                  preferences: PresentationPreferences) -> InspectionLayout {
         let width = max(360, requested.width)
+        let slots = stableSlots(lines: lines, preferences: preferences, width: width)
         guard preferences.width == .custom, !lines.isEmpty else {
-            let full = preferredHeight(lines: lines, sticky: true, preferences: preferences, width: width)
-            return InspectionLayout(size: CGSize(width: width, height: max(requested.height, full)))
+            let full = preferredHeight(count: lines.count, primary: slots.height, sticky: true, preferences: preferences)
+            return InspectionLayout(size: CGSize(width: width, height: max(requested.height, full)), slots: slots)
         }
 
-        let primary = stablePrimaryHeight(lines: lines, preferences: preferences, width: width)
+        let primary = slots.height
         let adjacent = alternativeBlockHeight(count: 2, sticky: true, preferences: preferences)
         let room = pinnedBodyHeight(totalHeight: requested.height)
         if room >= primary + sectionSpacing + adjacent {
             // Fit optional rows to the saved frame before shrinking any text.
-            return InspectionLayout(size: CGSize(width: width, height: requested.height))
+            return InspectionLayout(size: CGSize(width: width, height: requested.height), slots: slots)
         }
 
         // If height limits the scale, the spare horizontal space can hold
-        // more text per line. One extra measurement bounds layout work.
+        // more text per line. Use a single probe to choose the final width.
         let overhead = pinnedReservedChromeHeight + 2 * (compactRowHeight(preferences) + sectionSpacing)
         let header = InspectionZoom.headerHeight
         let available = max(1, requested.height - header)
@@ -79,11 +92,25 @@ enum OverlayMetrics {
             min(3 * width, max(width, requested.width * (height - header) / available))
         }
         let probe = floor(sqrt(width * fittedWidth(for: primary + overhead)))
-        let measured = probe > width
-            ? stablePrimaryHeight(lines: lines, preferences: preferences, width: probe) : primary
-        let height = max(requested.height, measured + overhead)
-        return InspectionLayout(size: CGSize(width: max(probe, fittedWidth(for: height)), height: height),
-                                compactNeighbors: true)
+        let measured = probe > width ? stableSlots(lines: lines, preferences: preferences, width: probe) : slots
+        let height = max(requested.height, measured.height + overhead)
+        let finalWidth = max(probe, fittedWidth(for: height))
+        let finalSlots = finalWidth == max(probe, width)
+            ? measured : stableSlots(lines: lines, preferences: preferences, width: finalWidth)
+        return InspectionLayout(size: CGSize(width: finalWidth, height: height), compactNeighbors: true, slots: finalSlots)
+    }
+
+    // Presets follow content. A custom window keeps its saved dimensions
+    // even if its fitted content needs a wider or taller drawing area.
+    static func sizing(lines: [TicketLine], preferences: PresentationPreferences) -> (window: CGSize, content: InspectionLayout) {
+        let custom = preferences.width == .custom
+        let savedWidth = custom ? preferences.customWidth : preferences.width.points
+        let width = savedWidth.isFinite ? min(10_000, max(100, savedWidth)) : CardWidth.standard.points
+        let savedHeight = preferences.customHeight
+        let height = savedHeight.isFinite ? min(10_000, max(InspectionZoom.headerHeight + 1, savedHeight)) : 440
+        let requested = CGSize(width: width, height: custom ? height : 0)
+        let content = inspectionLayout(requested: requested, lines: lines, preferences: preferences)
+        return (custom ? requested : content.size, content)
     }
 
     static func size(lines: [TicketLine], sticky: Bool, preferences: PresentationPreferences, visibleFrame: CGRect) -> CGSize {
@@ -102,19 +129,17 @@ enum OverlayMetrics {
     }
 
     static func visibleAlternativeCount(
-        lines: [TicketLine],
+        lineCount: Int,
         preferences: PresentationPreferences,
-        width: CGFloat,
+        primary: CGFloat,
         totalHeight: CGFloat,
         sticky: Bool
     ) -> Int {
-        guard !lines.isEmpty else { return 0 }
         let requested = NeighborRailPolicy.displayedCount(
-            fitted: min(preferences.alternativePreviews, max(0, lines.count - 1)),
-            lineCount: lines.count
+            fitted: min(preferences.alternativePreviews, max(0, lineCount - 1)),
+            lineCount: lineCount
         )
         guard requested > 0 else { return 0 }
-        let primary = stablePrimaryHeight(lines: lines, preferences: preferences, width: width)
         let available = sticky
             ? pinnedBodyHeight(totalHeight: totalHeight)
             : temporaryBodyHeight(totalHeight: totalHeight)
@@ -127,7 +152,7 @@ enum OverlayMetrics {
         } ?? 0
     }
 
-    static func primaryHeight(line: TicketLine, preferences: PresentationPreferences, width: CGFloat) -> CGFloat {
+    static func primarySlots(line: TicketLine, preferences: PresentationPreferences, width: CGFloat) -> Slots {
         let cardPadding = preferences.density.verticalPadding
         let textWidth = max(160, width - outerPadding * 2 - cardPadding * 2)
         let scale = preferences.textSize.scale
@@ -145,16 +170,20 @@ enum OverlayMetrics {
             childHeights.append(boundedTextHeight(line.metadata, font: metadataFont, width: textWidth, lineLimit: 1))
         }
         let spacing = preferences.density == .compact ? CGFloat(6) : CGFloat(10)
-        return ceil(childHeights.reduce(0, +) + CGFloat(max(0, childHeights.count - 1)) * spacing + cardPadding * 2)
+        let height = ceil(childHeights.reduce(0, +) + CGFloat(childHeights.count - 1) * spacing + cardPadding * 2)
+        return Slots(height: height, title: title)
     }
 
-    static func stablePrimaryHeight(lines: [TicketLine], preferences: PresentationPreferences, width: CGFloat) -> CGFloat {
-        let stableTitle = stablePrimaryTitleHeight(lines: lines, preferences: preferences, width: width)
-        return lines.map {
-            primaryHeight(line: $0, preferences: preferences, width: width)
-                - primaryTitleHeight(line: $0, preferences: preferences, width: width)
-                + stableTitle
-        }.max() ?? 0
+    // The longest title and tallest supporting text can belong to different
+    // results. Take both maxima independently in one measurement pass.
+    static func stableSlots(lines: [TicketLine], preferences: PresentationPreferences, width: CGFloat) -> Slots {
+        var title: CGFloat = 0, rest: CGFloat = 0
+        for line in lines {
+            let slots = primarySlots(line: line, preferences: preferences, width: width)
+            title = max(title, slots.title)
+            rest = max(rest, slots.height - slots.title)
+        }
+        return Slots(height: rest + title, title: title)
     }
 
     static func primaryTitleHeight(line: TicketLine, preferences: PresentationPreferences, width: CGFloat) -> CGFloat {
@@ -162,10 +191,6 @@ enum OverlayMetrics {
         let titleFont = NSFont.systemFont(ofSize: 17 * preferences.textSize.scale, weight: .semibold)
         let titleLines = preferences.density == .detailed ? 3 : 2
         return boundedTextHeight(line.title, font: titleFont, width: textWidth, lineLimit: titleLines)
-    }
-
-    static func stablePrimaryTitleHeight(lines: [TicketLine], preferences: PresentationPreferences, width: CGFloat) -> CGFloat {
-        lines.map { primaryTitleHeight(line: $0, preferences: preferences, width: width) }.max() ?? 0
     }
 
     static func alternativeBlockHeight(count: Int, sticky: Bool, preferences: PresentationPreferences) -> CGFloat {
@@ -987,17 +1012,11 @@ private struct OverlayContent: View {
     }
 
     private var selectedLine: TicketLine? { lines.indices.contains(selectedIndex) ? lines[selectedIndex] : lines.first }
-    private var primarySlotHeight: CGFloat {
-        OverlayMetrics.stablePrimaryHeight(lines: lines, preferences: preferences, width: contentSize.width)
-    }
-    private var primaryTitleSlotHeight: CGFloat {
-        OverlayMetrics.stablePrimaryTitleHeight(lines: lines, preferences: preferences, width: contentSize.width)
-    }
-    private var neighborIndices: (previous: [Int], next: [Int]) {
+    private func neighborIndices(primary: CGFloat) -> (previous: [Int], next: [Int]) {
         let visibleCount = compactNeighbors ? 2 : OverlayMetrics.visibleAlternativeCount(
-            lines: lines,
+            lineCount: lines.count,
             preferences: preferences,
-            width: contentSize.width,
+            primary: primary,
             totalHeight: contentSize.height,
             sticky: true
         )
@@ -1203,15 +1222,17 @@ private struct OverlayContent: View {
     }
 
     private func resultBody(_ line: TicketLine) -> some View {
-        VStack(alignment: .leading, spacing: OverlayMetrics.sectionSpacing) {
-            neighborResults(indices: neighborIndices.previous, title: "PREVIOUS")
+        let slots = baseline?.slots ?? OverlayMetrics.stableSlots(lines: lines, preferences: preferences, width: contentSize.width)
+        let neighbors = neighborIndices(primary: slots.height)
+        return VStack(alignment: .leading, spacing: OverlayMetrics.sectionSpacing) {
+            neighborResults(indices: neighbors.previous, title: "PREVIOUS")
             PrimaryResultCard(
                 line: line,
                 preferences: preferences,
                 keyNamespace: ticketKeyNamespace,
-                fixedHeight: primarySlotHeight,
+                fixedHeight: slots.height,
                 bodyScale: bodyScale,
-                titleSlotHeight: primaryTitleSlotHeight,
+                titleSlotHeight: slots.title,
                 primaryTitleSettled: TicketTitleSettlePolicy.isSettled(
                     navigationGeneration: navigationGeneration,
                     settledGeneration: settledTitleGeneration,
@@ -1221,7 +1242,7 @@ private struct OverlayContent: View {
                 isPinned: sticky,
                 onTogglePin: onTogglePin
             )
-            neighborResults(indices: neighborIndices.next, title: "NEXT")
+            neighborResults(indices: neighbors.next, title: "NEXT")
         }
         .animation(
             reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.34, dampingFraction: 0.88),
@@ -2075,7 +2096,7 @@ private struct OverlayRootView: View {
          "until": scrollOpacityUntil?.timeIntervalSince1970 ?? 0,
          "now": Date().timeIntervalSince1970, "frame": NSStringFromRect(panel.frame),
          "reduceTransparency": NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
-         "zoom": zoom.percent, "baseline": NSStringFromSize(contentBaseline.size), "overflow": false]
+         "zoom": zoom.percent, "baseline": NSStringFromSize(sizing.content.size), "overflow": false]
     }
 
     func captureProbe(to url: URL) {
@@ -2744,17 +2765,8 @@ private struct OverlayRootView: View {
         onCycleProject?(normalizedDirection)
     }
 
-    private var requestedBaseline: CGSize {
-        let savedWidth = presentationPreferences.width == .custom ? presentationPreferences.customWidth : presentationPreferences.width.points
-        let width = savedWidth.isFinite ? min(10_000, max(100, savedWidth)) : CardWidth.standard.points
-        let savedHeight = presentationPreferences.width == .custom ? presentationPreferences.customHeight : OverlayMetrics.preferredHeight(lines: displayedLines, sticky: true, preferences: presentationPreferences, width: width)
-        let height = savedHeight.isFinite ? min(10_000, max(InspectionZoom.headerHeight + 1, savedHeight)) : 440
-        return CGSize(width: width, height: height)
-    }
-
-    private var contentBaseline: OverlayMetrics.InspectionLayout {
-        OverlayMetrics.inspectionLayout(requested: requestedBaseline, lines: displayedLines,
-                                        preferences: presentationPreferences)
+    private var sizing: (window: CGSize, content: OverlayMetrics.InspectionLayout) {
+        OverlayMetrics.sizing(lines: displayedLines, preferences: presentationPreferences)
     }
 
     private func renderTemporary() { renderInspection() }
@@ -2765,7 +2777,8 @@ private struct OverlayRootView: View {
         let probe = NuncidWindowPlacement.probeScreen
         guard let targetScreen = probe ?? (panel.isVisible ? panel.screen : nil) ?? screen(containing: anchorMouse) else { return }
         let visible = targetScreen.visibleFrame
-        let size = InspectionZoom.bounded(requiresPermissionGuide ? CGSize(width: 580, height: 500) : zoom.requestedSize(baseline: requestedBaseline), visible: visible)
+        let layout = sizing
+        let size = InspectionZoom.bounded(requiresPermissionGuide ? CGSize(width: 580, height: 500) : zoom.requestedSize(baseline: layout.window), visible: visible)
         var origin = panel.frame.origin
         let anchorTopRight = anchorNextFrameToTopRight && panel.isVisible
         if useSavedPosition { origin = savedOrigin(for: targetScreen, size: size) }
@@ -2781,7 +2794,7 @@ private struct OverlayRootView: View {
         isPositioningProgrammatically = true
         panel.level = requiresPermissionGuide ? .normal : .statusBar
         updatePanelSizeLimits(for: targetScreen)
-        syncViewState()
+        syncViewState(baseline: layout.content)
         panel.setFrame(CGRect(origin: origin, size: size), display: true)
 #if DEBUG
         if let probe, !probe.frame.contains(panel.frame) {
@@ -2794,7 +2807,7 @@ private struct OverlayRootView: View {
         if shouldRemainFocused { panel.makeKey() }
     }
 
-    private func syncViewState() {
+    private func syncViewState(baseline: OverlayMetrics.InspectionLayout? = nil) {
         syncNavigation()
         viewState.permissionRequired = requiresPermissionGuide
         viewState.lines = displayedLines
@@ -2806,7 +2819,7 @@ private struct OverlayRootView: View {
         viewState.preferences = presentationPreferences
         viewState.scrollModifier = interactionPreferences.scrollModifier
         viewState.zoomPercent = zoom.percent
-        viewState.baseline = contentBaseline
+        viewState.baseline = baseline ?? sizing.content
         viewState.pointerInside = containsPointer
     }
 
