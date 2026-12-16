@@ -1,9 +1,9 @@
 {
   "version_scheme": "inspr-calver-3",
-  "version": "261215201122.0.0",
+  "version": "261216091922.0.0",
   "release_channel": "stable",
-  "release_sequence": 47,
-  "bundle_short_version": "2026.1215.72683",
+  "release_sequence": 48,
+  "bundle_short_version": "2026.1216.33563",
   "last_legacy_version": "26.09.11.10.11.21",
   "first_calendar_version": "260911101807.0.0",
   "first_calendar_sequence": 26,
