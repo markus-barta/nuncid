@@ -1032,10 +1032,12 @@ private struct PinnedContext: View {
 private struct LookupAction {
     enum Kind {
         case retry(ManualLookupProblem?)
+        case chooseTracker
         case confirmHost(GitHubHostConfirmation)
 
         var heading: String {
             switch self {
+            case .chooseTracker: return "No tracker selected"
             case let .retry(problem): return problem?.heading ?? "No verified match"
             case let .confirmHost(choice): return "\(choice.reference) · No host specified"
             }
@@ -1043,6 +1045,7 @@ private struct LookupAction {
 
         var label: String {
             switch self {
+            case .chooseTracker: return "Choose tracker"
             case .retry: return "Retry"
             case .confirmHost: return "Look up on github.com"
             }
@@ -1050,6 +1053,7 @@ private struct LookupAction {
 
         var image: String {
             switch self {
+            case .chooseTracker: return "list.bullet"
             case .retry: return "arrow.clockwise"
             case .confirmHost: return "globe"
             }
@@ -1062,6 +1066,10 @@ private struct LookupAction {
     var confirmation: GitHubHostConfirmation? {
         if case let .confirmHost(choice) = kind { return choice }
         return nil
+    }
+    var choosesTracker: Bool {
+        if case .chooseTracker = kind { return true }
+        return false
     }
     var destination: String { confirmation?.destination ?? target }
     var description: String { "\(kind.label) · \(target)" }
@@ -1277,7 +1285,7 @@ private struct OverlayContent: View {
         let height = (constrainedSize.height - InspectionZoom.headerHeight - 34) / scale
         let width = constrainedSize.width / scale - 24
         let address = LookupAddress(action.destination, width: width, preferCallout: action.confirmation == nil)
-        let inline = address.fits(height: height)
+        let inline = action.choosesTracker || address.fits(height: height)
         let label = inline ? action.kind.label : "Review Target…"
         return VStack(spacing: 0) {
             VStack(spacing: height < 54 ? 0 : 4) {
@@ -2098,6 +2106,10 @@ private struct OverlayRootView: View {
         guard let action = viewState.retry, action.confirmation != nil else { return nil }
         return action.submit
     }
+    var debugReopenChoice: (() -> Void)? {
+        guard let action = viewState.retry, action.choosesTracker else { return nil }
+        return action.submit
+    }
     var debugRetry: (() -> Void)? {
         guard let action = viewState.retry, case .retry = action.kind, !action.pending else { return nil }
         return action.submit
@@ -2897,10 +2909,10 @@ private struct OverlayRootView: View {
             guard isVisible, viewState.trackerChoice == nil, viewState.guidance == nil,
                   !viewState.entry.draft.active else { return }
             if index == selectedIndex, status == statusText, visible == displayedLines, gitHub == hasGitHubEntry,
-               viewState.retry?.confirmation == confirmation { return }
+               viewState.retry?.confirmation == confirmation, onPresented == nil || hasExplorationAction { return }
         }
         resetResultInteraction()
-        cancelTrackerChoice()
+        discardTrackerChoice()
         let previousID = selectedLine?.id
         if !isVisible { anchorMouse = point }
         displayedLines = visible
@@ -2911,7 +2923,35 @@ private struct OverlayRootView: View {
         if !refreshing { presentPanel() }
         if previousID != selectedLine?.id, let selectedLine { onSelectionChange?(selectedLine) }
         if let confirmation { offerGitHub(confirmation) }
-        onPresented?()
+        if let onPresented {
+            onPresented()
+            rememberExplorationAction()
+        }
+    }
+
+    // Only the action installed by the current screen result may survive
+    // pinning. An unrelated manual chooser or retry keeps its own lifecycle.
+    private var explorationActionID: UUID?
+    var hasExplorationAction: Bool {
+        guard let id = explorationActionID else { return false }
+        return viewState.trackerChoice?.id == id || viewState.retry?.id == id
+    }
+
+    private func rememberExplorationAction() {
+        explorationActionID = viewState.trackerChoice?.id ?? viewState.retry?.id
+        if hasExplorationAction { manualMiss = false }
+    }
+
+    func offerTrackerSelection(_ key: String, reopen: @escaping () -> Void) {
+        guard !browsesResults, !requiresPermissionGuide, isVisible else { return }
+        offerAction(.chooseTracker, target: key, action: reopen)
+        rememberExplorationAction()
+    }
+
+    // Replacing a screen result is not the user's Cancel command.
+    func discardTrackerChoice() {
+        if hasExplorationAction { viewState.trackerChoice = nil }
+        else { cancelTrackerChoice() }
     }
 
     // Keep the controls, help and event handlers in agreement. A single
@@ -3097,7 +3137,7 @@ private struct OverlayRootView: View {
                   gitHub: Bool = false) {
         // An older queued arrow must not clear a newer draft or pending key.
         if value != nil { resetResultInteraction() } else { dismissGuidance() }
-        cancelTrackerChoice()
+        discardTrackerChoice()
         let wasGitHub = hasGitHubDraft
         viewState.updateEntry(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint,
                                     gitHub: value != nil && gitHub))
@@ -3237,7 +3277,7 @@ private struct OverlayRootView: View {
         hasGitHubEntry = false
         manualDefaults = nil
         heldInputKeys.removeAll()
-        cancelTrackerChoice()
+        discardTrackerChoice()
         resetResultInteraction()
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
         setScrollOpacity(1, animated: false)
@@ -3433,6 +3473,10 @@ private struct OverlayRootView: View {
         let changed = preferences.browseResults != browsesResults
         interactionPreferences = preferences
         if changed {
+            if hasExplorationAction {
+                discardTrackerChoice()
+                clearRetry()
+            }
             queuedResultDirections.removeAll()
             resultNavigationScheduled = false
             scrollOpacityRestore?.cancel()

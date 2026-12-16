@@ -172,7 +172,6 @@ enum LookupSourceLifecyclePolicy {
         overlay.onInput = { [weak self] event in self?.handleInput(event) }
         connectNavigation()
         exploration.onPauseRequested = { [weak self] reason in self?.pauseScreen(reason) }
-        overlay.onTogglePin = { [weak self] in self?.togglePinFromOverlay() }
         overlay.onScrollActivityChange = { [weak self] in self?.updatePointerTimer() }
         overlay.onPinStateChange = { [weak self] pinned in
             guard let self else { return }
@@ -189,6 +188,7 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func connectNavigation() {
+        overlay.onTogglePin = { [weak self] in self?.togglePinFromOverlay() }
         overlay.onLeaveInput = { [weak self] in self?.leaveInput() }
         overlay.onPauseDraft = { [weak self] in self?.pauseDraft() }
         // A pending or verified key can remain in the header without a draft.
@@ -278,11 +278,20 @@ enum LookupSourceLifecyclePolicy {
     }
 
 #if DEBUG
-    private init(testResolver: TicketResolver, defaults: UserDefaults) {
+    var debugOverlay: OverlayController { overlay }
+    var debugExploration: ExplorationSession { exploration }
+
+    init(testResolver: TicketResolver, defaults: UserDefaults, screen: ScreenSession? = nil) {
         entryDefaults = defaults
         activity = InspectionActivity()
         resolver = testResolver
-        overlay = OverlayController(allowsCapture: false)
+        overlay = OverlayController(allowsCapture: false, windowDefaults: defaults)
+        if let screen {
+            exploration = ExplorationSession(ocr: ocr, resolver: resolver, planner: evidencePlanner, overlay: overlay, screen: screen)
+        }
+        // These scenarios explicitly exercise result navigation, independent
+        // of both a fresh install and the test runner's saved view.
+        overlay.debugSetBrowsing(true)
         connectNavigation()
     }
 
@@ -820,7 +829,6 @@ enum LookupSourceLifecyclePolicy {
             flow.record(preflightGranted: access != .missing, access: access)
             if access == .unconfirmed { flow.settingsOpened() } // restart required
             let overlay = coordinator.overlay
-            overlay.debugSetBrowsing(true)
             overlay.configurePermissionGuide(flow)
             var pasteReads = 0, pinWrites = 0
             overlay.debugSetPasteReader { pasteReads += 1; return "SHARED-99" }
@@ -3078,7 +3086,7 @@ enum LookupSourceLifecyclePolicy {
 
     private func togglePinFromOverlay() {
         if overlay.isSticky {
-            resetEditing()
+            if !overlay.hasExplorationAction { resetEditing() }
             overlay.unpin()
             if !detection.keepsWindow(pinned: false) { closePinned(); return }
             activity.selected(overlay.selectedLine)
@@ -3147,6 +3155,7 @@ enum LookupSourceLifecyclePolicy {
     // Pinning and enabling detection reuse the card. Keep an unfinished
     // entry paired with its displayed destination until a result replaces it.
     private func prepareForModeChange() {
+        guard !overlay.hasExplorationAction else { return }
         if overlay.isVisible, editState.hasInput {
             leaveInput()
         } else {
@@ -3642,8 +3651,8 @@ enum LookupSourceLifecyclePolicy {
     private func resetEditing() {
         previewedNumber = nil
         previewedProject = nil
+        overlay.discardTrackerChoice()
         overlay.clearRetry()
-        overlay.cancelTrackerChoice()
         editTask?.cancel(); editTask = nil; editState.clear()
         if overlay.hasGitHubDraft { overlay.setInput(nil) }
         activity.cancelEntry(returningTo: overlay.selectedLine)

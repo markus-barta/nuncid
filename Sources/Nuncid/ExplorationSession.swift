@@ -525,7 +525,18 @@ private final class ExplorationMarkerView: NSView {
         overlay.showExploration([], status: status, near: point, refreshing: refreshing) { [weak self] in
             guard let self else { return }
             overlay.chooseTracker(for: first.key, options: options, verified: true) { [weak self] choice in
-                guard let self, let choice else { return }
+                guard let self else { return }
+                guard let choice else {
+                    overlay.offerTrackerSelection(first.key) { [weak self] in
+                        guard let self else { return }
+                        guard acceptsAction(for: job) else {
+                            overlay.showPinnedStatus("Tracker changed · Point at the ticket again")
+                            return
+                        }
+                        presentChoice(job, near: point, refreshing: true)
+                    }
+                    return
+                }
                 guard acceptsAction(for: job), let line = job.lines.first(where: { $0.source == choice.rawValue }) else {
                     overlay.showPinnedStatus("Tracker changed · Point at the ticket again")
                     return
@@ -1708,12 +1719,17 @@ private final class ExplorationMarkerView: NSView {
         directory.replace(connections: owners.map {
             TrackerConnection(tracker: $0, endpoints: ["https://\($0.rawValue).invalid"])
         }, projects: catalog, persist: false)
-        let overlay = OverlayController(allowsCapture: true)
-        overlay.debugSetBrowsing(false)
+        let suite = "NuncidSelfTests.Single.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["single ticket test settings unavailable"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
         let fixture = ExplorationLookupFixture()
-        let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
-        let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(),
-                                         overlay: overlay, screen: ScreenSession(probe: { true }))
+        let resolver = TicketResolver(lookupForTesting: { spec in
+            guard await fixture.lookup(spec) != nil, case let .issue(tracker, key) = spec else { return nil }
+            return TicketLine(key: key, state: "open", title: "Test", source: tracker.rawValue)
+        })
+        let coordinator = HoverCoordinator(testResolver: resolver, defaults: defaults, screen: ScreenSession(probe: { true }))
+        let overlay = coordinator.debugOverlay, session = coordinator.debugExploration
+        overlay.debugSetBrowsing(false)
         defer { session.end(); overlay.hide() }
         session.isActive = true
         session.automaticEnabled = true
@@ -1730,7 +1746,22 @@ private final class ExplorationMarkerView: NSView {
         session.jobs[job.id] = job
         var selections: [String] = []
         overlay.onSelectionChange = { selections.append($0.id) }
+        func survivesPin(_ stillOffered: () -> Bool) -> Bool {
+            overlay.onTogglePin?()
+            guard overlay.isSticky, stillOffered(), coordinator.toggleMenuTargetSelection(), stillOffered() else { return false }
+            overlay.onTogglePin?()
+            guard !overlay.isSticky, stillOffered() else { return false }
+            coordinator.performPinCommand()
+            guard overlay.isSticky, stillOffered(), !coordinator.toggleMenuTargetSelection() else { return false }
+            return stillOffered()
+        }
         session.select(job.id, retry: false, near: point)
+        guard let first = overlay.debugChoice, survivesPin({ overlay.debugChoice?.id == first.id }),
+              overlay.cancelTrackerChoice(), let reopen = overlay.debugReopenChoice else {
+            return ["pin or cancellation lost the screen tracker action"]
+        }
+        session.refreshSelection()
+        reopen()
         guard overlay.debugOnProbeDisplay, overlay.selectedLine == nil, selections.isEmpty,
               let choice = overlay.debugChoice, choice.options == owners, choice.highlighted == nil,
               overlay.debugChoiceKey(36), overlay.debugChoice?.id == choice.id,
@@ -1763,13 +1794,25 @@ private final class ExplorationMarkerView: NSView {
               pending.options == [.ppm], pending.highlighted == nil else {
             return ["a partial response silently chose one of two owners"]
         }
-        directory.replace(connections: directory.connections, projects: [catalog[1]], persist: false)
+        overlay.debugSetBrowsing(true)
+        guard !overlay.isChoosingTracker, overlay.selectedLine?.id == original[0].id else {
+            return ["Browse remained blocked by a screen tracker choice"]
+        }
+        overlay.debugSetBrowsing(false)
+        guard let fresh = overlay.debugChoice, fresh.id != pending.id else {
+            return ["return to Single ticket did not ask again"]
+        }
+        let before = selections
         pending.answer(pending.id, .ppm)
-        guard overlay.selectedLine == nil, selections == [original[1].id], await fixture.calls == 0 else {
+        guard overlay.debugChoice?.id == fresh.id else { return ["a retired screen chooser answered a newer one"] }
+        directory.replace(connections: directory.connections, projects: [catalog[1]], persist: false)
+        fresh.answer(fresh.id, .ppm)
+        guard overlay.selectedLine == nil, selections == before, await fixture.calls == 0 else {
             return ["a stale tracker choice reached the card or launched a lookup"]
         }
         print("Single ticket required a keyboard choice for shared keys and rejected changed owners without a read")
         var send: ((NSEvent) -> Void)?
+        session.automaticEnabled = true
         session.displays = [ExplorationDisplay(id: 1, frame: .infinite, content: frame, quartzBounds: frame)]
         session.observeInput = { handler in send = handler; return { send = nil } }
         session.installInputMonitor()
@@ -1783,6 +1826,10 @@ private final class ExplorationMarkerView: NSView {
             return ["single ticket lost source refresh or selected another result"]
         }
         session.suspend()
+        guard coordinator.toggleMenuTargetSelection() else { return ["could not rearm the synthetic scan"] }
+        overlay.onTogglePin?()
+        guard !overlay.isSticky, !coordinator.toggleMenuTargetSelection() else { return ["could not unpin the test card"] }
+        session.isActive = true
         let miss = ExplorationJob(id: "miss", literal: "SHARED-2", specs: [routes[1]], contextReason: "Fixture",
                                   category: .issue, revision: directory.configuration.revision, outcome: .missed)
         session.jobs[miss.id] = miss
@@ -1790,15 +1837,23 @@ private final class ExplorationMarkerView: NSView {
         guard let retry = overlay.debugRetry, overlay.debugVisibleStatus?.contains("scroll") != true else {
             return ["single ticket did not offer explicit retry"]
         }
+        guard survivesPin({ overlay.debugRetry != nil }) else { return ["pinning lost the screen retry action"] }
         retry()
         retry()
         guard let reset = session.workers[miss.id] else { return ["explicit retry did not begin"] }
         await reset.value
         await session.workers[miss.id]?.value
-        guard await fixture.calls == 1, session.jobs[miss.id]?.matches == [routes[1]] else {
+        guard await fixture.calls == 1, session.jobs[miss.id]?.matches == [routes[1]],
+              overlay.selectedLine?.id == original[1].id else {
             return ["single ticket retry changed route or ran twice"]
         }
         print("Single ticket kept source refresh and retried the same missed target once")
+        session.holdPresentation()
+        overlay.chooseTracker(for: "SHARED-2", options: owners, verified: false) { _ in }
+        guard let manual = overlay.debugChoice else { return ["manual chooser missing before view change"] }
+        overlay.debugSetBrowsing(true)
+        guard overlay.debugChoice?.id == manual.id else { return ["view change cancelled a manual choice"] }
+        print("Single ticket kept actions across pins, dismissed stale answers and respected manual choices")
         return []
     }
 

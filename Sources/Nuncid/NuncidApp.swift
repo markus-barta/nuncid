@@ -198,7 +198,14 @@ enum AutomatedWindowProbe {
         didSet { markerAppearancePreferences.persist(defaults: defaults) }
     }
     @Published var presentationPreferences: PresentationPreferences {
-        didSet { presentationPreferences.persist(defaults: defaults) }
+        didSet {
+            // A legacy neighbor count can be the only indication of Browse.
+            // Remember that choice when an edit or Reset removes the hint.
+            if oldValue.alternativePreviews != presentationPreferences.alternativePreviews {
+                popupInteractionPreferences.persistView(defaults: defaults)
+            }
+            presentationPreferences.persist(defaults: defaults)
+        }
     }
     @Published var popupInteractionPreferences: PopupInteractionPreferences {
         didSet { popupInteractionPreferences.persist(defaults: defaults) }
@@ -419,7 +426,18 @@ enum AutomatedWindowProbe {
             return try? PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
         }
         let before = legacyBytes()
+        store.set(4, forKey: "presentation.alternativePreviews")
         let state = AppState(defaults: store)
+        guard state.popupInteractionPreferences.browseResults, store.object(forKey: "popup.browseResults") == nil else {
+            fputs("self-test failed: upgrade changed the saved view\n", stderr)
+            Darwin.exit(1)
+        }
+        state.resetAppearance()
+        guard PresentationPreferences.load(defaults: store).alternativePreviews == PresentationPreferences.defaults.alternativePreviews,
+              PopupInteractionPreferences.load(defaults: store).browseResults else {
+            fputs("self-test failed: appearance reset forgot Browse\n", stderr)
+            Darwin.exit(1)
+        }
         guard before != nil, legacyBytes() == before, state.detectionIsDefault,
               !state.hoverScanningEnabled, !state.hoverMatchFound else {
             fputs("self-test failed: old settings changed startup or enabled Restore\n", stderr)

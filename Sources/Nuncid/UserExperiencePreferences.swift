@@ -92,9 +92,13 @@ struct PopupInteractionPreferences: Equatable {
         )
     }
 
+    func persistView(defaults: UserDefaults) {
+        defaults.set(browseResults, forKey: "popup.browseResults")
+    }
+
     func persist(defaults: UserDefaults = .standard) {
         let prefix = "popup."
-        defaults.set(browseResults, forKey: prefix + "browseResults")
+        persistView(defaults: defaults)
         defaults.set(scrollModifier.rawValue, forKey: prefix + "scrollModifier")
         defaults.set(restorePinned, forKey: prefix + "restorePinned")
         defaults.set(showAllDetectedIDsWhenPinned, forKey: prefix + "showAllDetectedIDsWhenPinned")
