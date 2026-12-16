@@ -62,7 +62,9 @@ struct GitHubHostConfirmation: Equatable, Sendable {
     var destination: String { "github.com/\(repository)" }
     static let headline = "GitHub host not specified"
     static let prompt = "Paste a GitHub link or command"
-    var status: String { "\(Self.headline) · \(target)" }
+    var inferredRepository = false
+    var explanation: String { inferredRepository ? "Check the repository" : Self.headline }
+    var status: String { "\(explanation) · \(target)" }
 
     init?(_ spec: CandidateSpec) {
         switch spec {

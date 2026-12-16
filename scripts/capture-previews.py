@@ -248,6 +248,18 @@ def cards(zoom):
         compare(manual, missing, ("close", "navigation", "pin", "zoom"))
         if "guidance" not in missing or "statusHint" in missing:
             raise SystemExit(f"Missing project prompt or duplicate hint in {name}")
+        for state in ("unresolved", "applied", "checking", "miss", "unrouted"):
+            name = f"screen-project-{state}-{mode}-{zoom}"
+            args = ([f"--overlay-screen-{state}-probe"] if state in ("checking", "miss", "unrouted")
+                    else ["--overlay-unresolved-tracker-probe"])
+            if state == "applied":
+                args.append("--overlay-applied-project-probe")
+            sample = layout(name, zoom, *flags, *args, browse=False)
+            check_status(name, sample, zoom, state == "checking")
+            if ("guidance" in sample) != (state != "applied") or "retry" in sample:
+                raise SystemExit(f"Wrong project prompt in {name}")
+            if state != "applied" and "statusHint" in sample:
+                raise SystemExit(f"Duplicate guidance in {name}")
         for action in ("confirm-project", "replaced-project", "tracker-choice", "changed-owner"):
             name = f"{action}-{mode}-{zoom}"
             args = [f"--overlay-{action}-probe", *flags]
@@ -261,8 +273,12 @@ def cards(zoom):
                 check_tracker_name(name, sample, 0, zoom)
                 # Up from an empty selection reveals the last option.
                 last = layout(f"last-tracker-{mode}-{zoom}", zoom, *args, "--overlay-choice-highlight-probe")
+                reveal = (output / f"last-tracker-{mode}-{zoom}.reveal").read_text()
+                print(f"Tracker reveal {mode}-{zoom}: {reveal}")
                 compare(sample, last, ("choiceKey", "choiceCancel", "choiceList", "close", "navigation", "pin"))
                 check_tracker_name(f"last-tracker-{mode}-{zoom}", last, 2, zoom)
+                if reveal != "visible":
+                    raise SystemExit(f"Last tracker was not fully visible within 250 ms in {mode}-{zoom}")
         for state in ("ready", "reading", "checking", "miss", "link-miss", "link-missing-paimos", "context", "typing", "guidance", "retry", "retry-wrap", "retry-long", "retrying", "missing-paimos", "missing-gh", "timed-out", "oversized", "confirm-host", "confirm-wrap", "confirm-long"):
             name = f"status-{state}-{mode}-{zoom}"
             flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]
@@ -293,6 +309,14 @@ def cards(zoom):
                     lines = {"confirm-host": 1, "confirm-wrap": 2, "confirm-long": 3}[state] if inline else 1
                     if h < lines * 13 or x < 10 or x + w > (290 if zoom == "30" else 410):
                         raise SystemExit(f"GitHub address clipped in {name}: {sample}")
+                    if state in ("confirm-host", "confirm-long"):
+                        # Check inferred PR and run suggestions in Single ticket
+                        # against the same addresses in the manual Browse controls.
+                        inferred = f"screen-{state}-{mode}-{zoom}"
+                        choice = layout(inferred, zoom, *flags, "--inferred-repository-probe", browse=False)
+                        check_status(inferred, choice, zoom)
+                        address = "inlineAddress" if inline else "reviewAddress"
+                        compare(sample, choice, ("retry", "retryTarget", address))
                     if state == "confirm-host":
                         host_button = sample["retry"]
                     elif abs(top - host_button[1]) > 0.5 or abs(left + width/2 - host_button[0] - host_button[2]/2) > 0.5:
@@ -541,7 +565,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 111, "cards-100": 165}
+    counts = {"settings": 100, "cards-30": 125, "cards-100": 179}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:

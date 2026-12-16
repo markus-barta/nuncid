@@ -1116,7 +1116,9 @@ struct SettingsConfirmation {
                                 + String(repeating: "m", count: 49) + "42" + String(repeating: "m", count: 49))
                         default: spec = .pullRequest(number: 123456789, repo: "example/sample-project")
                         }
-                        overlay.showGitHubConfirmation(GitHubHostConfirmation(spec)!)
+                        var choice = GitHubHostConfirmation(spec)!
+                        choice.inferredRepository = CommandLine.arguments.contains("--inferred-repository-probe")
+                        overlay.showGitHubConfirmation(choice)
                     } else if ["retry", "retry-wrap", "retry-long"].contains(state) || problem != nil {
                         overlay.offerRetry(target, problem: problem) {}
                     } else if state == "retrying" {
@@ -1179,6 +1181,29 @@ struct SettingsConfirmation {
                     source: "gh", metadata: "example/demo", identity: "pr:example/demo:42")])
                 overlay.showGuidance(.gitHub)
             }
+            if CommandLine.arguments.contains("--overlay-screen-unrouted-probe") {
+                overlay.showExploration([], status: "No tracker yet for VISIBLE-2", near: point, unresolvedTracker: true)
+                guard overlay.guideScreenTracker() else { Darwin.exit(3) }
+            } else if CommandLine.arguments.contains("--overlay-screen-miss-probe") {
+                overlay.showExploration([], status: "No match for VISIBLE-2", near: point,
+                                        unresolvedTracker: true) {
+                    overlay.offerRetry("VISIBLE-2") {}
+                }
+                guard overlay.guideScreenTracker() else { Darwin.exit(3) }
+            } else if CommandLine.arguments.contains("--overlay-screen-checking-probe") {
+                overlay.showExploration([], status: "Checking VISIBLE-2…", near: point, unresolvedTracker: true)
+                guard overlay.guideScreenTracker() else { Darwin.exit(3) }
+            } else if CommandLine.arguments.contains("--overlay-unresolved-tracker-probe") {
+                overlay.showExploration([], status: "Choose a tracker for SHARED-2", near: point,
+                                        unresolvedTracker: true) {
+                    overlay.offerTrackerSelection("SHARED-2") {}
+                }
+                guard overlay.guideScreenTracker() else { Darwin.exit(3) }
+                if CommandLine.arguments.contains("--overlay-applied-project-probe") {
+                    overlay.didAcceptManualProject()
+                    overlay.setInput("SHARED")
+                }
+            }
             if CommandLine.arguments.contains("--overlay-header-context-probe") {
                 overlay.setInput("HAUSVERW", projectPreview: "HAUSVERW")
             }
@@ -1228,11 +1253,19 @@ struct SettingsConfirmation {
                 let options: [Tracker] = changed ? [.pma] : minimumStress ? [long, .pma, similar] : [.ppm, .pma]
                 overlay.chooseTracker(for: key, options: options, verified: changed || !minimumStress,
                                       previousTracker: changed ? (minimumStress ? long : .ppm) : nil) { _ in }
-                if CommandLine.arguments.contains("--overlay-choice-highlight-probe") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { _ = overlay.debugChoiceKey(126) }
-                }
             }
             probeOverlay = overlay
+            let arguments = CommandLine.arguments
+            let capture = arguments.firstIndex(of: "--overlay-capture-probe").flatMap { index in
+                arguments.indices.contains(index + 1) ? URL(fileURLWithPath: arguments[index + 1]) : nil
+            }
+            if arguments.contains("--overlay-choice-highlight-probe") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    _ = overlay.debugChoiceKey(126)
+                    if let capture { overlay.captureHighlightedTracker(to: capture) }
+                }
+                return
+            }
             if keyFlight {
                 if CommandLine.arguments.contains("--overlay-key-flight-new-results-probe") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { overlay.advanceCaptureProbe() }
@@ -1249,18 +1282,14 @@ struct SettingsConfirmation {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { overlay.retreatCaptureProbe() }
                 }
             }
-            if let index = CommandLine.arguments.firstIndex(of: "--overlay-capture-probe"),
-               CommandLine.arguments.indices.contains(index + 1) {
-                let url = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+            if let url = capture {
                 let newResultsFlight = CommandLine.arguments.contains("--overlay-key-flight-new-results-probe")
                 let settledFlight = CommandLine.arguments.contains("--overlay-key-flight-settled-probe")
                 let delay = keyFlight
                     ? (newResultsFlight ? (settledFlight ? 1.35 : 0.94) : (settledFlight ? 0.82 : (CommandLine.arguments.contains("--overlay-key-flight-reverse-probe") ? 0.43 : 0.31)))
                     : 0.4
                 let deadline = DispatchTime.now() + delay
-                let arguments = CommandLine.arguments
                 if arguments.contains("--overlay-layout-probe"), !keyFlight,
-                   !arguments.contains("--overlay-choice-highlight-probe"),
                    !arguments.contains("--overlay-copy-success-probe"),
                    !arguments.contains("--overlay-copy-failure-probe") {
                     overlay.captureStaticLayout(to: url, deadline: deadline)
@@ -1654,8 +1683,12 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(navigation.selection == pane ? Color.white : Color.primary)
-                    .background(navigation.selection == pane ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .foregroundStyle(Color.primary)
+                    .background {
+                        if navigation.selection == pane {
+                            SettingsSelection().allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     .accessibilityLabel(pane.title)
                     .accessibilityAddTraits(navigation.selection == pane ? .isSelected : [])
                 }
@@ -2162,6 +2195,19 @@ struct SettingsCard<Content: View>: View {
             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 11))
             .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.primary.opacity(0.10)))
             .shadow(color: Color.black.opacity(0.035), radius: 2, y: 1)
+    }
+}
+
+/// Keep labels independent of both the desktop behind the sidebar and
+/// the user's accent. A thin outline identifies selection in grayscale.
+struct SettingsSelection: View {
+    static let tintOpacity = 0.16
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7)
+        shape.fill(Color(nsColor: .controlBackgroundColor))
+            .overlay(shape.fill(Color.accentColor.opacity(Self.tintOpacity)))
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.60), lineWidth: 1))
     }
 }
 

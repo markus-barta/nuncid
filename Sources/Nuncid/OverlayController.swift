@@ -851,14 +851,25 @@ struct TrackerChoice {
 /// Read its current clipping at Return, including scroll bar and VoiceOver
 /// movement. A recycled or detached row cannot authorize a lookup.
 final class TrackerSelection {
-    fileprivate weak var row: NSView?
-    fileprivate var index: Int?
+    // SwiftUI can update an outgoing marker after the incoming one.
+    // Each view reports only its own index, even on a rapid wrap back.
+    private let rows = NSMapTable<NSView, NSNumber>.weakToStrongObjects()
 
-    @MainActor func isVisible(_ highlighted: Int) -> Bool {
-        guard index == highlighted, let row, row.window != nil, !row.isHiddenOrHasHiddenAncestor,
-              row.bounds.width > 1, row.bounds.height > 1 else { return false }
-        return row.visibleRect.contains(row.bounds.insetBy(dx: 0.5, dy: 0.5))
+    @MainActor fileprivate func register(_ row: NSView, at index: Int) {
+        rows.setObject(NSNumber(value: index), forKey: row)
     }
+
+    @MainActor fileprivate func visibleRow(at index: Int) -> NSView? {
+        for case let row as NSView in rows.keyEnumerator() {
+            guard rows.object(forKey: row)?.intValue == index, row.window != nil,
+                  !row.isHiddenOrHasHiddenAncestor, row.bounds.width > 1, row.bounds.height > 1 else { continue }
+            let visible = row.visibleRect
+            if !visible.isInfinite, visible.contains(row.bounds.insetBy(dx: 0.5, dy: 0.5)) { return row }
+        }
+        return nil
+    }
+
+    @MainActor func isVisible(_ highlighted: Int) -> Bool { visibleRow(at: highlighted) != nil }
 }
 
 private struct TrackerSelectionMarker: NSViewRepresentable {
@@ -867,8 +878,7 @@ private struct TrackerSelectionMarker: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
-        selection.row = view
-        selection.index = index
+        selection.register(view, at: index)
     }
 }
 
@@ -877,6 +887,18 @@ private struct TrackerSelectionMarker: NSViewRepresentable {
 private struct TrackerChoiceView: View {
     let choice: TrackerChoice
     let compact: Bool
+
+    private struct Reveal: Equatable, PreferenceKey {
+        let index: Int
+        let requested: Bool
+        let viewport: CGSize
+
+        static var defaultValue: Reveal? { nil }
+        static func reduce(value: inout Reveal?, nextValue: () -> Reveal?) {
+            value = nextValue() ?? value
+        }
+    }
+
     private var sole: Bool { choice.options.count == 1 }
     private var previous: Tracker? {
         guard sole, choice.previousTracker != choice.options.first else { return nil }
@@ -981,11 +1003,21 @@ private struct TrackerChoiceView: View {
                     }
                 }
                 .measureForCardProbe("choiceList")
-                .onChange(of: choice.highlighted) { index in
-                    if let index { reader.scrollTo(index) }
+                // Up can arrive before the list settles. Reveal for the
+                // actual viewport size, never for a change in scroll offset.
+                .background {
+                    GeometryReader { viewport in
+                        if let index = choice.highlighted, viewport.size.width > 0, viewport.size.height > 0 {
+                            let target = Reveal(index: index, requested: choice.reveal, viewport: viewport.size)
+                            Color.clear.preference(key: Reveal.self, value: target)
+                        }
+                    }
                 }
-                .onChange(of: choice.reveal) { _ in
-                    if let index = choice.highlighted { reader.scrollTo(index) }
+                .onPreferenceChange(Reveal.self) { target in
+                    // AppKit can still report visibility for the previous
+                    // frame here. Check it at Return, after layout.
+                    guard let target else { return }
+                    reader.scrollTo(target.index)
                 }
             }
         }
@@ -1127,7 +1159,8 @@ private struct LookupAction {
             switch self {
             case .chooseTracker: return "No tracker selected"
             case let .retry(problem): return problem?.heading ?? "No verified match"
-            case let .confirmHost(choice): return "\(choice.reference) · No host specified"
+            case let .confirmHost(choice):
+                return choice.inferredRepository ? "\(choice.reference) · Check repository" : "\(choice.reference) · No host specified"
             }
         }
 
@@ -1164,7 +1197,9 @@ private struct LookupAction {
     var reviewRequest: SettingsConfirmation {
         if let choice = confirmation {
             return SettingsConfirmation(title: "Look up \(choice.reference) on github.com?",
-                message: "No host was specified. Check the full destination before continuing.",
+                message: choice.inferredRepository
+                    ? "Check the repository and number before continuing."
+                    : "No host was specified. Check the full destination before continuing.",
                 action: kind.label, destructive: false)
         }
         return SettingsConfirmation(title: "Retry this lookup?",
@@ -1354,6 +1389,7 @@ private struct OverlayContent: View {
         let compact = available.height < 172 || available.width < minimum.width
         return VStack(alignment: .leading, spacing: 8) {
             TrackerChoiceView(choice: choice, compact: compact)
+                .id(choice.id)
             if !compact {
                 Text("↑ ↓ Choose   ·   Return to look up   ·   Esc to cancel")
                     .font(.caption).settingsInstruction().padding(.horizontal, 8)
@@ -1415,7 +1451,9 @@ private struct OverlayContent: View {
     @ViewBuilder private var guidanceBanner: some View {
         if let guidance {
             HStack(spacing: 8) {
-                Text(guidance.rawValue).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(guidance == .project && retry?.choosesTracker == true
+                     ? "Press Esc, then click Choose tracker." : guidance.rawValue)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: onDismissGuidance) {
                     Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
@@ -1964,6 +2002,7 @@ struct AppearanceCardPreview: View {
 
     private func status(for draft: OverlayEntry.Draft) -> String? {
         if let retry, retry.pending { return "Checking \(retry.target)…" }
+        if guidance == .project, let retry, retry.choosesTracker { return "\(retry.target) needs a tracker" }
         if let choice = retry?.confirmation { return choice.status }
         if draft.hint == .resolving, let key = draft.text { return "Checking \(key)…" }
         if draft.gitHub, let label = draft.text, label.hasPrefix("Checking ") { return label }
@@ -2004,6 +2043,7 @@ private struct OverlayRootView: View {
     let onTogglePin: () -> Void
     let onCycleResult: (Int) -> Void
     let onCycleProject: (Int) -> Void
+    let onDismissGuidance: () -> Void
     let onZoom: (Int) -> Void
 
     var body: some View {
@@ -2031,7 +2071,7 @@ private struct OverlayRootView: View {
                 browseResults: state.browseResults,
                 guidance: state.guidance,
                 retry: state.retry,
-                onDismissGuidance: { state.guidance = nil },
+                onDismissGuidance: onDismissGuidance,
                 trackerChoice: state.trackerChoice,
                 liveResize: state.liveResize,
                 zoomPercent: state.zoomPercent,
@@ -2052,7 +2092,7 @@ private struct OverlayRootView: View {
     var manualEntryState: () -> (navigation: InspectionNavigation, project: String?) = { (.none, nil) }
     var onCycleProject: ((Int) -> Void)?
     var onExploreNavigation: ((Int, Bool) -> Bool)?
-    var onBrowsingChange: (() -> Void)?
+    var onRefreshSelection: (() -> Void)?
     var onClose: (() -> Void)?
     var onInput: ((PinnedInputEvent) -> Void)?
     var acceptsEntrySpace: () -> Bool = { false }
@@ -2103,7 +2143,12 @@ private struct OverlayRootView: View {
             }
         }
     }
-    private var displayedLines: [TicketLine] = []
+    // A screen choice can outlive its picker (Escape, guidance, refresh).
+    // A visible result, accepted project or fresh card restores pin use.
+    private(set) var awaitingScreenTracker = false
+    private var displayedLines: [TicketLine] = [] {
+        didSet { if !displayedLines.isEmpty { awaitingScreenTracker = false } }
+    }
     private var selectedIndex = 0
     private var navigationGeneration = 0
     private var navigationDirection = 1
@@ -2177,6 +2222,8 @@ private struct OverlayRootView: View {
     }
     func debugSetPasteReader(_ reader: @escaping () -> String) { readPaste = reader }
     var debugNavigation: InspectionNavigation { viewState.navigation }
+    func debugProjectArrow() { cycleProject(1) }
+    func debugResultArrow() { cycleResult(1) }
     var debugCardLines: [TicketLine] { viewState.lines }
     func debugSetBrowsing(_ enabled: Bool) {
         var next = interactionPreferences
@@ -2528,6 +2575,79 @@ private struct OverlayRootView: View {
         return []
     }
 
+    func checkEarlyChoice(near point: CGPoint) async -> [String] {
+        guard windowDefaults !== UserDefaults.standard else { return ["tracker test requires isolated preferences"] }
+        zoom = InspectionZoom(30)
+        showExploration([], status: "Ready", near: point)
+        defer { hide() }
+        let prefix = String(repeating: "W", count: 63)
+        let options = [Tracker(rawValue: prefix + "W")!, .pma, Tracker(rawValue: prefix + "A")!]
+        var replies: [Tracker] = []
+        func present() -> Bool {
+            chooseTracker(for: "LONGPROJECT1-9223372036854775807", options: options, verified: false) {
+                if let tracker = $0 { replies.append(tracker) }
+            }
+        }
+        func visible(_ choice: TrackerChoice, _ index: Int) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !choice.selection.isVisible(index) && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return choice.selection.isVisible(index) && debugChoice?.highlighted == index && replies.isEmpty
+        }
+        // No layout or actor yield before Up. The view can first appear
+        // with a selection that already points outside the viewport.
+        guard debugOnProbeDisplay, present(), debugChoiceKey(126), let first = debugChoice,
+              await visible(first, 2) else { return ["early Up did not reveal the final tracker"] }
+        guard debugChoiceKey(125), await visible(first, 0) else {
+            return ["Down did not wrap to the first tracker"]
+        }
+        // A retiring row can report after the visible one, even for
+        // the same index if the user has already wrapped back to it.
+        let retired = NSView(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
+        first.selection.register(retired, at: 2)
+        guard first.selection.isVisible(0), !first.selection.isVisible(2) else {
+            return ["a late tracker marker displaced the first row"]
+        }
+        first.selection.register(retired, at: 0)
+        guard first.selection.isVisible(0) else { return ["a detached duplicate hid the selected tracker"] }
+        print("Late and duplicate tracker markers kept the visible row")
+        guard debugChoiceKey(126), cancelTrackerChoice(), present(), debugChoiceKey(125),
+              let second = debugChoice, second.id != first.id, await visible(second, 0) else {
+            return ["a replaced tracker choice did not start at its first row"]
+        }
+        guard debugChoiceKey(126), await visible(second, 2) else {
+            return ["Up did not reveal the last tracker in a replacement"]
+        }
+        guard debugReturn() else { return ["replacement did not receive Return"] }
+        guard replies == [options[2]], debugChoice == nil else {
+            return ["a replaced tracker choice answered the wrong row"]
+        }
+        print("Early Up revealed the last tracker and a replacement confirmed only its own visible row")
+        // A first layout can fit the whole list. Shrinking it after Up
+        // changes neither the chosen index nor the Return request.
+        replies.removeAll()
+        guard debugOnProbeDisplay, let screen = NuncidWindowPlacement.probeScreen ?? panel.screen else {
+            return ["missing tracker display"]
+        }
+        func resize(_ height: CGFloat) -> Bool {
+            let size = CGSize(width: 300, height: height)
+            let origin = PanelPlacement.clamped(origin: panel.frame.origin, size: size, visibleFrame: screen.visibleFrame)
+            let frame = CGRect(origin: origin, size: size)
+            guard screen.visibleFrame.contains(frame) else { return false }
+            panel.setFrame(frame, display: true)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            return debugOnProbeDisplay && panel.frame.size == size
+        }
+        guard resize(198), present(), debugChoiceKey(126), let resized = debugChoice,
+              await visible(resized, 2) else { return ["missing last tracker before resizing"] }
+        guard resize(131), await visible(resized, 2) else { return ["shrinking the list hid the last tracker"] }
+        guard resize(130), await visible(resized, 2) else { return ["one-point change clipped the last tracker"] }
+        guard cancelTrackerChoice(), replies.isEmpty else { return ["resize confirmed a tracker"] }
+        print("Tracker selection stayed fully visible through compact and one-point resizes")
+        return []
+    }
+
     func checkScrolledChoice(near point: CGPoint) async -> [String] {
         guard windowDefaults !== UserDefaults.standard else { return ["tracker test requires isolated preferences"] }
         showExploration([], status: "Ready", near: point)
@@ -2546,7 +2666,7 @@ private struct OverlayRootView: View {
             }
             return choice.selection.isVisible(0)
         }
-        guard await firstVisible(), let scroll = choice.selection.row?.enclosingScrollView,
+        guard await firstVisible(), let scroll = choice.selection.visibleRow(at: 0)?.enclosingScrollView,
               let document = scroll.documentView else { return ["missing visible first tracker or scroller"] }
         let clip = scroll.contentView
         clip.scroll(to: CGPoint(x: 0, y: document.bounds.height - clip.bounds.height))
@@ -2885,6 +3005,32 @@ private struct OverlayRootView: View {
 
     func captureProbe(to url: URL) { probeImage()?.save(to: url) }
 
+    // Give the single Up event its original 250 ms budget even if launch
+    // delayed the key. Observe the actual row without requesting a scroll.
+    func captureHighlightedTracker(to url: URL) {
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        let id = debugChoice?.id
+        func ready() -> Bool {
+            guard let choice = debugChoice, choice.id == id, choice.highlighted == 2 else { return false }
+            return choice.selection.isVisible(2)
+        }
+        Task { @MainActor in
+            while !ready() && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            let revealed = ready() && ContinuousClock.now <= deadline
+            // Keep the full observation window even for an early hit.
+            // A row that disappears before capture also fails the gate.
+            if revealed { try? await Task.sleep(until: deadline, clock: .continuous) }
+            DispatchQueue.main.async { [self] in
+                let result = revealed ? (ready() ? "visible" : "lost") : "timeout"
+                try? result.write(to: url.deletingPathExtension().appendingPathExtension("reveal"),
+                                  atomically: true, encoding: .utf8)
+                captureProbe(to: url)
+            }
+        }
+    }
+
     /// Only static layout fixtures may finish early. Preserve the normal
     /// capture deadline if focus, pixels or measured frames are unsettled.
     func captureStaticLayout(to url: URL, deadline: DispatchTime) {
@@ -2980,6 +3126,7 @@ private struct OverlayRootView: View {
             onTogglePin: { [weak self] in self?.onTogglePin?() },
             onCycleResult: { [weak self] direction in self?.cycleResult(direction) },
             onCycleProject: { [weak self] direction in self?.cycleProject(direction) },
+            onDismissGuidance: { [weak self] in _ = self?.dismissGuidance(resumeSelection: true) },
             onZoom: { [weak self] steps in self?.changeZoom(steps) }
         ))
         content.onPointerInside = { [weak self] inside in self?.viewState.pointerInside = inside }
@@ -3080,7 +3227,7 @@ private struct OverlayRootView: View {
 
     func showExploration(_ lines: [TicketLine], selecting id: String? = nil, status: String?, near point: CGPoint,
                          refreshing: Bool = false, gitHub: Bool = false, confirmation: GitHubHostConfirmation? = nil,
-                         onPresented: (() -> Void)? = nil) {
+                         unresolvedTracker: Bool = false, onPresented: (() -> Void)? = nil) {
         let visible = Array(lines.prefix(HoverResultPolicy.maximumResults))
         let index = id.flatMap { selected in visible.firstIndex { $0.id == selected } } ?? 0
         let status = confirmation == nil ? status : GitHubHostConfirmation.prompt
@@ -3090,6 +3237,7 @@ private struct OverlayRootView: View {
             guard isVisible, viewState.trackerChoice == nil, viewState.guidance == nil,
                   !viewState.entry.draft.active else { return }
             if index == selectedIndex, status == statusText, visible == displayedLines, gitHub == hasGitHubEntry,
+               !unresolvedTracker || awaitingScreenTracker,
                viewState.retry?.confirmation == confirmation, onPresented == nil || hasExplorationAction { return }
         }
         resetResultInteraction()
@@ -3097,6 +3245,9 @@ private struct OverlayRootView: View {
         let previousID = selectedLine?.id
         if !isVisible { anchorMouse = point }
         displayedLines = visible
+        // A fresh no-reference card may use the saved pin again. A late
+        // refresh cannot lift a block just by changing the status text.
+        if !refreshing || unresolvedTracker { awaitingScreenTracker = unresolvedTracker }
         selectedIndex = index
         statusText = status; hasGitHubEntry = gitHub; viewState.updateEntry()
         if previousID != selectedLine?.id { navigationGeneration = TicketTitleSettlePolicy.nextGeneration(after: navigationGeneration) }
@@ -3121,6 +3272,38 @@ private struct OverlayRootView: View {
     private func rememberExplorationAction() {
         explorationActionID = viewState.trackerChoice?.id ?? viewState.retry?.id
         if hasExplorationAction { manualMiss = false }
+    }
+
+    // Retirement removes the selected job. There will be nothing to
+    // refresh on dismissal, so replace the outdated status under the hint.
+    func retireScreenIssue(_ status: String, near point: CGPoint) {
+        if awaitingScreenTracker, viewState.guidance == .screenIssue || viewState.guidance == .project {
+            clearRetry()
+            statusText = status
+            viewState.statusText = status
+            viewState.guidance = .screenIssue
+            return
+        }
+        if hasExplorationAction { discardTrackerChoice() }
+        showExploration([], status: status, near: point, refreshing: true, unresolvedTracker: true)
+    }
+
+    // Keep the action alive under the hint. Escape dismisses the hint and
+    // restores Choose tracker or Retry without starting a new lookup.
+    func guideScreenTracker() -> Bool {
+        guard awaitingScreenTracker, missedIssue == nil, !hasGitHubEntry, !viewState.entry.draft.active,
+              hasExplorationAction || (!isChoosingTracker && viewState.retry == nil) else { return false }
+        cancelTrackerChoice()
+        viewState.guidance = viewState.retry?.choosesTracker == true ? .project : .screenIssue
+        return true
+    }
+
+    // A new standalone project replaces both the implicit pin and the
+    // obsolete screen prompt, even if the user leaves to copy a number.
+    func didAcceptManualProject() {
+        guard awaitingScreenTracker else { return }
+        awaitingScreenTracker = false
+        showPinnedStatus("Ready for a ticket number")
     }
 
     func offerTrackerSelection(_ key: String, reopen: @escaping () -> Void) {
@@ -3168,6 +3351,7 @@ private struct OverlayRootView: View {
     }
 
     func openPinned(status: String = "Reading near pointer…") {
+        awaitingScreenTracker = false
         resetResultInteraction()
         isSticky = true; displayedLines = []; selectedIndex = 0; statusText = status
         anchorMouse = NSEvent.mouseLocation
@@ -3204,6 +3388,7 @@ private struct OverlayRootView: View {
 
     func restorePinnedIfNeeded() {
         guard interactionPreferences.restorePinned, !panel.isVisible else { return }
+        awaitingScreenTracker = false
         resetResultInteraction()
         isSticky = true; displayedLines = []; selectedIndex = 0
         statusText = PinnedTicketContext.load(defaults: windowDefaults) == nil ? "Look up a ticket" : "Ready for a ticket number"
@@ -3303,9 +3488,14 @@ private struct OverlayRootView: View {
     }
 
     @discardableResult
-    func dismissGuidance() -> Bool {
-        guard viewState.guidance != nil else { return false }
+    func dismissGuidance(resumeSelection: Bool = false) -> Bool {
+        guard let hint = viewState.guidance else { return false }
         viewState.guidance = nil
+        // An in-flight screen read can finish under the hint. Present its
+        // latest result on dismissal without starting another read.
+        if resumeSelection, awaitingScreenTracker, hint == .screenIssue || hint == .project {
+            onRefreshSelection?()
+        }
         return true
     }
 
@@ -3365,7 +3555,7 @@ private struct OverlayRootView: View {
         clearRetry()
         viewState.retry = LookupAction(target: target, kind: kind) { [weak self] id, intent in
             guard let self, let current = viewState.retry, current.id == id, isVisible,
-                  !requiresPermissionGuide else { return }
+                  viewState.guidance == nil, !requiresPermissionGuide else { return }
             switch intent {
             case .review:
                 guard panel.attachedSheet == nil else { return }
@@ -3430,6 +3620,9 @@ private struct OverlayRootView: View {
 
     func dismissMiss() {
         guard missedIssue != nil || manualMiss else { return }
+        // Dismissing a manual miss returns to an empty card. Screen
+        // actions never pass this guard and keep their owner requirement.
+        awaitingScreenTracker = false
         clearRetry()
         statusText = nil
         viewState.statusText = nil
@@ -3455,6 +3648,7 @@ private struct OverlayRootView: View {
         hide()
     }
     func hide() {
+        awaitingScreenTracker = false
         viewState.permissionFlow?.cancelRemoval(on: panel)
         hasGitHubEntry = false
         manualDefaults = nil
@@ -3668,7 +3862,7 @@ private struct OverlayRootView: View {
             scrollOpacityUntil = nil
             setScrollOpacity(1, animated: false)
             syncGlobalScroll()
-            onBrowsingChange?()
+            onRefreshSelection?()
         }
         if changed && isVisible { renderInspection() } else { syncViewState() }
     }
@@ -3712,7 +3906,7 @@ private struct OverlayRootView: View {
 
     private func cycleResult(_ direction: Int, includeMisses: Bool = false) {
         guard browsesResults, viewState.navigation.canCycleResults else { return }
-        dismissGuidance()
+        dismissGuidance(resumeSelection: true)
         if onExploreNavigation?(direction, includeMisses) == true { return }
         guard displayedLines.count > 1 else { return }
         queuedResultDirections.append(direction >= 0 ? 1 : -1)
@@ -3754,7 +3948,7 @@ private struct OverlayRootView: View {
     private func cycleProject(_ direction: Int) {
         // Discovery may have finished before its main-loop notification.
         if viewState.navigation == .projects { syncNavigation() }
-        guard viewState.navigation.canCycleProjects else { return }
+        guard viewState.navigation.canCycleProjects, !guideScreenTracker() else { return }
         resetResultInteraction()
         let normalizedDirection = direction >= 0 ? 1 : -1
         navigationDirection = normalizedDirection

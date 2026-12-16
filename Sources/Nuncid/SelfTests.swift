@@ -211,13 +211,12 @@ private actor ResolverConcurrencyProbe {
         check("START ticket 203", [.issue(tracker: .pma, key: "START-203")])
         check("PHAROS #203", [.issue(tracker: .ppm, key: "PHAROS-203")])
         let pull = CandidateSpec.pullRequest(number: 20, repo: "markus-barta/nuncid")
-        let bare = "markus-barta/nuncid PR #20"
-        check(bare, [])
-        if ScreenReferenceClassifier.classify(.init(lines: [bare])).compactMap(\.gitHubConfirmation) != [pull] {
-            failures.append("a bare repository needs a github.com decision even for a known slug")
+        for label in ["markus-barta/nuncid PR #20", "NUNCID PR #20", "https://github.com/markus-barta/nuncid PR #20"] {
+            check(label, [])
+            if ScreenReferenceClassifier.classify(.init(lines: [label])).compactMap(\.gitHubConfirmation) != [pull] {
+                failures.append("an inferred repository needs a decision even for a known project")
+            }
         }
-        check("NUNCID PR #20", [pull])
-        check("https://github.com/markus-barta/nuncid PR #20", [pull])
         check("https://github.com/example/custom/pull/42", [.pullRequest(number: 42, repo: "example/custom")])
         for unsafe in ["203", "300", "#300", "ticket 203", "inspire 203", "Pharos issue 203",
                        "START PHAROS ticket 203",
@@ -711,7 +710,7 @@ private actor ResolverConcurrencyProbe {
         }
     }
 
-    private static func verifyStatusLabels() {
+    private static func verifyLabelContrast() {
         // Test the actual label and its 12% capsule tint on muted surfaces
         // in both appearances. A bright symbol on white may need more contrast.
         func luminance(_ color: NSColor, opacity: CGFloat, over gray: CGFloat) -> CGFloat {
@@ -725,6 +724,15 @@ private actor ResolverConcurrencyProbe {
         }
         for dark in [false, true] {
             NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                // The hardest selection tints are black on the light base
+                // and white on the dark base. The label uses primary ink.
+                let base = NSColor.controlBackgroundColor.usingColorSpace(.sRGB)!
+                let edge: NSColor = dark ? .white : .black
+                let background = luminance(edge, opacity: SettingsSelection.tintOpacity, over: base.redComponent)
+                let ink = luminance(.labelColor, opacity: 1, over: dark ? 0 : 1)
+                guard (max(ink, background) + 0.05) / (min(ink, background) + 0.05) >= 4.5 else {
+                    fputs("self-test failed: selected Settings page contrast\n", stderr); exit(1)
+                }
                 let surface: CGFloat = dark ? 0.30 : 0.72
                 for tone in [StatusPill.Tone.positive, .active, .negative, .other] {
                     let normal = tone.foreground(increased: false)
@@ -738,6 +746,7 @@ private actor ResolverConcurrencyProbe {
             }
         }
         print("Status labels contrasted with each tint and respected increased contrast")
+        print("Selected Settings page stayed legible at both accent extremes")
     }
 
     private static func verifySettingsInstructions() {
@@ -841,7 +850,7 @@ private actor ResolverConcurrencyProbe {
         }
         print("Original app artwork loaded at full resolution")
         verifyMenuBarIconPresentation()
-        verifyStatusLabels()
+        verifyLabelContrast()
         verifySettingsInstructions()
         verifyMenuBarTargetSelection()
         verifyExploration()
@@ -888,6 +897,21 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: token parsing: \(tokens.map(\.raw))\n", stderr)
             exit(1)
         }
+
+        // Key and hash matches take precedence over overlapping versions.
+        // Tied orders, repeated text and UTF-16 offsets identify distinct hits.
+        let repeated = OCRContextFragment(text: "🙂 UX-12.4.5 #1.2.3 UX-12 #1", lineIndex: 2, order: 0)
+        let parsed = TokenParser.parse(.init(fragments: [repeated, repeated]))
+        let offsets = [3, 13, 20, 26]
+        let kinds: [NearbyToken.Kind] = [.issueKey(project: "UX", number: 12), .hashNumber(1)]
+        guard parsed.map(\.characterOffset) == offsets.flatMap({ [$0, $0] }),
+              parsed.map(\.fragmentIndex) == [0, 1, 0, 1, 0, 1, 0, 1],
+              parsed.map(\.kind) == (kinds + kinds).flatMap({ [$0, $0] }),
+              parsed.map(\.raw) == ["UX-12", "#1", "UX-12", "#1"].flatMap({ [$0, $0] }) else {
+            fputs("self-test failed: token overlap and repeated positions\n", stderr)
+            exit(1)
+        }
+        print("Token passes preserved repeated IDs, overlapping versions and UTF-16 positions")
 
         let emittedHoverStates = [
             (false, false),

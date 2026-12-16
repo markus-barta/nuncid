@@ -36,6 +36,7 @@ private struct ExplorationOccurrence {
     let anchor: ScanFeedbackAnchor
     let confidence: Double
     var explicitIssue = false
+    var mention: GitHubMention? = nil
 
     func covered(by blockers: [CGRect]) -> Bool {
         blockers.contains { $0.intersects(anchor.bounds) }
@@ -190,7 +191,7 @@ private final class ExplorationMarkerView: NSView {
          screen: ScreenSession = .shared) {
         self.screen = screen
         self.ocr = ocr; self.resolver = resolver; self.planner = planner; self.overlay = overlay
-        overlay.onBrowsingChange = { [weak self] in
+        overlay.onRefreshSelection = { [weak self] in
             guard let self else { return }
             // Invalidate any move still waiting for its animation to begin.
             presentationGeneration += 1
@@ -517,17 +518,25 @@ private final class ExplorationMarkerView: NSView {
               live.lines == job.lines, screen.available else { return false }
         guard job.category == .issue else { return true }
         let access = TrackerDirectory.IssueAccess(job.explicitIssue ? .explicit : .screen, revision: job.revision)
-        return job.specs.allSatisfy(access.permits)
+        guard job.specs.allSatisfy(access.permits) else {
+            // A rejected picker or retry must not return on a later
+            // refresh, including dismissal of a number-entry hint.
+            retireChangedRoute(job)
+            return false
+        }
+        return true
     }
 
     private func presentChoice(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool) {
         let options = job.lines.compactMap { Tracker(rawValue: $0.source) }
         guard let first = job.lines.first, options.count == job.lines.count, Set(options).count == options.count else {
-            overlay.showExploration([], status: "Paste a complete ticket link", near: point, refreshing: refreshing)
+            overlay.showExploration([], status: "Paste a complete ticket link", near: point,
+                                    refreshing: refreshing, unresolvedTracker: true)
             return
         }
         let status = "Choose a tracker for " + first.key
-        overlay.showExploration([], status: status, near: point, refreshing: refreshing) { [weak self] in
+        overlay.showExploration([], status: status, near: point,
+                                refreshing: refreshing, unresolvedTracker: true) { [weak self] in
             guard let self else { return }
             overlay.chooseTracker(for: first.key, options: options, verified: true) { [weak self] choice in
                 guard let self else { return }
@@ -554,17 +563,26 @@ private final class ExplorationMarkerView: NSView {
     }
 
     private func present(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool = false) {
+        // A named issue being checked or showing a miss is not the saved
+        // ticket, even before discovery finds a route for it.
+        let unresolved = job.category == .issue && job.lines.isEmpty
         let status: String?
         switch job.outcome {
         case .queued, .resolving:
-            status = job.specs.isEmpty ? "\(job.literal) · \(job.contextReason). Add context or paste a complete reference." : "Checking \(job.literal)…"
+            if job.specs.isEmpty {
+                status = job.category == .issue && job.literal.contains("-") ? "No tracker yet for \(job.literal)"
+                    : "\(job.literal) · \(job.contextReason). Add context or paste a complete reference."
+            } else {
+                status = "Checking \(job.literal)…"
+            }
         case .missed:
             if !overlay.browsesResults, !job.specs.isEmpty, job.confirmation == nil {
                 let target = ExplorationPolicy.missTarget(literal: job.literal, specs: job.specs)
                 let message = ExplorationPolicy.missStatus(literal: job.literal, specs: job.specs,
                                                            missingTool: job.missingTool, browse: false)
                 overlay.showExploration([], status: message, near: point, refreshing: refreshing,
-                                        gitHub: job.category == .pullRequest || job.category == .workflowRun) { [weak self] in
+                                        gitHub: job.category == .pullRequest || job.category == .workflowRun,
+                                        unresolvedTracker: unresolved) { [weak self] in
                     self?.overlay.offerRetry(target, problem: job.missingTool.map(ManualLookupProblem.unavailable)) { [weak self] in
                         guard let self else { return }
                         guard acceptsAction(for: job) else {
@@ -593,7 +611,8 @@ private final class ExplorationMarkerView: NSView {
             // open, copy or remember a different owner's ticket.
             let unavailable = overlay.browsesResults ? "Match unavailable · Scroll to browse other results"
                 : "Match unavailable · Point at another ticket"
-            overlay.showExploration([], status: unavailable, near: point, refreshing: refreshing)
+            overlay.showExploration([], status: unavailable, near: point,
+                                    refreshing: refreshing, unresolvedTracker: true)
             onStateChange?(true, false, unavailable)
             return
         }
@@ -620,8 +639,9 @@ private final class ExplorationMarkerView: NSView {
         // An unresolved GitHub mention can have no request specs at all.
         let pendingGitHub = lines.isEmpty && (job.category == .pullRequest || job.category == .workflowRun)
         overlay.showExploration(lines, selecting: current?.id, status: status, near: point,
-                                refreshing: refreshing, gitHub: pendingGitHub, confirmation: job.confirmation)
-        let activity = job.confirmation == nil ? status : GitHubHostConfirmation.headline
+                                refreshing: refreshing, gitHub: pendingGitHub, confirmation: job.confirmation,
+                                unresolvedTracker: unresolved)
+        let activity = job.confirmation?.explanation ?? status
         onStateChange?(true, job.outcome == .matched, activity ?? current?.title ?? "Exploring")
     }
 
@@ -704,7 +724,7 @@ private final class ExplorationMarkerView: NSView {
             if job.explicitIssue, case let .issue(tracker, _) = job.specs.first {
                 status = "Tracker \(tracker.rawValue) is no longer available."
             } else { status = "Trackers changed · Point at the ticket again." }
-            overlay.showExploration([], status: status, near: focus, refreshing: true)
+            overlay.retireScreenIssue(status, near: focus)
             onStateChange?(true, false, status)
         }
         renderMarkers(); pump()
@@ -903,8 +923,8 @@ private final class ExplorationMarkerView: NSView {
             // Semantic identity, not literal equality: PR42 and run42 in
             // different repositories must never share a resolution job.
             let revision = reference.category == .issue ? TrackerDirectory.shared.configuration.revision : nil
-            let specs = reference.lookupSpecs
-            if specs.isEmpty, reference.category != .unknown, contextReads.count < 8 {
+            var specs = reference.lookupSpecs
+            if reference.spec == nil, reference.category != .unknown, contextReads.count < 8 {
                 let ownerID = ScreenContextGeometry.owner(of: anchor.bounds, windows: windows)
                 let owner = ownerID.flatMap { id in windows.first { $0.id == id } }
                 let contextKey: String
@@ -925,20 +945,29 @@ private final class ExplorationMarkerView: NSView {
                 }
             }
             let link = reference.category == .issue && reference.hasExplicitURL && !specs.isEmpty
-            let confirmation = reference.gitHubConfirmation.flatMap(GitHubHostConfirmation.init)
-            let id = confirmation.map { "confirm:" + $0.spec.cacheKey }
-                ?? ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor, explicitIssue: link)
-            if jobs[id] == nil {
-                guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
-                jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs,
-                                          contextReason: reference.reason, category: reference.category,
-                                          confirmation: confirmation, explicitIssue: link, revision: revision)
-                notes?.record(token: token.raw, reason: confirmation == nil ? reference.reason : GitHubHostConfirmation.headline,
-                              used: !specs.isEmpty)
+            let overlap = occurrences.firstIndex { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }
+            var mention = GitHubMention(reference)
+            let change = mention?.merge(previous: overlap.flatMap { occurrences[$0].mention }) ?? .ordinary
+            var confirmation = reference.gitHubConfirmation.flatMap(GitHubHostConfirmation.init)
+            confirmation?.inferredRepository = true
+            var reason = reference.reason
+            switch change {
+            case .keep: continue
+            case .withhold:
+                specs = []
+                confirmation = nil
+                reason = "Repository unclear"
+            case .ordinary, .preferRepository: break
             }
+            let id = confirmation.map { "check-repo:" + $0.spec.cacheKey }
+                ?? ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor, explicitIssue: link)
+            // A dispute can reuse the previous job's slot if this was its last marker.
+            let newJob = jobs[id] == nil
+            if newJob, change == .ordinary, jobs.count >= ExplorationPolicy.maximumCandidates { continue }
+            var replacesSelection = false
             let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0,
-                                                  explicitIssue: link)
-            if let index = occurrences.firstIndex(where: { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }) {
+                                                  explicitIssue: link, mention: mention)
+            if let index = overlap {
                 // A wider tile may reveal a URL around a previously plain key.
                 // Its single destination wins even over a verified fallback.
                 let previous = occurrences[index]
@@ -950,25 +979,55 @@ private final class ExplorationMarkerView: NSView {
                     (!specs.isEmpty || (prior?.confirmation == nil && confirmation != nil))
                 let replace = link != previous.explicitIssue ? link
                     : strongerScope || (!verified && candidate.confidence > previous.confidence)
-                guard replace else { continue }
+                guard change != .ordinary || replace else { continue }
                 occurrences[index] = candidate
                 guard previous.jobID != id else { continue }
                 // Navigation can precede geometry during a rescan. Do not
                 // strand a selection on the last job we are about to retire.
                 let retired = !occurrences.contains { $0.jobID == previous.jobID }
                 let atSelection = selectedBounds.map { ExplorationPolicy.sameOccurrence($0, previous.anchor.bounds) }
-                if selected == previous.jobID, retired || atSelection == true {
-                    selected = id
-                    selectedBounds = anchor.bounds
-                    refreshSelection()
-                }
-                if link, retired, selected != previous.jobID {
+                replacesSelection = selected == previous.jobID && (retired || atSelection == true)
+                if retired, link || change != .ordinary {
                     if promoted == previous.jobID { promoted = id }
                     previousNavigationIDs.removeAll { $0 == previous.jobID }
+                    manualRequests.remove(previous.jobID)
                     workers.removeValue(forKey: previous.jobID)?.cancel()
-                    if jobs[previous.jobID]?.outcome == .resolving { jobs[previous.jobID]?.outcome = .queued }
+                    if change != .ordinary {
+                        // A pending wheel stop must not revive the discarded result.
+                        jobs[previous.jobID] = nil
+                    } else if jobs[previous.jobID]?.outcome == .resolving {
+                        jobs[previous.jobID]?.outcome = .queued
+                    }
                 }
             } else { occurrences.append(candidate) }
+
+            if newJob {
+                guard jobs.count < ExplorationPolicy.maximumCandidates else {
+                    // A shared job still owns its other markers. Keep this
+                    // occurrence's evidence for later tiles without giving
+                    // it an actionable marker, a lookup, or a stale result.
+                    if replacesSelection {
+                        selected = nil
+                        selectedBounds = nil
+                        if !presentationHeld {
+                            presentationHeld = true
+                            let message = "Repository unclear · Paste a complete GitHub link"
+                            overlay.showExploration([], status: message, near: focus, refreshing: true, gitHub: true)
+                            onStateChange?(true, false, message)
+                        }
+                    }
+                    continue
+                }
+                jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs,
+                                          contextReason: reason, category: reference.category,
+                                          confirmation: confirmation, explicitIssue: link, revision: revision)
+                notes?.record(token: token.raw, reason: confirmation?.explanation ?? reason, used: !specs.isEmpty)
+            }
+            if replacesSelection {
+                selected = id
+                selectedBounds = anchor.bounds
+                refreshSelection()
+            }
         }
         if let notes { DeveloperLog.shared.publish(notes) }
         renderMarkers(); pump()
@@ -1573,6 +1632,484 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    private static func checkRepositoryConflict(overlay: OverlayController) async -> [String] {
+        let fixture = ExplorationLookupFixture()
+        let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
+        let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(),
+                                         overlay: overlay, screen: ScreenSession(probe: { true }))
+        var approved: [CandidateSpec] = []
+        overlay.onConfirmGitHub = { approved.append($0) }
+        session.isActive = true
+        session.presentationHeld = true
+        defer { session.end(); overlay.hide(); overlay.onConfirmGitHub = nil }
+        let frame = NuncidWindowPlacement.probeScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 900, height: 600)
+        let display = ExplorationDisplay(id: 1, frame: frame, content: frame, quartzBounds: frame)
+        let tile = ExplorationTile(display: display, bounds: frame)
+        let bounds = CGRect(x: frame.midX, y: frame.midY, width: 40, height: 18)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let directory = TrackerDirectory.shared
+        let connections = directory.connections, projects = directory.projects
+        directory.replace(connections: TrackerConnection.defaults, projects: ProjectDescriptor.presentationHints, persist: false)
+        defer { directory.replace(connections: connections, projects: projects, persist: false) }
+        var reads = Set<String>()
+        func publish(_ label: String = "Deployment PR #722", repo: String? = nil, confidence: Double = 1) {
+            var rows = [OCRContextFragment(text: label, lineIndex: 0, order: 0, confidence: confidence, contextGroup: 1),
+                        OCRContextFragment(text: "PAI-1056", lineIndex: 1, order: 1, contextGroup: 1)]
+            if let repo {
+                let path = label.hasPrefix("gh run") ? "actions/runs" : "pull"
+                rows.append(OCRContextFragment(text: "https://github.com/\(repo)/\(path)/722",
+                                               lineIndex: 6, order: 2, contextGroup: 1))
+            }
+            publishRows(rows)
+        }
+        func publishRows(_ rows: [OCRContextFragment]) {
+            // Only the label belongs at this anchor. A URL may have its own number elsewhere.
+            let refs = ScreenReferenceClassifier.classify(.init(fragments: rows)).filter {
+                $0.token.fragmentIndex == 0 && !$0.hasExplicitURL
+            }
+            let label = rows[0].text
+            let literal = label.contains("#722") ? "#722" : "722"
+            let span = RecognizedTextSpan(literal: literal, utf16Range: (label as NSString).range(of: literal),
+                                          normalizedBounds: .zero, screenBounds: bounds)
+            let fragments = [RecognizedTextFragment(text: label, confidence: Float(rows[0].confidence ?? 1),
+                                                    normalizedBounds: .zero, screenBounds: bounds, spans: [span])]
+            session.publish(refs, phase: .complete, observation: nil, fragments: fragments, tile: tile,
+                            windows: [], captureBounds: frame, contextReads: &reads)
+        }
+        let project = "inspr-at/paimos", different = "example/app"
+        let hint = CandidateSpec.pullRequest(number: 722, repo: project)
+        let linked = CandidateSpec.pullRequest(number: 722, repo: different)
+        func compare(_ label: String, reverse: Bool, verified: Bool, score: Double, agrees: Bool) -> Bool {
+            session.jobs.removeAll()
+            session.occurrences.removeAll()
+            session.selected = nil
+            let repo = agrees ? project : different
+            let run = label.hasPrefix("gh run")
+            let expected: CandidateSpec = run ? .workflowRun(id: 722, repo: repo) : .pullRequest(number: 722, repo: repo)
+            publish(label, repo: reverse ? repo : nil, confidence: 0.9)
+            guard let prior = session.occurrences.first?.jobID else { return false }
+            if verified { session.jobs[prior]?.outcome = .matched }
+            session.selected = prior
+            session.selectedBounds = bounds
+            session.promoted = prior
+            publish(label, repo: reverse ? nil : repo, confidence: score)
+            guard let id = session.selected, let job = session.jobs[id], session.occurrences.first?.jobID == id else { return false }
+            return (id == prior) == (agrees || reverse) && job.specs.isEmpty && job.confirmation?.spec == expected && job.confirmation?.inferredRepository == true
+        }
+        for label in ["Deployment PR #722", "gh pr view 722", "gh pr merge 722 --squash", "gh pr checks 722",
+                      "gh pr diff 722", "gh run view 722"] {
+            for reverse in [false, true] {
+                for verified in [false, true] {
+                    for score in [0.8, 0.9, 1.0] {
+                        for agrees in [false, true] where !compare(label, reverse: reverse, verified: verified, score: score, agrees: agrees) {
+                            return ["repository overlap: \(label), reverse \(reverse), verified \(verified), score \(score), agrees \(agrees)"]
+                        }
+                    }
+                }
+            }
+        }
+        // A missing piece of a URL is not a second repository. A readable
+        // destination, or a request to check it, must survive the next crop.
+        func row(_ value: String, _ line: Int = 0, start: Bool = false, end: Bool = false, score: Double = 1) -> OCRContextFragment {
+            OCRContextFragment(text: value, lineIndex: line, order: line, confidence: score, contextGroup: 1,
+                               startClipped: start, endClipped: end)
+        }
+        func clear() {
+            session.jobs.removeAll()
+            session.occurrences.removeAll()
+            session.selected = nil
+            session.promoted = nil
+        }
+        func current() -> ExplorationJob? { session.occurrences.first.flatMap { session.jobs[$0.jobID] } }
+        let label = row("PR #722")
+        let command = row("gh pr view 722")
+        let url = row("https://github.com/example/app/pull/722", 6)
+        let long = row(String(repeating: " ", count: 2049) + "notes", 8)
+        let partials = [[row("PR #722 https://github.com/example/ap", end: true)],
+                        [label, row("hub.com/example/app", 1, start: true)],
+                        [row("gh pr view 722", end: true)], [command, url, long], [label, long]]
+        for (index, partial) in partials.enumerated() {
+            let complete = [partial[0].text.hasPrefix("gh") ? command : label, url]
+            clear()
+            publishRows(partial)
+            guard current()?.specs.isEmpty == true, current()?.confirmation == nil else { return ["partial scope \(index) launched a read"] }
+            publishRows(complete)
+            guard current()?.specs.isEmpty == true, current()?.confirmation?.spec == linked else { return ["partial scope \(index) blocked a complete suggestion"] }
+            for verified in [false, true] {
+                clear()
+                publishRows(complete)
+                if verified, let id = current()?.id { session.jobs[id]?.outcome = .matched }
+                publishRows(partial)
+                guard current()?.specs.isEmpty == true, current()?.confirmation?.spec == linked else { return ["partial scope \(index) displaced a repository"] }
+            }
+            clear()
+            publish()
+            publishRows(partial)
+            guard current()?.specs.isEmpty == true, current()?.confirmation == nil else { return ["partial scope \(index) retained a hint"] }
+            publishRows(complete)
+            publishRows(partial)
+            guard current()?.confirmation?.spec == linked, current()?.specs.isEmpty == true else {
+                return ["partial scope \(index) lost a repository choice"]
+            }
+        }
+
+        // A public link belongs to its own anchor. It must not lend its
+        // host to an overlapping command that names another server.
+        let commands = ["gh pr view 722 --web", "gh pr checks 722 --web", "gh pr diff 722 --web",
+                        "gh pr merge 722 --squash", "gh run view 722 --web"]
+        let flags = [("--repo ", "github.example/team/private"), ("--repo=", "example.invalid/example/app"),
+                     ("-R ", "internal/team/private")]
+        func section(_ text: String, _ index: Int, x: Double, y: Double, score: Double = 1) -> OCRContextFragment {
+            OCRContextFragment(text: text, lineIndex: index, order: index, confidence: score,
+                               region: OCRNormalizedRegion(x: x, y: y, width: 0.36, height: 0.05), contextGroup: 1)
+        }
+        func checkHost(_ narrow: [OCRContextFragment], _ wide: [OCRContextFragment], reverse: Bool, verified: Bool) -> Bool {
+            clear()
+            publishRows(reverse ? wide : narrow)
+            guard let prior = current(), prior.specs.isEmpty, (prior.confirmation == nil) == reverse else { return false }
+            session.selected = prior.id
+            session.selectedBounds = bounds
+            if verified, !reverse { session.jobs[prior.id]?.outcome = .matched }
+            publishRows(reverse ? narrow : wide)
+            publishRows(narrow)
+            session.automaticEnabled = true
+            session.pump()
+            session.automaticEnabled = false
+            guard let blocked = current() else { return false }
+            return blocked.specs.isEmpty && blocked.confirmation == nil && session.selected == blocked.id
+                && session.jobs.count == 1 && session.workers.isEmpty
+        }
+        func recovers(_ crop: [OCRContextFragment], _ full: [OCRContextFragment], _ expected: CandidateSpec,
+                      reverse: Bool, verified: Bool) -> Bool {
+            clear()
+            publishRows(reverse ? full : crop)
+            guard let first = current(), first.specs.isEmpty, first.confirmation?.spec == (reverse ? expected : nil) else { return false }
+            if reverse, verified { session.jobs[first.id]?.outcome = .matched }
+            publishRows(reverse ? crop : full)
+            guard let resolved = current(), resolved.specs.isEmpty, resolved.confirmation?.spec == expected else { return false }
+            if verified { session.jobs[resolved.id]?.outcome = .matched }
+            publishRows(crop)
+            return current()?.id == resolved.id && current()?.specs.isEmpty == true && current()?.confirmation?.spec == expected
+        }
+        func checkMissing(_ crop: [OCRContextFragment], _ unscoped: [OCRContextFragment],
+                          _ full: [OCRContextFragment], _ expected: CandidateSpec, reverse: Bool, verified: Bool) -> Bool {
+            clear()
+            publishRows(reverse ? unscoped : crop)
+            guard let prior = current(), prior.specs.isEmpty, prior.confirmation?.spec == (reverse ? expected : nil) else { return false }
+            if reverse, verified { session.jobs[prior.id]?.outcome = .matched }
+            publishRows(reverse ? crop : unscoped)
+            publishRows(unscoped)
+            session.automaticEnabled = true
+            session.pump()
+            session.automaticEnabled = false
+            guard let offered = current(), offered.specs.isEmpty, offered.confirmation?.spec == expected,
+                  offered.confirmation?.inferredRepository == true, session.workers.isEmpty else { return false }
+            publishRows(full)
+            return current()?.specs.isEmpty == true && current()?.confirmation?.spec == expected
+        }
+        // A clipped flag is stronger evidence than an unrelated partial URL.
+        // Even a matching prefix may name another repository or host.
+        let pictured = [row("gh pr view 722 --repo github.com/example/app")]
+        for value in ["example/ap", "example/oth", "github.com/example/app"] {
+            let tail = "--repo " + value
+            let crops = [[command, row(tail, 1, end: true)], [row("gh pr view 722 " + tail, end: true)],
+                         [row("gh pr view 722\n" + tail, end: true)]]
+            for crop in crops {
+                for reverse in [false, true] {
+                    for verified in [false, true] {
+                        guard checkMissing(crop, [command, url], pictured, linked, reverse: reverse, verified: verified) else {
+                            return ["clipped repository borrowed a window link or failed to recover"]
+                        }
+                    }
+                }
+                clear()
+                publish()
+                publishRows(crop)
+                guard current()?.specs.isEmpty == true, current()?.confirmation == nil else { return ["clipped repository retained a hint"] }
+                publishRows([command, url])
+                publishRows(crop)
+                guard current()?.confirmation?.spec == linked, current()?.specs.isEmpty == true else {
+                    return ["clipped repository lost a repository choice"]
+                }
+            }
+        }
+        // The command parser need not recognize every flag, wrap, or
+        // cropped continuation to keep an inferred destination inert.
+        var inferenceChecks = 0
+        for verb in ["pr view", "pr checks", "pr diff", "pr merge", "run view"] {
+            let prefix = "gh " + verb + " 722"
+            let path = verb == "run view" ? "actions/runs" : "pull"
+            let link = row("https://github.com/example/app/\(path)/722", 6)
+            let first = prefix + " --repo github.com/example/app"
+            for value in ["github.example/team/private", "github.com/example/other"] {
+                let flag = "--repo " + value
+                let alternatives = [
+                    [row(prefix + " \\"), row("--json state \\", 1), row(flag, 2)],
+                    [row(prefix), row("--watch " + flag, 1)],
+                    [row(prefix + " --json"), row("state " + flag, 1)],
+                    [row(first), row(flag, 1)],
+                    [row(first + "\n" + flag)],
+                    [row(first), row(flag, 1, end: true)],
+                    [row(prefix), row("PAI-1056", 1)],
+                ]
+                for (i, alternative) in alternatives.enumerated() {
+                    let wide = alternative + [link]
+                    let narrow = [row(prefix), link]
+                    for reverse in [false, true] {
+                        for verified in [false, true] {
+                            clear()
+                            let pair = reverse ? [wide, narrow] : [narrow, wide]
+                            for step in pair.indices {
+                                publishRows(pair[step])
+                                guard let job = current(), job.specs.isEmpty,
+                                      job.confirmation?.inferredRepository != false else {
+                                    return ["inferred GitHub read for \(verb), layout \(i), step \(step)"]
+                                }
+                                if !reverse, step == 0, job.confirmation?.spec == nil { return ["missed repository choice"] }
+                                if step == 0, verified { session.jobs[job.id]?.outcome = .matched }
+                                session.automaticEnabled = true
+                                session.pump()
+                                session.automaticEnabled = false
+                                guard session.workers.isEmpty else { return ["inferred GitHub worker started"] }
+                            }
+                            inferenceChecks += 1
+                        }
+                    }
+                }
+            }
+        }
+        guard await fixture.calls == 0 else { return ["inferred GitHub read bypassed confirmation"] }
+        print("Inferred GitHub targets started zero automatic reads in \(inferenceChecks) overlapping pairs")
+        var optionChecks = 0, repeatedChecks = 0
+        var hostChecks = 0, quoteChecks = 0, neighborChecks = 0, missingChecks = 0
+        for command in commands {
+            let path = command.hasPrefix("gh run") ? "actions/runs" : "pull"
+            let link = row("https://github.com/example/app/\(path)/722", 6)
+            let expected: CandidateSpec = command.hasPrefix("gh run") ? .workflowRun(id: 722, repo: different) : linked
+            // A wrapped option may itself have a value. Include quoted pipes
+            // and spaces, a second flag, and a host cut before its first slash.
+            let options = ["--json state", "--json=state", "--jq '.state'", "--jq='.state | length'",
+                           "-q '.title'", "-q=.title", "--template '{{ .title }}'", "--template='{{ .number }}'",
+                           "-t '{{ .state }}'", "-t='{{ .title }}'", "--attempt 2", "--attempt=2",
+                           "--repo github.com/example/app", "-R example/app", "--json files -q '.files[] | .name'"]
+            let unscoped = [row(command), link]
+            let complete = [row(command + " --repo github.com/example/app")]
+            // The first complete flag must not hide a second one on a
+            // wrapped line, including after a successful narrower read.
+            for first in ["--repo github.com/example/app", "-R example/app"] {
+                for reverse in [false, true] {
+                    for score in [0.8, 0.9, 1.0] {
+                        let head = command + " " + first
+                        let tail = row("--json state --repo github.example/team/private", 1)
+                        let wide = [row(head, score: reverse ? score : 0.9), tail, link]
+                        for before in [head, command] {
+                            let narrow = [row(before, score: reverse ? 0.9 : score), link]
+                            for verified in [false, true] {
+                                guard checkHost(narrow, wide, reverse: reverse, verified: verified) else {
+                                    return ["first repository flag hid a second host"]
+                                }
+                                repeatedChecks += 1
+                            }
+                        }
+                    }
+                }
+            }
+            for option in options {
+                func layouts(_ value: String, clipped: Bool) -> [[OCRContextFragment]] {
+                    let tail = option + " --repo " + value
+                    return [[row(command + " " + tail, end: clipped), link],
+                            [row(command), row(tail, 1, end: clipped), link],
+                            [row(command + "\n" + tail, end: clipped), link]]
+                }
+                let foreign = layouts("github.example/team/private", clipped: false)
+                let incomplete = layouts("git.exam", clipped: true)
+                for reverse in [false, true] {
+                    for verified in [false, true] {
+                        for i in foreign.indices {
+                            guard checkHost(unscoped, foreign[i], reverse: reverse, verified: verified),
+                                  checkMissing(incomplete[i], unscoped, complete, expected, reverse: reverse, verified: verified) else {
+                                return ["repository after \(option) lost protection at layout \(i), reverse \(reverse), verified \(verified)"]
+                            }
+                            optionChecks += 1
+                        }
+                    }
+                }
+            }
+            for (prefix, value) in flags {
+                let option = prefix.trimmingCharacters(in: .whitespaces)
+                let tail = prefix + value
+                let flag = " " + tail
+                for reverse in [false, true] {
+                    for score in [0.8, 0.9, 1.0] {
+                        let narrow = [row(command, end: true, score: reverse ? score : 0.9), link]
+                        let confidence = reverse ? 0.9 : score
+                        let head = row(command, score: confidence)
+                        let left = section(command, 0, x: 0.1, y: 0.5, score: confidence)
+                        let small = OCRContextFragment(text: tail, lineIndex: 1, order: 1,
+                            region: OCRNormalizedRegion(x: 0.47, y: 0.516, width: 0.36, height: 0.022), contextGroup: 1)
+                        let layouts = [[row(command + flag, score: confidence), link],
+                                       [head, row(tail, 1), link],
+                                       [left, section(tail, 1, x: 0.47, y: 0.5), link],
+                                       [left, section(tail, 1, x: 0.1, y: 0.43), link],
+                                       [left, small, link],
+                                       [head, row("--web " + tail, 1), link],
+                                       [row(command + "\n" + tail, score: confidence), link],
+                                       [section(command + " " + option, 0, x: 0.1, y: 0.5, score: confidence),
+                                        section(value, 1, x: 0.47, y: 0.5), link]]
+                        for (layout, wide) in layouts.enumerated() {
+                            for verified in [false, true] {
+                                guard checkHost(narrow, wide, reverse: reverse, verified: verified) else {
+                                    return ["other host allowed a public lookup at layout \(layout), reverse \(reverse), verified \(verified)"]
+                                }
+                                hostChecks += 1
+                            }
+                        }
+                    }
+                }
+                // Output paths and other commands below a clipped line
+                // are not evidence of this command's host.
+                let partial = row(command + " " + option, end: true)
+                let full = [row(command + " " + prefix + "github.com/example/app")]
+                // No flag on the second row. Offer the window link for
+                // review until a full read of the command supplies the value.
+                for reverse in [false, true] {
+                    for score in [0.8, 0.9, 1.0] {
+                        let head = row(command + " " + option, score: reverse ? score : 0.9)
+                        let dangling = [head, row(value, 1), link]
+                        let unscoped = [row(command, score: reverse ? 0.9 : score), link]
+                        for verified in [false, true] {
+                            guard checkMissing(dangling, unscoped, full, expected, reverse: reverse, verified: verified) else {
+                                return ["split repository value skipped confirmation or did not recover"]
+                            }
+                            missingChecks += 1
+                        }
+                    }
+                }
+                let output = [[partial, row("Sources/Nuncid/ExplorationPolicy.swift", 1)],
+                              [partial, row("https://example.invalid/team/app", 1)],
+                              [row(command + " " + option), row("Sources/App/View.swift", 1)]]
+                let others = ["gh pr view 54", "- PR 54", "- `gh pr view 54", "--web PR 54"]
+                let neighbors = output + others.map { [row(command), row($0 + flag, 1), link] }
+                for (index, crop) in neighbors.enumerated() {
+                    let recovered = index < output.count ? full : [row(command), link]
+                    for reverse in [false, true] {
+                        for verified in [false, true] {
+                            guard recovers(crop, recovered, expected, reverse: reverse, verified: verified) else {
+                                return ["unrelated row \(index) prevented recovery, reverse \(reverse), verified \(verified)"]
+                            }
+                            neighborChecks += 1
+                        }
+                    }
+                }
+            }
+            for quote in ["\"", "'"] {
+                for separator in [" --repo ", " --repo="] {
+                    let prefix = command + separator + quote + "github.com/example/"
+                    for reverse in [false, true] {
+                        for score in [0.8, 0.9, 1.0] {
+                            let crop = [row(prefix + "ap", end: true, score: reverse ? score : 0.9)]
+                            let full = [row(prefix + "app" + quote, score: reverse ? 0.9 : score)]
+                            for verified in [false, true] {
+                                guard recovers(crop, full, expected, reverse: reverse, verified: verified) else {
+                                    return ["quoted crop prevented repository confirmation"]
+                                }
+                                quoteChecks += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A match completed before the other host was legible. Retire
+        // the visible result and reject its old actions as well.
+        clear()
+        publishRows([row(commands[0], end: true), url])
+        let old = TicketLine(key: "PR #722", state: "open", title: "Synthetic", source: "gh")
+        guard let suggestion = current(), suggestion.specs.isEmpty, suggestion.confirmation?.spec == linked else {
+            return ["initial command bypassed repository confirmation"]
+        }
+        // Simulate an existing result in the job slot. The suggestion itself
+        // must never start this lookup.
+        session.jobs[suggestion.id] = ExplorationJob(id: suggestion.id, literal: "722", specs: [linked],
+                                                      contextReason: "Fixture", category: .pullRequest,
+                                                      outcome: .matched, lines: [old])
+        guard let completed = current(), completed.lines == [old] else { return ["missing prior public result"] }
+        session.select(completed.id, retry: false, near: center)
+        guard overlay.selectedLine?.key == old.key else { return ["missing public card"] }
+        publishRows([row(commands[0] + " " + flags[0].0 + flags[0].1), url])
+        guard overlay.selectedLine == nil, !session.acceptsAction(for: completed), session.jobs[completed.id] == nil,
+              session.workers.isEmpty, await fixture.calls == 0 else { return ["other host retained a public result"] }
+        session.presentationHeld = true
+        print("Other hosts blocked \(hostChecks) overlapping command lookups and retired a completed result")
+        print("Quoted public flags survived \(quoteChecks) cropped command comparisons")
+        print("Output and adjacent commands allowed \(neighborChecks) public repository recoveries")
+        print("Wrapped second flags vetoed \(repeatedChecks) conflicting repository lookups")
+        print("Valued options preserved other-host blocks and cropped-host choices in \(optionChecks) pairs")
+        print("Missing repository flags required confirmation without a read in \(missingChecks) cases")
+
+        // The same lookup may also back an independent occurrence.
+        session.jobs.removeAll()
+        session.occurrences.removeAll()
+        session.selected = nil
+        publish()
+        guard let original = session.occurrences.first else { return ["missing shared lookup"] }
+        let otherBounds = bounds.offsetBy(dx: 0, dy: 60)
+        let other = RecognizedTextFragment(text: "722", confidence: 1, normalizedBounds: .zero,
+                                           screenBounds: otherBounds, spans: [])
+        let token = NearbyToken(raw: "722", kind: .bareNumber(722), sourceOrder: 0,
+                                lineIndex: 0, characterOffset: 0, confidence: 1)
+        guard let anchor = ScanFeedbackAnchor(token: token, fragments: [other]) else { return ["missing separate anchor"] }
+        session.occurrences.append(ExplorationOccurrence(jobID: original.jobID, anchor: anchor, confidence: 1))
+        session.selected = original.jobID
+        session.selectedBounds = otherBounds
+        publish(repo: different)
+        guard session.selected == original.jobID, session.occurrences.last?.jobID == original.jobID,
+              session.occurrences.first?.jobID != original.jobID else { return ["conflict changed a separate anchor"] }
+
+        // Even a full scan must retire a disputed target and its worker.
+        session.jobs.removeAll()
+        session.occurrences = [original]
+        for index in 0..<ExplorationPolicy.maximumCandidates {
+            let id = index == 0 ? original.jobID : "other-\(index)"
+            session.jobs[id] = ExplorationJob(id: id, literal: "722", specs: [hint], contextReason: "Fixture")
+        }
+        let worker = Task<Void, Never> {}
+        session.workers[original.jobID] = worker
+        session.promoted = original.jobID
+        session.selectedBounds = bounds
+        publish(repo: different)
+        publish()
+        guard let choice = session.selected, session.jobs[choice]?.confirmation?.spec == linked,
+              session.promoted == choice, session.occurrences.count == 1, worker.isCancelled,
+              session.workers.isEmpty, session.jobs[original.jobID] == nil,
+              session.jobs.count == ExplorationPolicy.maximumCandidates else { return ["a full scan kept a disputed lookup"] }
+        session.jobs[choice] = nil
+        session.jobs[original.jobID] = ExplorationJob(id: original.jobID, literal: "722", specs: [hint], contextReason: "Fixture")
+        session.occurrences = [original, ExplorationOccurrence(jobID: original.jobID, anchor: anchor, confidence: 1)]
+        session.selected = original.jobID
+        session.selectedBounds = bounds
+        publish(repo: different)
+        publish()
+        guard session.selected == nil, session.occurrences.count == 2, session.occurrences.last?.jobID == original.jobID,
+              let withheld = session.occurrences.first, session.jobs[withheld.jobID] == nil,
+              session.jobs.count == ExplorationPolicy.maximumCandidates else { return ["a full scan reactivated a disputed marker"] }
+        session.jobs.removeAll()
+        session.occurrences.removeAll()
+        publish()
+        publish(repo: different)
+        publish()
+        session.automaticEnabled = true
+        guard let id = session.occurrences.first?.jobID else { return ["missing conflict action"] }
+        session.select(id, retry: false, near: center)
+        guard session.workers.isEmpty, let action = overlay.debugHostAction, overlay.debugOnProbeDisplay,
+              approved.isEmpty, await fixture.calls == 0 else { return ["repository conflict triggered an automatic lookup"] }
+        action()
+        action()
+        guard approved == [linked] else { return ["conflict action approved the wrong destination or ran twice"] }
+        print("Conflicting GitHub repositories required one explicit choice in both reading orders")
+        return []
+    }
+
     /// An OCR suggestion may present a target without submitting a request.
     private static func checkGitHubHost(overlay: OverlayController) async -> [String] {
         let fixture = ExplorationLookupFixture()
@@ -1763,15 +2300,140 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    private static func checkNamedScreenEntry(_ coordinator: HoverCoordinator, fixture: ExplorationLookupFixture,
+                                              defaults: UserDefaults, near point: CGPoint) async -> [String] {
+        let session = coordinator.debugExploration, overlay = coordinator.debugOverlay
+        let saved = PinnedTicketContext(project: "SAMPLE", number: 36)
+        let issue = CandidateSpec.issue(tracker: .ppm, key: "VISIBLE-2")
+        let jobID = "named"
+        defer { session.jobs[jobID] = nil; overlay.debugSetBrowsing(false) }
+        for browse in [false, true] {
+            overlay.debugSetBrowsing(browse)
+            for outcome in [ExplorationOutcome.queued, .resolving, .missed] {
+                let unrouted = outcome == .queued
+                for step in ["paste", "digits", "arrow"] {
+                    session.jobs[jobID] = ExplorationJob(id: jobID, literal: "VISIBLE-2", specs: unrouted ? [] : [issue],
+                        contextReason: unrouted ? "Project routing needed" : "Reference", category: .issue, revision: TrackerDirectory.shared.configuration.revision,
+                        outcome: outcome)
+                    session.select(jobID, retry: false, near: point)
+                    let retry = !browse && outcome == .missed
+                    guard overlay.selectedLine == nil, (overlay.debugRetry != nil) == retry else {
+                        return ["wrong action before a named screen correction"]
+                    }
+                    switch step {
+                    case "paste": coordinator.debugInput(.paste("45"))
+                    case "digits": coordinator.debugInput(.digits("4")); coordinator.debugInput(.digits("5"))
+                    default: overlay.debugProjectArrow()
+                    }
+                    guard !coordinator.debugEntryPending, overlay.debugGuidance == .screenIssue,
+                          !overlay.isChoosingTracker, overlay.selectedLine == nil,
+                          PinnedTicketContext.load(defaults: defaults) == saved,
+                          saved.verifiedTracker(defaults: defaults) == .ppm, await fixture.calls == 0 else {
+                        return ["a named \(outcome) used a hidden pin for \(step) in \(browse ? "Browse" : "Single")"]
+                    }
+                    overlay.debugRetry?() // A hidden action cannot fire through the hint.
+                    if outcome == .resolving {
+                        session.jobs[jobID]?.outcome = .missed
+                        session.refreshSelection()
+                        guard overlay.debugGuidance == .screenIssue else { return ["refresh erased the project hint"] }
+                    }
+                    coordinator.escapeInspection()
+                    guard overlay.debugGuidance == nil, (overlay.debugRetry != nil) == (!browse && !unrouted),
+                          overlay.debugVisibleStatus?.contains(unrouted ? "No tracker yet" : "No match") == true,
+                          session.workers.isEmpty, await fixture.calls == 0 else {
+                        return ["a named screen hint lost the latest result or started a retry"]
+                    }
+                }
+            }
+            // Bare labels can have competing project evidence, not a missing tracker.
+            session.jobs[jobID] = ExplorationJob(id: jobID, literal: "42", specs: [],
+                contextReason: "Conflicting or invalid scope", category: .issue)
+            session.select(jobID, retry: false, near: point)
+            guard overlay.debugVisibleStatus?.contains("Conflicting or invalid scope") == true else {
+                return ["bare issue label lost its project context"]
+            }
+            // The chosen issue can also finish successfully under the hint.
+            // Dismissing it must reuse the result, regardless of the control.
+            let line = TicketLine(key: "VISIBLE-2", state: "open", title: "Test", source: Tracker.ppm.rawValue)
+            func startCheck() {
+                session.selectedLineID = nil
+                session.jobs[jobID] = ExplorationJob(id: jobID, literal: line.key, specs: [issue],
+                    contextReason: "Reference", category: .issue, revision: TrackerDirectory.shared.configuration.revision,
+                    outcome: .resolving)
+                session.select(jobID, retry: false, near: point)
+                coordinator.debugInput(.paste("45"))
+            }
+            func dismissHint(_ dismiss: String) {
+                switch dismiss {
+                case "escape": coordinator.escapeInspection()
+                case "backspace": coordinator.debugInput(.backspace)
+                default: overlay.dismissGuidance(resumeSelection: true)
+                }
+            }
+            for dismiss in ["escape", "backspace", "button"] {
+                startCheck()
+                guard let pending = session.jobs[jobID] else { return ["missing queued route"] }
+                session.retireChangedRoute(pending)
+                guard overlay.debugGuidance == .screenIssue else { return ["a route change erased the hint"] }
+                dismissHint(dismiss)
+                guard overlay.debugGuidance == nil, overlay.awaitingScreenTracker,
+                      overlay.debugVisibleStatus == "Trackers changed · Point at the ticket again.",
+                      !overlay.hasExplorationAction, overlay.selectedLine == nil,
+                      session.workers.isEmpty, !coordinator.debugEntryPending, await fixture.calls == 0 else {
+                    return ["a retired route stayed pending after \(dismiss)"]
+                }
+                startCheck()
+                session.jobs[jobID]?.outcome = .matched
+                session.jobs[jobID]?.lines = [line]
+                session.jobs[jobID]?.matches = [issue]
+                session.refreshSelection()
+                guard overlay.debugGuidance == .screenIssue, overlay.selectedLine == nil else {
+                    return ["a late match displaced the project hint"]
+                }
+                dismissHint(dismiss)
+                guard overlay.debugGuidance == nil, !overlay.awaitingScreenTracker,
+                      overlay.selectedLine?.id == line.id, session.workers.isEmpty,
+                      !coordinator.debugEntryPending, await fixture.calls == 0 else {
+                    return ["a late match was lost or read twice after \(dismiss)"]
+                }
+            }
+            if browse {
+                startCheck()
+                session.jobs[jobID]?.outcome = .missed
+                session.cachedVisibleIDs = [jobID]
+                session.refreshSelection()
+                overlay.debugResultArrow()
+                session.cachedVisibleIDs = nil
+                guard overlay.debugGuidance == nil, overlay.debugVisibleStatus?.hasPrefix("No match") == true,
+                      overlay.selectedLine == nil, session.workers.isEmpty, await fixture.calls == 0 else {
+                    return ["Browse arrow left a completed miss checking"]
+                }
+            }
+            overlay.showExploration([], status: "Detection on · No visible ticket IDs", near: point)
+            coordinator.debugInput(.digits("7"))
+            guard overlay.debugInput == "SAMPLE-7", coordinator.debugEntryPending else {
+                return ["no-reference screen lost the normal saved project"]
+            }
+            coordinator.escapeInspection()
+            guard !coordinator.debugEntryPending, await fixture.calls == 0 else {
+                return ["empty screen control sent a cancelled number"]
+            }
+        }
+        print("Named screen checks and misses rejected hidden pin input in both views without losing retry")
+        return []
+    }
+
     private static func checkSingleTicket() async -> [String] {
         let directory = TrackerDirectory.shared
         let connections = directory.connections, projects = directory.projects
         defer { directory.replace(connections: connections, projects: projects, persist: false) }
         let owners: [Tracker] = [.ppm, .pma]
         let catalog = owners.map { ProjectDescriptor(key: "SHARED", name: "Shared", aliases: [], tracker: $0) }
+        let hidden = ProjectDescriptor(key: "SAMPLE", name: "Previous", aliases: [], tracker: .ppm)
+        let visible = ProjectDescriptor(key: "VISIBLE", name: "On screen", aliases: [], tracker: .ppm)
         directory.replace(connections: owners.map {
             TrackerConnection(tracker: $0, endpoints: ["https://\($0.rawValue).invalid"])
-        }, projects: catalog, persist: false)
+        }, projects: catalog + [hidden, visible], persist: false)
         let suite = "NuncidSelfTests.Single.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { return ["single ticket test settings unavailable"] }
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1799,6 +2461,102 @@ private final class ExplorationMarkerView: NSView {
         session.jobs[job.id] = job
         var selections: [String] = []
         overlay.onSelectionChange = { selections.append($0.id) }
+
+        let saved = PinnedTicketContext(project: hidden.key, number: 36)
+        saved.persist(defaults: defaults, verifiedBy: .ppm)
+        let named = await checkNamedScreenEntry(coordinator, fixture: fixture, defaults: defaults, near: point)
+        if !named.isEmpty { return named }
+        guard selections == Array(repeating: TicketLine(key: "VISIBLE-2", state: "open",
+                title: "Test", source: Tracker.ppm.rawValue).id, count: 6) else {
+            return ["late named matches did not appear exactly once per dismissal"]
+        }
+        selections.removeAll()
+        // A visible owner must first clear any earlier block. Exercise
+        // both partial and total loss of that selection in each view.
+        enum ScreenState: String, CaseIterable { case picker, partial, checking, miss }
+        for browse in [false, true] {
+            for state in ScreenState.allCases where !browse || state != .picker {
+                for step in ["paste", "digits", "arrow"] {
+                    session.jobs[job.id] = job
+                    session.selectedLineID = nil
+                    overlay.debugSetBrowsing(browse)
+                    let label = "\(browse ? "Browse" : "Single") \(state) \(step)"
+                    let stale: TrackerChoice?
+                    if state == .picker {
+                        session.select(job.id, retry: false, near: point)
+                        stale = overlay.debugChoice
+                        guard stale != nil else { return ["missing screen choice for \(label)"] }
+                        if step != "paste" { coordinator.escapeInspection() }
+                    } else {
+                        stale = nil
+                        session.select(job.id, retry: false, near: point, lineID: original[1].id)
+                        guard overlay.selectedLine?.id == original[1].id, !overlay.awaitingScreenTracker else {
+                            return ["owner never visible before \(label)"]
+                        }
+                        session.jobs[job.id]?.lines = state == .partial ? [original[0]] : []
+                        if state == .checking { session.jobs[job.id]?.outcome = .resolving }
+                        if state == .miss { session.jobs[job.id]?.outcome = .missed }
+                        session.refreshSelection()
+                        guard overlay.selectedLine == nil, !overlay.isChoosingTracker else {
+                            return ["missing owner silently replaced for \(label)"]
+                        }
+                    }
+                    selections.removeAll()
+                    switch step {
+                    case "paste": coordinator.debugInput(.paste("45"))
+                    case "digits": coordinator.debugInput(.digits("4")); coordinator.debugInput(.digits("5"))
+                    default: overlay.debugProjectArrow()
+                    }
+                    let expectedHint: EntryGuidance = state == .picker ? .project : .screenIssue
+                    guard overlay.debugGuidance == expectedHint, !coordinator.debugEntryPending,
+                          overlay.selectedLine == nil, !overlay.isChoosingTracker, await fixture.calls == 0 else {
+                        return ["unresolved tracker accepted \(label) before a project was chosen"]
+                    }
+                    let reopen = overlay.debugReopenChoice
+                    reopen?() // A queued click cannot bypass the visible guidance.
+                    if let stale { stale.answer(stale.id, .ppm) }
+                    session.refreshSelection()
+                    coordinator.debugInput(.paste("46"))
+                    guard overlay.debugGuidance == expectedHint, !coordinator.debugEntryPending,
+                          overlay.selectedLine == nil, !overlay.isChoosingTracker, selections.isEmpty,
+                          PinnedTicketContext.load(defaults: defaults) == saved,
+                          saved.verifiedTracker(defaults: defaults) == .ppm, await fixture.calls == 0 else {
+                        return ["hidden pin used after \(label)"]
+                    }
+                    coordinator.escapeInspection()
+                    if let stale {
+                        reopen?()
+                        guard let next = overlay.debugChoice, next.key == "SHARED-2", next.highlighted == nil,
+                              next.id != stale.id else { return ["guidance lost the tracker choice"] }
+                    }
+                }
+            }
+        }
+        // A complete key remains actionable and must get its own choice.
+        coordinator.debugInput(.paste("SHARED-46"))
+        guard overlay.debugChoice?.key == "SHARED-46", !coordinator.debugEntryPending,
+              await fixture.calls == 0 else { return ["full key did not replace the ambiguous target safely"] }
+        coordinator.escapeInspection()
+        coordinator.debugInput(.letters("shared"))
+        coordinator.debugInput(.submit)
+        overlay.onLeaveInput?()
+        guard PinnedTicketContext.load(defaults: defaults) == .init(project: "SHARED", number: nil),
+              !overlay.awaitingScreenTracker, overlay.debugInput == "SHARED", await fixture.calls == 0 else {
+            return ["standalone project did not replace the screen choice"]
+        }
+        overlay.debugProjectArrow()
+        guard overlay.debugGuidance == .number else { return ["standalone project used a hidden number"] }
+        coordinator.escapeInspection()
+        coordinator.debugInput(.paste("45"))
+        guard overlay.debugChoice?.key == "SHARED-45", await fixture.calls == 0 else {
+            return ["lost the new project after leaving the card to paste a number"]
+        }
+        coordinator.escapeInspection()
+        session.jobs[job.id] = job
+        overlay.debugSetBrowsing(false)
+        session.selectedLineID = nil
+        print("Unresolved screen owners kept paste, digits and project arrows off a hidden pin in both views")
+
         func survivesPin(_ stillOffered: () -> Bool) -> Bool {
             overlay.onTogglePin?()
             guard overlay.isSticky, stillOffered(), coordinator.toggleMenuTargetSelection(), stillOffered() else { return false }
@@ -1831,7 +2589,8 @@ private final class ExplorationMarkerView: NSView {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         guard overlay.debugChoiceKey(36), !overlay.isChoosingTracker,
-              overlay.selectedLine?.id == original[1].id, overlay.selectedLine?.metadata == "Bug",
+              !overlay.awaitingScreenTracker, overlay.selectedLine?.id == original[1].id,
+              overlay.selectedLine?.metadata == "Bug",
               overlay.debugCardLines.count == 1, selections == [original[1].id] else {
             return ["single ticket did not honor keyboard choice"]
         }
@@ -1869,6 +2628,43 @@ private final class ExplorationMarkerView: NSView {
         guard overlay.selectedLine == nil, selections == before, await fixture.calls == 0 else {
             return ["a stale tracker choice reached the card or launched a lookup"]
         }
+        func staysRetired(_ reason: String) async -> Bool {
+            for dismiss in ["escape", "backspace", "button"] {
+                guard session.selected == nil, !overlay.hasExplorationAction,
+                      overlay.debugVisibleStatus == reason else { return false }
+                coordinator.debugInput(.digits("4"))
+                guard overlay.debugGuidance == .screenIssue else { return false }
+                switch dismiss {
+                case "escape": coordinator.escapeInspection()
+                case "backspace": coordinator.debugInput(.backspace)
+                default: overlay.dismissGuidance(resumeSelection: true)
+                }
+                guard overlay.debugVisibleStatus == reason, overlay.debugGuidance == nil,
+                      !overlay.hasExplorationAction, !overlay.isChoosingTracker,
+                      !coordinator.debugEntryPending, session.workers.isEmpty, await fixture.calls == 0 else {
+                    return false
+                }
+            }
+            return true
+        }
+        guard await staysRetired("Tracker changed · Point at the ticket again") else {
+            return ["a rejected tracker choice returned after guidance"]
+        }
+        let rejected = ExplorationJob(id: "old", literal: job.literal, specs: [routes[0]], contextReason: "Fixture",
+                                      category: .issue, revision: job.revision, outcome: .missed)
+        session.jobs[rejected.id] = rejected
+        session.select(rejected.id, retry: false, near: point)
+        guard let rejectedRetry = overlay.debugRetry else { return ["missing old tracker retry"] }
+        rejectedRetry()
+        guard await staysRetired("Reference changed · Point again to retry") else {
+            return ["a rejected retry returned after guidance"]
+        }
+        // Use the remaining owner for the independent source-scroll check.
+        job = ExplorationJob(id: job.id, literal: job.literal, specs: [routes[1]], contextReason: "Fixture",
+                             category: .issue, revision: directory.configuration.revision,
+                             outcome: .matched, lines: [original[1]], matches: [routes[1]])
+        session.jobs[job.id] = job
+        session.select(job.id, retry: false, near: point)
         print("Single ticket required a keyboard choice for shared keys and rejected changed owners without a read")
         var send: ((NSEvent) -> Void)?
         session.automaticEnabled = true
@@ -1974,6 +2770,7 @@ private final class ExplorationMarkerView: NSView {
         failures += await checkOwnerDispatch(overlay: overlay)
         failures += await checkLinkIsolation(overlay: overlay)
         failures += await checkGitHubHost(overlay: overlay)
+        failures += await checkRepositoryConflict(overlay: overlay)
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
         let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay,
@@ -2014,6 +2811,7 @@ private final class ExplorationMarkerView: NSView {
         defer { defaults.removePersistentDomain(forName: suite) }
         failures += OverlayController(windowDefaults: defaults).checkLocalInput(near: center)
         failures += OverlayController(windowDefaults: defaults).checkGlobalScroll(near: center)
+        failures += await OverlayController(windowDefaults: defaults).checkEarlyChoice(near: center)
         failures += await OverlayController(windowDefaults: defaults).checkScrolledChoice(near: center)
         // Both synthetic displays stay inside the chosen probe screen. Offset and
         // negative desktop geometry is covered without windows in ExplorationDisplayChecks.
