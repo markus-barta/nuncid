@@ -200,13 +200,15 @@ def cards(zoom):
             # Exercise the default dimensions as well as the custom card.
             # At 50% the second line would straddle a bottom banner.
             def single(label, percent, *extra):
+                detail = [] if percent == "60" else ["--overlay-mixed-detail-probe"]
                 return layout(f"single-{label}-{mode}-{percent}", percent, *flags,
-                              "--overlay-compare-titles-probe", "--overlay-mixed-detail-probe",
+                              "--overlay-compare-titles-probe", *detail,
                               "--overlay-guidance-probe", *extra, browse=False, preset=True)
 
             half = single("default", "50")
             minimum = single("default", "30")
             short = single("short", "70", "--overlay-short-title-probe")
+            wrapped = single("wrapped", "60")
             for plain in (minimum, half):
                 _, top, _, h = plain["summaryTitle"]
                 _, y, _, height = plain["primary"]
@@ -220,14 +222,16 @@ def cards(zoom):
                 edge = min(shown[banner][1], shown["summary"][1] + shown["summary"][3] - 34)
                 if h < 14 or top + h > edge + 0.5:
                     raise SystemExit(f"{banner} overlaps Single ticket in {mode}: {shown}")
-                # A short title with no description leaves just enough room
-                # for the original line. Never trade that line for extra padding.
-                snug = single(f"short-{banner}", "70", "--overlay-short-title-probe", flag)
-                compare(short, snug, ("source", "resultKey", "resultState", "pin", "zoom", "summaryTitle"))
-                _, top, _, h = snug["summaryTitle"]
-                edge = min(snug[banner][1], snug["summary"][1] + snug["summary"][3] - 34)
-                if h < 14 or not -0.5 <= edge - top - h <= 1.5:
-                    raise SystemExit(f"One-line title failed at the {banner} edge in {mode}: {snug}")
+                # Preserve one and two complete lines at the banner edge.
+                for plain, snug, lines in (
+                    (short, single(f"short-{banner}", "70", "--overlay-short-title-probe", flag), 1),
+                    (wrapped, single(f"wrapped-{banner}", "60", flag), 2),
+                ):
+                    compare(plain, snug, ("source", "resultKey", "resultState", "pin", "zoom", "summaryTitle"))
+                    _, top, _, h = snug["summaryTitle"]
+                    edge = min(snug[banner][1], snug["summary"][1] + snug["summary"][3] - 34)
+                    if h < 15 * lines - 1 or not -0.5 <= edge - top - h <= 2:
+                        raise SystemExit(f"{lines} lines failed at the {banner} edge in {mode}: {snug}")
                 tight = single(banner, "30", flag)
                 compare(minimum, tight, ("source", "resultKey", "resultState", "pin", "zoom"))
                 edge = min(tight[banner][1], tight["summary"][1] + tight["summary"][3] - 34)
@@ -574,7 +578,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 131, "cards-100": 179}
+    counts = {"settings": 100, "cards-30": 137, "cards-100": 179}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:

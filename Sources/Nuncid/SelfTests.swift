@@ -1633,7 +1633,12 @@ private actor ResolverConcurrencyProbe {
               OverlayMetrics.summaryTitleLines(height: 88.5, row: defaultRow, hasBanner: true) == 1,
               OverlayMetrics.summaryTitleLines(height: 88, row: defaultRow, hasBanner: true) == 0,
               OverlayMetrics.summaryTitleLines(height: smallHeight, row: defaultRow, hasBanner: true) == 0,
+              OverlayMetrics.summaryTitleLines(height: 103, row: defaultRow, hasBanner: true) == 1,
+              OverlayMetrics.summaryTitleLines(height: 103.5, row: defaultRow, hasBanner: true) == 2,
+              OverlayMetrics.summaryTitleLines(height: 105, row: defaultRow, hasBanner: true) == 2,
               OverlayMetrics.summaryTitleLines(height: 108, row: defaultRow, hasBanner: true) == 2,
+              OverlayMetrics.summaryTitleLines(height: smallRow.bottom + 30, row: smallRow, hasBanner: false) == 2,
+              OverlayMetrics.summaryTitleLines(height: smallRow.bottom + 29.5, row: smallRow, hasBanner: false) == 1,
               OverlayMetrics.summaryTitleLines(height: smallRow.bottom + 20, row: smallRow, hasBanner: false) == 1,
               OverlayMetrics.summaryTitleLines(height: smallHeight, row: nil, hasBanner: false) == 1,
               OverlayMetrics.summaryTitleLines(height: 105, row: nil, hasBanner: true) == 2 else {

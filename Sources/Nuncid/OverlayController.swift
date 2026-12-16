@@ -209,11 +209,9 @@ enum OverlayMetrics {
     static func summaryTitleLines(height: CGFloat, row: ActionRow?, hasBanner: Bool) -> Int {
         guard let row else { return height < 105 ? 1 : 2 } // Browse and live resizing
         let room = height - row.bottom - (hasBanner ? bannerHeight : 0)
-        // The extra margin is for expanding to a second line. Keep an
-        // existing first line whenever it clears the banner.
-        if hasBanner && room < summaryLineHeight { return 0 }
-        if hasBanner && height < 105 { return 1 }
-        return room >= 2 * summaryLineHeight + 2 ? 2 : 1
+        // Reserve only the space actually used by the heading and banner.
+        if room >= 2 * summaryLineHeight { return 2 }
+        return hasBanner && room < summaryLineHeight ? 0 : 1
     }
 
     static func primarySlots(line: TicketLine, preferences: PresentationPreferences, width: CGFloat) -> Slots {
