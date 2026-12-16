@@ -666,8 +666,11 @@ def banner_grid(mode):
                 assert row["risk"] > 5.63
     print("Banner worst", mode, "controls", len(dismiss_deltas), max(dismiss_deltas), max(retry_deltas),
           "titles", len(title_edges), "intrusion", max(title_edges))
-    assert max(dismiss_deltas + retry_deltas) <= 0.5
-    assert len(set(all_boxes)) == 1
+    for row in records:
+        x, y, w, h = row["retry"]["retry"]
+        gx, gy, gw, gh = row["guidance"]["guidance"]
+        print("Retry points", mode, row["name"], row["scale"], x, y, w, h,
+              gx, gy, gw, gh, x + w/2 - (gx + gw/2), y + h - (gy + 33), w - width_ref, h - 26)
     print("Banner clearance", mode, "layouts", len(records), "gap", min(gaps), "boxes", *all_boxes[0],
           "disabled and active", len(records) * 2, "drift", drift)
     print("Banner stability", mode, len(records), drift, len(controls) * 2 * len(records))
@@ -683,6 +686,8 @@ def banner_grid(mode):
                 if loss[1] > 0 or loss[6] > 0:
                     print("Banner delta", mode, state, key, name, *loss)
 
+    assert max(dismiss_deltas + retry_deltas) <= 0.5
+    assert len(set(all_boxes)) == 1
     assert all(r[state+"Loss"][k][1] == r[state+"Loss"][k][6] == 0 for r in records
                for state in ("guidance", "retry") for k in controls[:3]), "residual overlap"
 def main(suite):
@@ -690,11 +695,15 @@ def main(suite):
         raise SystemExit("Use the manual Capture release visuals workflow on a hosted Mac.")
     output.mkdir()
     if suite in ("settings", "all"):
-        settings()
-        banner_grid("light")
+        try:
+            settings()
+        finally:
+            banner_grid("light")
     if suite in ("cards-30", "all"):
-        cards("30")
-        banner_grid("dark")
+        try:
+            cards("30")
+        finally:
+            banner_grid("dark")
     if suite in ("cards-100", "all"):
         cards("100")
     counts = {"settings": 103, "cards-30": 152, "cards-100": 179}
