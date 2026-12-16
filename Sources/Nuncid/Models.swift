@@ -673,7 +673,7 @@ enum ProjectMatcher {
         return index.bestMatch(for: rawQuery, current: current)
     }
 
-    private static func normalize(_ value: String, locale: Locale) -> String {
+    static func normalize(_ value: String, locale: Locale) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
             .filter(\.isLetter)
             .lowercased()
