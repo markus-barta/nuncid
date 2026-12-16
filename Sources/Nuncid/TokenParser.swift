@@ -132,8 +132,11 @@ enum TokenParser {
                 _ regex: NSRegularExpression,
                 _ make: (NSTextCheckingResult, String) -> NearbyToken.Kind?
             ) {
+                // One regex returns nonoverlapping full matches. Only
+                // earlier passes can have claimed any part of this span.
+                let prior = occupied.count
                 for match in regex.matches(in: string, range: NSRange(location: 0, length: ns.length)) {
-                    guard !occupied.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { continue }
+                    guard !occupied.prefix(prior).contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { continue }
                     let raw = ns.substring(with: match.range)
                     guard let kind = make(match, raw) else { continue }
                     result.append(NearbyToken(
@@ -157,9 +160,9 @@ enum TokenParser {
             add(versionRegex) { _, _ in .version }
             add(bareRegex) { _, raw in Int(raw).map(NearbyToken.Kind.bareNumber) }
         }
-        var seen = Set<String>()
+        // Every accepted span is nonempty and disjoint within its
+        // fragment. Identical text at other locations is intentional.
         return result.sorted { $0.sourceOrder < $1.sourceOrder }
-            .filter { seen.insert("\($0.kind):\($0.raw):\($0.fragmentIndex):\($0.characterOffset)").inserted }
     }
 }
 
