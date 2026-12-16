@@ -56,6 +56,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import json
+          import struct
           import subprocess
           import tempfile
           import time
@@ -150,11 +151,7 @@ jobs:
           for zoom in ("30", "100"):
               preview(f"tracker-change-{zoom}", "--overlay-probe", "--overlay-tracker-choice-probe",
                       "--overlay-changed-owner-probe", "--overlay-zoom-probe", zoom, "--overlay-capture-probe")
-          def layout(name, zoom, *args, browse=True):
-              preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-minimum-stress-probe",
-                      "--overlay-zoom-probe", zoom, *args, "--overlay-capture-probe", browse=browse)
-              frames = json.loads((output / f"{name}.json").read_text())
-              print(f"Card frames {name} {frames}")
+          def check_source(name, frames):
               if "resultKey" in frames:
                   x, y, w, h = frames["source"]
                   px, py, pw, ph = frames["primary"]
@@ -162,6 +159,13 @@ jobs:
                   if (w < 24 or h < 18.5 or x < max(px, state + status_width) - 0.5 or y < py - 0.5
                           or x + w > px + pw + 0.5 or y + h > py + ph + 0.5):
                       raise SystemExit(f"Overlapping, clipped or shrunken source control in {name}")
+
+          def layout(name, zoom, *args, browse=True):
+              preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-minimum-stress-probe",
+                      "--overlay-zoom-probe", zoom, *args, "--overlay-capture-probe", browse=browse)
+              frames = json.loads((output / f"{name}.json").read_text())
+              print(f"Card frames {name} {frames}")
+              check_source(name, frames)
               return frames
 
           def compare(before, after, controls):
@@ -440,6 +444,69 @@ jobs:
           for control in ("pin", "navigation", "zoom"):
               threshold[control][0] += 420 - 378
           compare(three, threshold, ("pin", "navigation", "zoom"))
+          # Compare the same Single ticket preset before and after the
+          # display caps its width. Only the body below the header scales.
+          def single_size(zoom):
+              name = f"single-preset-{zoom}"
+              preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-stress-probe",
+                      "--overlay-zoom-probe", zoom, "--overlay-capture-probe", browse=False)
+              frames = json.loads((output / f"{name}.json").read_text())
+              print(f"Card frames {name} {frames}")
+              width, height = struct.unpack(">II", (output / f"{name}.png").read_bytes()[16:24])
+              return width, height, frames["primary"][2]
+
+          width, height, body = single_size("100")
+          wide, tall, enlarged_body = single_size("300")
+          pixels_per_point = width / 590
+          header = 58 * pixels_per_point
+          scale = min(wide / width, (tall - header) / (height - header))
+          if tall - header > (height - header) * wide / width + 2 * pixels_per_point:
+              raise SystemExit("Single ticket reserved height beyond its fitted content")
+          if abs(enlarged_body - body * scale) > 2:
+              raise SystemExit("Single ticket lost content scale at high zoom")
+
+          # Open on a long ticket, then select its shorter peer in the same window.
+          # Compare action rectangles in screen pixels, including any panel movement.
+          for kind, zoom in (("preset", "100"), ("custom", "100"), ("preset", "300"), ("custom", "300"),
+                             ("short-custom", "200"), ("short-detail", "200"), ("tall-preset", "300"),
+                             ("preset", "70"), ("custom", "90"), ("compact-standard", "100"), ("compact-large", "100")):
+              for browse in (False, True):
+                  mode = "browse" if browse else "single"
+                  pair = []
+                  for title in ("long", "short"):
+                      name = f"title-{kind}-{zoom}-{mode}-{title}"
+                      flags = ["--overlay-compare-titles-probe"]
+                      if kind == "custom":
+                          flags.append("--overlay-minimum-stress-probe")
+                      elif kind == "short-detail":
+                          flags += ["--overlay-short-custom-probe", "--overlay-short-detail-probe"]
+                      elif kind == "preset" and zoom == "100":
+                          flags.append("--overlay-repin-probe")
+                      elif kind in ("short-custom", "tall-preset", "compact-standard", "compact-large"):
+                          flags.append(f"--overlay-{kind}-probe")
+                      mixed = browse and zoom in ("70", "90")
+                      if mixed:
+                          flags.append("--overlay-mixed-detail-probe")
+                      if title == "short":
+                          flags.append("--overlay-short-title-probe")
+                      preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-zoom-probe",
+                              zoom, *flags, "--overlay-capture-probe", browse=browse)
+                      frames = json.loads((output / f"{name}.json").read_text())
+                      print(f"Card frames {name} {frames}")
+                      check_source(name, frames)
+                      if mixed and "summary" not in frames:
+                          raise SystemExit(f"Expected a Browse summary for {name}")
+                      start = frames["summaryTitle" if "summary" in frames else "resultTitle"][1]
+                      for field in ("resultKey", "resultState", "source"):
+                          _, y, _, h = frames[field]
+                          if y + h > start + 0.5:
+                              raise SystemExit(f"{field} overlaps the title in {name}")
+                      left, top, width, _ = frames["panel"]
+                      pixels = struct.unpack(">I", (output / f"{name}.png").read_bytes()[16:20])[0]
+                      scale = pixels / width
+                      pair.append({key: [(left+x)*scale, (top-y)*scale, w*scale, h*scale]
+                                   for key, (x, y, w, h) in frames.items()})
+                  compare(*pair, ("close", "navigation", "pin", "zoom", "source"))
           layout("neighbors-300", "300")
           enlarged = layout("empty-300", "300", "--overlay-empty-probe")
           if enlarged["status"][3] <= empty["status"][3]:

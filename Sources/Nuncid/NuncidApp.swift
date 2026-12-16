@@ -1024,11 +1024,32 @@ struct SettingsConfirmation {
                 TicketLine(key: "NUNCID-33", state: "done", title: "Pin without racing the popup", source: "ppm", metadata: "ticket · high priority", detail: "Move into the card and pin it directly.")
             ]
             let point = NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation
+            let compareTitles = CommandLine.arguments.contains("--overlay-compare-titles-probe")
+            let mixedDetail = CommandLine.arguments.contains("--overlay-mixed-detail-probe")
+            let full = CommandLine.arguments.contains("--overlay-tall-preset-probe")
+                || CommandLine.arguments.contains("--overlay-short-custom-probe")
+            let repeatCount = CommandLine.arguments.contains("--overlay-short-detail-probe") ? 3 : 8
+            let detail = full || mixedDetail
+                ? String(repeating: "Read the ticket without losing your place. ", count: repeatCount)
+                : "Read the ticket without losing your place."
+            let title = "Keep the inspection controls in place when switching to a ticket with a long title that spans several lines"
+            let pair = compareTitles ? [
+                TicketLine(key: "NUNCID-36", state: "open",
+                    title: full ? String(repeating: title + " ", count: 3) : title,
+                    source: "ppm", metadata: "ticket · high priority", detail: detail),
+                TicketLine(key: "NUNCID-37", state: "open", title: "Read a ticket",
+                    source: "ppm", metadata: "ticket · high priority", detail: mixedDetail ? "" : detail)
+            ] : lines
             overlay.setDetectionEnabled(!CommandLine.arguments.contains("--overlay-detection-off-probe"))
             overlay.setShortcutLabel("⌥⇧Space")
-            overlay.show(lines, near: point)
+            overlay.show(pair, near: point)
             if !CommandLine.arguments.contains("--overlay-temporary-probe") {
                 overlay.pin()
+            }
+            if compareTitles && CommandLine.arguments.contains("--overlay-repin-probe"),
+               !overlay.checkRepinAfterMove() { Darwin.exit(2) }
+            if compareTitles && CommandLine.arguments.contains("--overlay-short-title-probe") {
+                overlay.replacePinnedResults(pair, selecting: "NUNCID-37")
             }
             if CommandLine.arguments.contains("--overlay-layout-probe") {
                 NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--overlay-layout-dark-probe") ? .darkAqua : .aqua)

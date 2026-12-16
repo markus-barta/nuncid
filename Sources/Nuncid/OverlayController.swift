@@ -4,6 +4,7 @@ import Combine
 
 enum OverlayMetrics {
     static let pinnedReservedChromeHeight: CGFloat = 104
+    static let pinnedStatusHeight: CGFloat = 264
     static let outerPadding: CGFloat = 10
     static let sectionSpacing: CGFloat = 8
 
@@ -28,7 +29,7 @@ enum OverlayMetrics {
 
     private static func preferredHeight(count: Int, primary: CGFloat, sticky: Bool,
                                         preferences: PresentationPreferences) -> CGFloat {
-        guard count > 0 else { return sticky ? 264 : 208 }
+        guard count > 0 else { return sticky ? pinnedStatusHeight : 208 }
         let alternatives = NeighborRailPolicy.displayedCount(
             fitted: min(preferences.alternativePreviews, max(0, count - 1)),
             lineCount: count
@@ -153,14 +154,59 @@ enum OverlayMetrics {
         } ?? 0
     }
 
+    static func primaryHeaderHeight(_ preferences: PresentationPreferences) -> CGFloat {
+        let font = NSFont.monospacedSystemFont(ofSize: 15 * preferences.textSize.scale, weight: .bold)
+        return max(22, lineHeight(for: font))
+    }
+
+    /// One heading for both full and abbreviated Single ticket cards.
+    /// Only window dimensions and preferences set its position. Wrapping
+    /// changes the remaining space for text, never the action's location.
+    struct ActionRow {
+        let scale: CGFloat
+        let height: CGFloat
+        let inset: CGFloat
+        let top: CGFloat
+        let bottom: CGFloat
+        let bodyInset: CGFloat
+        let titleOffset: CGFloat
+        let requiresSummary: Bool
+
+        init(preferences: PresentationPreferences, window: CGSize, bodyScale: CGFloat) {
+            let density = preferences.density
+            let custom = preferences.width == .custom
+            let width = custom ? max(360, preferences.customWidth) : preferences.width.points
+            let available = max(1, window.height - InspectionZoom.headerHeight)
+            let baseline = max(pinnedStatusHeight, preferences.customHeight) - InspectionZoom.headerHeight
+            let body = max(1, preferences.customHeight - InspectionZoom.headerHeight)
+            let fitted = min(available, window.width / width * body)
+            let minimumBody = InspectionZoom.minimumWindow.height - InspectionZoom.headerHeight
+            let limit = custom ? fitted / baseline : max(1, available / minimumBody)
+            let readable = 10 / (12.5 * preferences.textSize.scale)
+            scale = max(readable, min(window.width / width, limit))
+            height = primaryHeaderHeight(preferences)
+            inset = outerPadding + density.verticalPadding
+            top = custom ? (density == .compact ? 12 : 15) : inset
+            let half = max(height * scale / 2, 9.5)
+            let middle = (top + height / 2) * scale
+            bottom = middle + half + 2
+            // Use some lower padding above the title when the body shrinks.
+            // If that is still too tight, retain the heading in the summary.
+            bodyInset = min(outerPadding, max(0, (middle - half - 1) / bodyScale))
+            let spacing: CGFloat = density == .compact ? 6 : 10
+            let start = bodyInset + density.verticalPadding + height + spacing
+            titleOffset = max(0, bottom / bodyScale - start)
+            requiresSummary = titleOffset > density.verticalPadding - 1
+        }
+    }
+
     static func primarySlots(line: TicketLine, preferences: PresentationPreferences, width: CGFloat) -> Slots {
         let cardPadding = preferences.density.verticalPadding
         let textWidth = max(160, width - outerPadding * 2 - cardPadding * 2)
         let scale = preferences.textSize.scale
-        let keyFont = NSFont.monospacedSystemFont(ofSize: 15 * scale, weight: .bold)
         let detailFont = NSFont.systemFont(ofSize: 13 * scale)
         let metadataFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        let header = max(22, lineHeight(for: keyFont))
+        let header = primaryHeaderHeight(preferences)
         let title = primaryTitleHeight(line: line, preferences: preferences, width: width)
 
         var childHeights = [header, title]
@@ -286,6 +332,7 @@ enum NeighborRailPolicy {
 }
 
 private final class FocusablePanel: NSPanel {
+    var onHeaderDrag: (() -> Void)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
@@ -353,7 +400,9 @@ struct InspectionWindowDragArea: NSViewRepresentable {
             if let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? window.screen {
                 origin = PanelPlacement.clamped(origin: origin, size: window.frame.size, visibleFrame: screen.visibleFrame)
             }
+            guard origin != window.frame.origin else { return }
             window.setFrameOrigin(origin)
+            (window as? FocusablePanel)?.onHeaderDrag?()
         }
         override func mouseUp(with event: NSEvent) {
             dragStart = nil
@@ -615,6 +664,10 @@ private struct CardLayoutProbe: NSViewRepresentable {
             view.subviews.forEach(visit)
         }
         visit(root)
+        if CommandLine.arguments.contains("--overlay-compare-titles-probe"), let window = root.window {
+            let frame = window.frame
+            result["panel"] = [frame.minX, frame.maxY, frame.width, frame.height]
+        }
         return result
     }
 }
@@ -634,29 +687,43 @@ extension View {
     }
 }
 
+private struct ResultHeading: View {
+    let line: TicketLine
+    let preferences: PresentationPreferences
+    let keyNamespace: Namespace.ID
+    let bodyScale: CGFloat
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TicketKeyLabel(line: line, role: .primary, preferences: preferences, namespace: keyNamespace)
+                .layoutPriority(2)
+                .measureForCardProbe("resultKey")
+            StatusPill(state: line.state).lineLimit(1)
+                .measureForCardProbe("resultState")
+            Spacer(minLength: 8)
+            SourceDestinationLink(line: line, bodyScale: bodyScale).lineLimit(1)
+                .layoutPriority(1)
+        }
+    }
+}
+
 struct PrimaryResultCard: View {
     let line: TicketLine
     let preferences: PresentationPreferences
     let keyNamespace: Namespace.ID
     let fixedHeight: CGFloat
     let bodyScale: CGFloat
+    let row: OverlayMetrics.ActionRow?
     let titleSlotHeight: CGFloat
     let primaryTitleSettled: Bool
-    let showsPin: Bool
-    let isPinned: Bool
-    let onTogglePin: () -> Void
+
     var body: some View {
         VStack(alignment: .leading, spacing: preferences.density == .compact ? 6 : 10) {
-            HStack(spacing: 8) {
-                TicketKeyLabel(line: line, role: .primary, preferences: preferences, namespace: keyNamespace)
-                    .layoutPriority(2)
-                    .measureForCardProbe("resultKey")
-                StatusPill(state: line.state).lineLimit(1)
-                    .measureForCardProbe("resultState")
-                Spacer(minLength: 8)
-                SourceDestinationLink(line: line, bodyScale: bodyScale).lineLimit(1)
-                    .layoutPriority(1)
-                if showsPin { PinToggleButton(isPinned: isPinned, action: onTogglePin) }
+            if let row {
+                Color.clear.frame(height: row.height)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            } else {
+                ResultHeading(line: line, preferences: preferences, keyNamespace: keyNamespace, bodyScale: bodyScale)
             }
             TicketTitleLabel(
                 line: line,
@@ -666,13 +733,17 @@ struct PrimaryResultCard: View {
                 primaryTitleSettled: primaryTitleSettled
             )
             .frame(height: titleSlotHeight, alignment: .topLeading)
+            .measureForCardProbe("resultTitle")
             .clipped()
             if preferences.density.showsDetail, !line.detail.isEmpty {
                 Text(line.detail).font(.system(size: 13 * preferences.textSize.scale)).foregroundStyle(.secondary).lineLimit(preferences.density.detailLines).fixedSize(horizontal: false, vertical: true)
             }
             if preferences.density.showsMetadata, !line.metadata.isEmpty { Text(line.metadata).font(.caption).foregroundStyle(.tertiary).lineLimit(1) }
         }
-        .padding(preferences.density.verticalPadding).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, preferences.density.verticalPadding)
+        .padding(.top, preferences.density.verticalPadding + (row?.titleOffset ?? 0))
+        .padding(.bottom, preferences.density.verticalPadding - (row?.titleOffset ?? 0))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: fixedHeight, alignment: .top)
         .measureForCardProbe("primary")
         .clipped()
@@ -1195,8 +1266,7 @@ private struct OverlayContent: View {
             if let trackerChoice {
                 fittedChoice(trackerChoice)
             } else if let selectedLine {
-                if needsSummary { summary(selectedLine) }
-                else { fittedBody(selectedLine) }
+                resultCard(selectedLine)
             } else if let retry, !retry.pending, guidance == nil {
                 lookupChoice(retry)
             } else {
@@ -1402,26 +1472,52 @@ private struct OverlayContent: View {
         .clipped()
     }
 
-    private func fittedBody(_ line: TicketLine) -> some View {
-        let natural = CGSize(width: max(1, contentSize.width), height: max(1, contentSize.height - InspectionZoom.headerHeight))
-        let available = CGSize(width: max(1, constrainedSize.width), height: max(1, constrainedSize.height - InspectionZoom.headerHeight))
-        let scaled = CGSize(width: natural.width * bodyScale, height: natural.height * bodyScale)
-        return VStack(alignment: .leading, spacing: 8) {
-            resultBody(line)
-                .frame(height: OverlayMetrics.pinnedBodyHeight(totalHeight: contentSize.height), alignment: .top)
-            pinnedFooter.fixedSize(horizontal: false, vertical: true)
+    private var actionRow: OverlayMetrics.ActionRow? {
+        guard !browseResults, !liveResize else { return nil }
+        return OverlayMetrics.ActionRow(preferences: preferences, window: constrainedSize, bodyScale: bodyScale)
+    }
+
+    private func resultCard(_ line: TicketLine) -> some View {
+        let row = actionRow
+        return Group {
+            if needsSummary || row?.requiresSummary == true { summary(line, row: row) }
+            else { fittedBody(line, row: row) }
         }
-        .padding(10)
-        .frame(width: natural.width, height: natural.height, alignment: .top)
-        .scaleEffect(bodyScale, anchor: .topLeading)
-        .frame(width: scaled.width, height: scaled.height, alignment: .topLeading)
-        .frame(width: available.width, height: available.height, alignment: .topLeading)
+        .overlay(alignment: .topTrailing) {
+            if let row {
+                ResultHeading(line: line, preferences: preferences, keyNamespace: ticketKeyNamespace, bodyScale: row.scale)
+                    .frame(height: row.height)
+                    .padding(.horizontal, row.inset)
+                    .padding(.top, row.top)
+                    .frame(width: constrainedSize.width / row.scale)
+                    .scaleEffect(row.scale, anchor: .topTrailing)
+                    .accessibilitySortPriority(1)
+            }
+        }
         .clipped()
     }
 
-    /// At the minimum height only 72 points remain below the controls.
-    /// Keep the identifiers, title and real source link at native size.
-    private func summary(_ line: TicketLine) -> some View {
+    private func fittedBody(_ line: TicketLine, row: OverlayMetrics.ActionRow?) -> some View {
+        let available = CGSize(width: max(1, constrainedSize.width), height: max(1, constrainedSize.height - InspectionZoom.headerHeight))
+        let width = row == nil ? max(1, contentSize.width) : available.width / bodyScale
+        let natural = CGSize(width: width, height: max(1, contentSize.height - InspectionZoom.headerHeight))
+        let inset = row?.bodyInset ?? OverlayMetrics.outerPadding
+        return VStack(alignment: .leading, spacing: 8) {
+            resultBody(line, row: row)
+                .frame(height: OverlayMetrics.pinnedBodyHeight(totalHeight: contentSize.height), alignment: .top)
+            pinnedFooter.fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, inset)
+        .padding(.top, inset)
+        .padding(.bottom, OverlayMetrics.outerPadding)
+        .frame(width: natural.width, height: natural.height, alignment: .top)
+        .scaleEffect(bodyScale, anchor: .topLeading)
+        .frame(width: natural.width * bodyScale, height: natural.height * bodyScale, alignment: .topLeading)
+        .frame(width: available.width, height: available.height, alignment: .topLeading)
+    }
+
+    /// Keep the identifiers, title and real source link in the smallest window.
+    private func summary(_ line: TicketLine, row: OverlayMetrics.ActionRow?) -> some View {
         let height = constrainedSize.height - InspectionZoom.headerHeight
         let indices = NeighborRailPolicy.indices(count: lines.count, selectedIndex: selectedIndex, visibleCount: 2)
         let full = [SourceCaption(line).record, line.state, line.title, line.detail, line.metadata]
@@ -1429,18 +1525,24 @@ private struct OverlayContent: View {
         return VStack(alignment: .leading, spacing: 0) {
             if browseResults { summaryNeighbor(indices.previous.last, previous: true) }
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 4) {
-                    Text(line.key).font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.80).layoutPriority(2)
-                        .measureForCardProbe("resultKey")
-                        .help(full)
-                    StatusPill(state: line.state, compact: true)
-                        .measureForCardProbe("resultState")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    SourceDestinationLink(line: line).lineLimit(1)
-                        .frame(minWidth: 62, alignment: .trailing).layoutPriority(1)
+                if let row {
+                    Color.clear.frame(height: row.bottom).allowsHitTesting(false).accessibilityHidden(true)
+                } else {
+                    HStack(spacing: 4) {
+                        Text(line.key).font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.80).layoutPriority(2)
+                            .measureForCardProbe("resultKey")
+                            .help(full)
+                        StatusPill(state: line.state, compact: true)
+                            .measureForCardProbe("resultState")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        SourceDestinationLink(line: line).lineLimit(1)
+                            .frame(minWidth: 62, alignment: .trailing).layoutPriority(1)
+                    }
+                    .frame(height: 20)
+                    // Keep the title below the input banner edge at minimum zoom.
+                    .padding(.top, 2)
                 }
-                .frame(height: 20)
                 Text(line.title).font(.system(size: 12, weight: .semibold))
                     .lineLimit(height < 105 ? 1 : 2)
                     .measureForCardProbe("summaryTitle")
@@ -1451,7 +1553,8 @@ private struct OverlayContent: View {
                         .lineLimit(height >= 172 ? 3 : 1).padding(.top, 4).help(full)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            // Optional details must grow below the link, even while browsing.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .overlay {
                 // Keep the full card's selection cue in the existing margin.
                 Capsule().fill(Color.accentColor).frame(width: 3)
@@ -1516,7 +1619,7 @@ private struct OverlayContent: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: chromeVisible)
     }
 
-    private func resultBody(_ line: TicketLine) -> some View {
+    private func resultBody(_ line: TicketLine, row: OverlayMetrics.ActionRow?) -> some View {
         let slots = baseline?.slots ?? OverlayMetrics.stableSlots(lines: lines, preferences: preferences, width: contentSize.width)
         let neighbors = neighborIndices(primary: slots.height)
         return VStack(alignment: .leading, spacing: OverlayMetrics.sectionSpacing) {
@@ -1527,15 +1630,13 @@ private struct OverlayContent: View {
                 keyNamespace: ticketKeyNamespace,
                 fixedHeight: slots.height,
                 bodyScale: bodyScale,
+                row: row,
                 titleSlotHeight: slots.title,
                 primaryTitleSettled: TicketTitleSettlePolicy.isSettled(
                     navigationGeneration: navigationGeneration,
                     settledGeneration: settledTitleGeneration,
                     reduceMotion: reduceMotion
-                ),
-                showsPin: false,
-                isPinned: sticky,
-                onTogglePin: onTogglePin
+                )
             )
             if browseResults { neighborResults(indices: neighbors.next, title: "NEXT") }
         }
@@ -2029,6 +2130,7 @@ private struct OverlayRootView: View {
     private var opacityAnimation: Task<Void, Never>?
     private var isPositioningProgrammatically = false
     private var anchorNextFrameToTopRight = false
+    private var pinnedPlacement: PinnedPlacement?
     private let windowDefaults: UserDefaults
     private var zoom: InspectionZoom
     private var presentationPreferences = PresentationPreferences.load()
@@ -2618,6 +2720,24 @@ private struct OverlayRootView: View {
         return isVisible && viewState.lines == [first] ? [] : ["explicit selection should reopen a hidden panel"]
     }
 
+    // Exercise the real unpin and re-pin path without touching saved positions.
+    func checkRepinAfterMove() -> Bool {
+        guard isSticky, let screen = panel.screen, debugOnProbeDisplay else { return false }
+        let before = panel.frame
+        pinnedPlacement = PinnedPlacement(display: screenID(screen), scale: screen.backingScaleFactor,
+                                           frame: before, anchorTop: true)
+        unpin()
+        var point = before.origin
+        point.x += before.midX < screen.visibleFrame.midX ? 24 : -24
+        let target = PanelPlacement.clamped(origin: point, size: before.size, visibleFrame: screen.visibleFrame)
+        guard abs(target.x - before.minX) >= 1 else { return false }
+        panel.setFrameOrigin(target)
+        panel.onHeaderDrag?()
+        let moved = panel.frame
+        pin()
+        return debugOnProbeDisplay && panel.frame == moved && moved != before
+    }
+
     func checkHeaderDragTargets() -> [String] {
         guard let content = panel.contentView else { return ["Missing inspection content view"] }
         content.layoutSubtreeIfNeeded()
@@ -2767,6 +2887,19 @@ private struct OverlayRootView: View {
         if CommandLine.arguments.contains("--overlay-rail-probe") {
             presentationPreferences = .defaults
             presentationPreferences.width = .compact
+        } else if CommandLine.arguments.contains("--overlay-compact-standard-probe")
+                    || CommandLine.arguments.contains("--overlay-compact-large-probe") {
+            let large = CommandLine.arguments.contains("--overlay-compact-large-probe")
+            presentationPreferences = PresentationPreferences(
+                alternativePreviews: 6, textSize: large ? .extraLarge : .standard, width: .custom,
+                density: .compact, surface: .solid, customWidth: large ? 420 : 400, customHeight: 160)
+        } else if CommandLine.arguments.contains("--overlay-short-custom-probe") {
+            presentationPreferences = PresentationPreferences(
+                alternativePreviews: 6, textSize: .standard, width: .custom, density: .detailed,
+                surface: .solid, customWidth: 400, customHeight: 160)
+        } else if CommandLine.arguments.contains("--overlay-tall-preset-probe") {
+            presentationPreferences = PresentationPreferences(
+                alternativePreviews: 6, textSize: .extraLarge, width: .compact, density: .detailed, surface: .solid)
         } else if CommandLine.arguments.contains("--overlay-minimum-stress-probe") {
             presentationPreferences = PresentationPreferences(
                 alternativePreviews: 6,
@@ -2785,6 +2918,10 @@ private struct OverlayRootView: View {
                 viewState.guidance == nil && viewState.retry == nil && statusText == nil && selectedLine == line
         }
         panel.delegate = self
+        panel.onHeaderDrag = { [weak self] in
+            guard let self, isSticky, !requiresPermissionGuide else { return }
+            savePinnedOrigin()
+        }
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
@@ -3012,6 +3149,7 @@ private struct OverlayRootView: View {
 
     func unpin() {
         guard panel.isVisible, isSticky else { return }
+        pinnedPlacement = nil
         isSticky = false
         manualDefaults = nil
         dismissMiss()
@@ -3283,6 +3421,7 @@ private struct OverlayRootView: View {
         scrollOpacityRestore?.cancel(); scrollOpacityRestore = nil; scrollOpacityUntil = nil
         setScrollOpacity(1, animated: false)
         panel.orderOut(nil)
+        pinnedPlacement = nil
         syncGlobalScroll()
         isSticky = false
         viewState.updateEntry()
@@ -3300,8 +3439,9 @@ private struct OverlayRootView: View {
 
     func windowDidMove(_ notification: Notification) {
         guard !isPositioningProgrammatically, !requiresPermissionGuide else { return }
+        // AppKit can also move a window when a display disappears.
+        // Persist only explicit header drags, zoom commands and live resizes.
         onExternalContentMayMove?()
-        if isSticky { savePinnedOrigin() }
     }
 
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
@@ -3592,11 +3732,28 @@ private struct OverlayRootView: View {
         guard let targetScreen = probe ?? (panel.isVisible ? panel.screen : nil) ?? screen(containing: anchorMouse) else { return }
         let visible = targetScreen.visibleFrame
         let layout = sizing
-        let size = InspectionZoom.bounded(requiresPermissionGuide ? CGSize(width: 580, height: 500) : zoom.requestedSize(baseline: layout.window), visible: visible)
+        let singlePreset = !browsesResults && presentationPreferences.width != .custom
+            && !requiresPermissionGuide && !viewState.liveResize
+        let fitResult = singlePreset && selectedLine != nil && !isChoosingTracker && viewState.guidance == nil
+        let size = requiresPermissionGuide
+            ? InspectionZoom.bounded(CGSize(width: 580, height: 500), visible: visible)
+            : zoom.windowSize(baseline: layout.window, visible: visible, fitHeightToWidth: fitResult)
         var origin = panel.frame.origin
         let anchorTopRight = anchorNextFrameToTopRight && panel.isVisible
-        if useSavedPosition { origin = savedOrigin(for: targetScreen, size: size) }
-        else if anchorTopRight {
+        // A wrapped title can change the height even at 100%. Keep the header
+        // still through both result and status changes, without saving a move.
+        let keepHeader = singlePreset && panel.isVisible && size.width == panel.frame.width
+        if useSavedPosition {
+            pinnedPlacement = PinnedPlacement(defaults: windowDefaults, display: screenID(targetScreen),
+                                               scale: targetScreen.backingScaleFactor, anchorTop: singlePreset)
+            origin = pinnedPlacement?.origin(size: size, visible: visible, firstResult: fitResult)
+                ?? CGPoint(x: visible.maxX - size.width - 20, y: visible.maxY - size.height - 20)
+        } else if keepHeader, !anchorTopRight, isSticky,
+                  pinnedPlacement?.display == screenID(targetScreen),
+                  pinnedPlacement?.scale == targetScreen.backingScaleFactor,
+                  let restored = pinnedPlacement?.origin(size: size, visible: visible, firstResult: fitResult) {
+            origin = restored
+        } else if anchorTopRight || keepHeader {
             origin = PanelPlacement.topRightAnchored(current: panel.frame, newSize: size, visibleFrame: visible)
             anchorNextFrameToTopRight = false
         } else if !panel.isVisible {
@@ -3649,16 +3806,11 @@ private struct OverlayRootView: View {
         NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main ?? NSScreen.screens.first
     }
     private func screenID(_ screen: NSScreen) -> String { String((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0) }
-    private func savedOrigin(for screen: NSScreen, size: CGSize) -> CGPoint {
-        let key = "pinnedOrigin.\(screenID(screen))"
-        if let value = windowDefaults.string(forKey: key) {
-            let parts = value.split(separator: ",").compactMap { Double($0) }
-            if parts.count == 2 { return PanelPlacement.clamped(origin: CGPoint(x: parts[0], y: parts[1]), size: size, visibleFrame: screen.visibleFrame) }
-        }
-        return PanelPlacement.clamped(origin: CGPoint(x: screen.visibleFrame.maxX - size.width - 20, y: screen.visibleFrame.maxY - size.height - 20), size: size, visibleFrame: screen.visibleFrame)
-    }
     private func savePinnedOrigin() {
         guard let screen = panel.screen else { return }
-        windowDefaults.set("\(panel.frame.origin.x),\(panel.frame.origin.y)", forKey: "pinnedOrigin.\(screenID(screen))")
+        let placement = PinnedPlacement(display: screenID(screen), scale: screen.backingScaleFactor,
+                                        frame: panel.frame, anchorTop: !browsesResults && presentationPreferences.width != .custom)
+        placement.save(to: windowDefaults)
+        pinnedPlacement = placement
     }
 }
