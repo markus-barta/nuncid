@@ -1042,6 +1042,125 @@ enum LookupSourceLifecyclePolicy {
         return []
     }
 
+    // Only the synthetic detour arms this observer. Keep the first cause
+    // attached to the original task, even if a different edit replaces it.
+    private final class DetourTrace {
+        enum Cause: String { case reset, escape, input, navigation, selection, unknown }
+        let task: Task<Void, Never>?
+        let generation: Int
+        let guidance: EntryGuidance?
+        private let start = DispatchTime.now().uptimeNanoseconds
+        var requested = false
+        var event: Cause?
+        private(set) var stop: (cause: Cause, requested: Bool, elapsed: UInt64)?
+
+        @MainActor init(_ owner: HoverCoordinator) {
+            task = owner.editTask
+            generation = owner.directGeneration
+            guidance = owner.overlay.debugGuidance
+        }
+
+        func recordCancellation(_ fallback: Cause) {
+            guard stop == nil, task?.isCancelled == true else { return }
+            stop = (event ?? fallback, requested, DispatchTime.now().uptimeNanoseconds - start)
+        }
+
+        func during<T>(_ cause: Cause, _ action: () -> T) -> T {
+            let previous = event
+            event = cause
+            defer { recordCancellation(cause); event = previous }
+            return action()
+        }
+
+        @MainActor func summary(_ owner: HoverCoordinator) -> String {
+            recordCancellation(.unknown)
+            let hint: String
+            switch guidance {
+            case .project: hint = "project"
+            case .number: hint = "number"
+            case .noProjects: hint = "catalog"
+            case nil: hint = "none"
+            default: hint = "other"
+            }
+            let stopInfo = stop.map { "\($0.cause.rawValue) after \($0.elapsed)ns, resolving \($0.requested)" } ?? "none"
+            return "task \(task != nil), guidance \(hint), called resolver \(requested), cancelled \(stopInfo), " +
+                "generation changed \(owner.directGeneration != generation), draft \(owner.editState.hasInput)"
+        }
+    }
+
+    private var detourTrace: DetourTrace?
+
+    private func traceDetourEvents() {
+        let input = overlay.onInput, navigation = overlay.onExploreNavigation, selection = exploration.onSelectionClaimed
+        overlay.onInput = { [weak self] value in
+            guard let trace = self?.detourTrace else { input?(value); return }
+            let cause: DetourTrace.Cause
+            if case .escape = value { cause = .escape } else { cause = .input }
+            trace.during(cause) { input?(value) }
+        }
+        overlay.onExploreNavigation = { [weak self] direction, misses in
+            guard let trace = self?.detourTrace else { return navigation?(direction, misses) ?? false }
+            return trace.during(.navigation) { navigation?(direction, misses) ?? false }
+        }
+        exploration.onSelectionClaimed = { [weak self] in
+            guard let trace = self?.detourTrace else { selection?(); return }
+            trace.during(.selection) { selection?() }
+        }
+    }
+
+    private func checkDetourTrace(history: () async -> [CandidateSpec]) async -> [String] {
+        let start = await history()
+        let project = ProjectDescriptor(key: "SAND", name: "Sand", aliases: [], tracker: .ppm)
+        let miss = ProjectDescriptor(key: "MISSING", name: "Missing", aliases: [], tracker: .ppm)
+        func prepare(_ hint: EntryGuidance? = nil) {
+            closePinned()
+            PinnedTicketContext(project: project.key, number: hint == .number ? nil : 818)
+                .persist(defaults: entryDefaults, verifiedBy: .ppm)
+            if hint == .project { entryDefaults.removeObject(forKey: "pinnedProject") }
+            TrackerDirectory.shared.replace(connections: TrackerConnection.defaults,
+                                            projects: hint == .noProjects ? [] : [project, miss], persist: false)
+            performManualLookup()
+        }
+        defer { detourTrace = nil; closePinned() }
+        for hint in [EntryGuidance.project, .number, .noProjects] {
+            prepare(hint)
+            cycleProject(1)
+            let trace = DetourTrace(self)
+            guard trace.task == nil, trace.guidance == hint, await history() == start else {
+                return ["missing detour prerequisites did not identify guidance"]
+            }
+        }
+        for cause in [DetourTrace.Cause.escape, .navigation, .selection, .reset] {
+            prepare()
+            func submit() {
+                cycleProject(1)
+                detourTrace = DetourTrace(self)
+            }
+            // Escape goes only to this fixture's event handler. Never post a
+            // key to the system or to another window. Exercise both sides of
+            // the resolver boundary without using a timing delay.
+            if cause == .reset {
+                let queued = await TrackerReadBudget.whileQueued(start: submit, change: { self.resetEditing() })
+                guard queued else { return ["detour did not queue"] }
+            } else {
+                submit()
+                switch cause {
+                case .escape: guard overlay.debugEditingKey(53) else { return ["detour Escape not handled"] }
+                case .navigation: _ = overlay.onExploreNavigation?(1, false)
+                case .selection: exploration.onSelectionClaimed?()
+                default: return ["unexpected detour action"]
+                }
+            }
+            guard let trace = detourTrace, let task = trace.task else { return ["detour task not armed"] }
+            await task.value
+            detourTrace = nil
+            guard task.isCancelled, trace.stop?.cause == cause, trace.stop?.requested == (cause == .reset),
+                  editTask == nil, await history() == start else { return ["detour cancellation attribution failed"] }
+        }
+        print("Saved detour distinguished missing inputs and cancellation before and during a queued read")
+        return []
+    }
+
     private static func checkProjectRefresh(near center: CGPoint) async -> [String] {
         let suite = "NuncidSelfTests.Preview.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { return ["missing project preview fixture"] }
@@ -1719,6 +1838,7 @@ enum LookupSourceLifecyclePolicy {
                 return ["a retired saved-ticket choice triggered a read or a retry"]
             }
         }
+        coordinator.traceDetourEvents()
         // A miss on a different project keeps the pin. Going back
         // through that miss must still check the pin's original owner.
         for (index, move) in moves.enumerated() {
@@ -1734,7 +1854,10 @@ enum LookupSourceLifecyclePolicy {
                 coordinator.performManualLookup()
                 let before = await reads.sent
                 coordinator.cycleProject(1)
-                await coordinator.editTask?.value
+                let trace = DetourTrace(coordinator)
+                coordinator.detourTrace = trace
+                await trace.task?.value
+                coordinator.detourTrace = nil
                 let request = CandidateSpec.issue(tracker: origin.tracker, key: "MISSING-\(number)")
                 let expected = before + [request]
                 // Observe the card and panel together after the edit task, before
@@ -1744,6 +1867,7 @@ enum LookupSourceLifecyclePolicy {
                 let visible = overlay.isVisible
                 let focused = overlay.isActive
                 let choosing = overlay.isChoosingTracker
+                let traceDetails = trace.summary(coordinator)
                 let sent = await reads.sent
                 guard missed?.project == miss.key, missed?.number == number, storedPin == saved, sent == expected else {
                     // Report every mismatch, without logging ticket keys or tracker names.
@@ -1758,7 +1882,8 @@ enum LookupSourceLifecyclePolicy {
                         "expected request seen \(sent.dropFirst(before.count).contains(request))",
                         "visible \(visible)",
                         "focused \(focused)",
-                        "pending choice \(choosing)"
+                        "pending choice \(choosing)",
+                        traceDetails
                     ].joined(separator: ", ")
                     return ["missing project detour \(number) failed (\(detail))"]
                 }
@@ -1792,7 +1917,9 @@ enum LookupSourceLifecyclePolicy {
         print("Project arrows and suggestions asked before switching the same ticket to a new tracker")
         print("Unrelated project guesses waited for Return and a transposition applied after 320 ms")
         print("Project preview refresh: 8 changed or missing routes, zero automatic reads, stable 320 ms pause")
-        return await coordinator.checkRenamedProjects(near: center) { await reads.sent }
+        let renamed = await coordinator.checkRenamedProjects(near: center) { await reads.sent }
+        guard renamed.isEmpty else { return renamed }
+        return await coordinator.checkDetourTrace { await reads.sent }
     }
 
     private func checkRenamedProjects(near center: CGPoint, history: () async -> [CandidateSpec]) async -> [String] {
@@ -3601,6 +3728,9 @@ enum LookupSourceLifecyclePolicy {
                     invalidateDestination(project: project, number: number)
                     return
                 }
+#if DEBUG
+                if detourTrace?.generation == generation { detourTrace?.requested = true }
+#endif
                 let (line, problem) = await resolver.resolveManual(spec, retryMiss: retry, access: access)
                 guard acceptManualReply(generation) else { return }
                 previewedNumber = nil
@@ -3662,6 +3792,9 @@ enum LookupSourceLifecyclePolicy {
         overlay.discardTrackerChoice()
         overlay.clearRetry()
         editTask?.cancel(); editTask = nil; editState.clear()
+#if DEBUG
+        detourTrace?.recordCancellation(.reset)
+#endif
         if overlay.hasGitHubDraft { overlay.setInput(nil) }
         activity.cancelEntry(returningTo: overlay.selectedLine)
     }
