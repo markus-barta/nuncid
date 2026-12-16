@@ -905,7 +905,7 @@ private final class ExplorationMarkerView: NSView {
             // different repositories must never share a resolution job.
             let revision = reference.category == .issue ? TrackerDirectory.shared.configuration.revision : nil
             var specs = reference.lookupSpecs
-            if specs.isEmpty, reference.category != .unknown, contextReads.count < 8 {
+            if reference.spec == nil, reference.category != .unknown, contextReads.count < 8 {
                 let ownerID = ScreenContextGeometry.owner(of: anchor.bounds, windows: windows)
                 let owner = ownerID.flatMap { id in windows.first { $0.id == id } }
                 let contextKey: String
@@ -930,20 +930,17 @@ private final class ExplorationMarkerView: NSView {
             var mention = GitHubMention(reference)
             let change = mention?.merge(previous: overlap.flatMap { occurrences[$0].mention }) ?? .ordinary
             var confirmation = reference.gitHubConfirmation.flatMap(GitHubHostConfirmation.init)
+            confirmation?.inferredRepository = true
             var reason = reference.reason
             switch change {
             case .keep: continue
-            case .review(let target):
-                specs = []
-                confirmation = GitHubHostConfirmation(target)
-                confirmation?.conflictingRepository = true
             case .withhold:
                 specs = []
                 confirmation = nil
                 reason = "Repository unclear"
-            case .ordinary, .confirmHost: break
+            case .ordinary, .preferRepository: break
             }
-            let id = confirmation.map { ($0.conflictingRepository ? "check-repo:" : "confirm:") + $0.spec.cacheKey }
+            let id = confirmation.map { "check-repo:" + $0.spec.cacheKey }
                 ?? ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor, explicitIssue: link)
             // A dispute can reuse the previous job's slot if this was its last marker.
             let newJob = jobs[id] == nil
@@ -1678,8 +1675,7 @@ private final class ExplorationMarkerView: NSView {
             session.promoted = prior
             publish(label, repo: reverse ? nil : repo, confidence: score)
             guard let id = session.selected, let job = session.jobs[id], session.occurrences.first?.jobID == id else { return false }
-            if agrees { return id == prior && job.specs == [expected] && job.confirmation == nil }
-            return id != prior && job.specs.isEmpty && job.confirmation?.spec == expected && job.confirmation?.conflictingRepository == true
+            return (id == prior) == (agrees || reverse) && job.specs.isEmpty && job.confirmation?.spec == expected && job.confirmation?.inferredRepository == true
         }
         for label in ["Deployment PR #722", "gh pr view 722", "gh pr merge 722 --squash", "gh pr checks 722",
                       "gh pr diff 722", "gh run view 722"] {
@@ -1717,20 +1713,20 @@ private final class ExplorationMarkerView: NSView {
             let complete = [partial[0].text.hasPrefix("gh") ? command : label, url]
             clear()
             publishRows(partial)
-            guard current()?.specs.isEmpty == true else { return ["partial scope \(index) launched a read"] }
+            guard current()?.specs.isEmpty == true, current()?.confirmation == nil else { return ["partial scope \(index) launched a read"] }
             publishRows(complete)
-            guard current()?.specs == [linked] else { return ["partial scope \(index) blocked a full read"] }
+            guard current()?.specs.isEmpty == true, current()?.confirmation?.spec == linked else { return ["partial scope \(index) blocked a complete suggestion"] }
             for verified in [false, true] {
                 clear()
                 publishRows(complete)
-                if verified { session.jobs[linked.cacheKey]?.outcome = .matched }
+                if verified, let id = current()?.id { session.jobs[id]?.outcome = .matched }
                 publishRows(partial)
-                guard current()?.specs == [linked] else { return ["partial scope \(index) displaced a repository"] }
+                guard current()?.specs.isEmpty == true, current()?.confirmation?.spec == linked else { return ["partial scope \(index) displaced a repository"] }
             }
             clear()
             publish()
             publishRows(partial)
-            guard current()?.specs.isEmpty == true else { return ["partial scope \(index) retained a hint"] }
+            guard current()?.specs.isEmpty == true, current()?.confirmation == nil else { return ["partial scope \(index) retained a hint"] }
             publishRows(complete)
             publishRows(partial)
             guard current()?.confirmation?.spec == linked, current()?.specs.isEmpty == true else {
@@ -1751,7 +1747,7 @@ private final class ExplorationMarkerView: NSView {
         func checkHost(_ narrow: [OCRContextFragment], _ wide: [OCRContextFragment], reverse: Bool, verified: Bool) -> Bool {
             clear()
             publishRows(reverse ? wide : narrow)
-            guard let prior = current(), prior.specs.isEmpty == reverse else { return false }
+            guard let prior = current(), prior.specs.isEmpty, (prior.confirmation == nil) == reverse else { return false }
             session.selected = prior.id
             session.selectedBounds = bounds
             if verified, !reverse { session.jobs[prior.id]?.outcome = .matched }
@@ -1768,19 +1764,19 @@ private final class ExplorationMarkerView: NSView {
                       reverse: Bool, verified: Bool) -> Bool {
             clear()
             publishRows(reverse ? full : crop)
-            guard let first = current(), first.specs == (reverse ? [expected] : []) else { return false }
+            guard let first = current(), first.specs.isEmpty, first.confirmation?.spec == (reverse ? expected : nil) else { return false }
             if reverse, verified { session.jobs[first.id]?.outcome = .matched }
             publishRows(reverse ? crop : full)
-            guard let resolved = current(), resolved.specs == [expected] else { return false }
+            guard let resolved = current(), resolved.specs.isEmpty, resolved.confirmation?.spec == expected else { return false }
             if verified { session.jobs[resolved.id]?.outcome = .matched }
             publishRows(crop)
-            return current()?.id == resolved.id && current()?.specs == [expected]
+            return current()?.id == resolved.id && current()?.specs.isEmpty == true && current()?.confirmation?.spec == expected
         }
         func checkMissing(_ crop: [OCRContextFragment], _ unscoped: [OCRContextFragment],
                           _ full: [OCRContextFragment], _ expected: CandidateSpec, reverse: Bool, verified: Bool) -> Bool {
             clear()
             publishRows(reverse ? unscoped : crop)
-            guard let prior = current(), prior.specs == (reverse ? [expected] : []) else { return false }
+            guard let prior = current(), prior.specs.isEmpty, prior.confirmation?.spec == (reverse ? expected : nil) else { return false }
             if reverse, verified { session.jobs[prior.id]?.outcome = .matched }
             publishRows(reverse ? crop : unscoped)
             publishRows(unscoped)
@@ -1788,9 +1784,9 @@ private final class ExplorationMarkerView: NSView {
             session.pump()
             session.automaticEnabled = false
             guard let offered = current(), offered.specs.isEmpty, offered.confirmation?.spec == expected,
-                  offered.confirmation?.conflictingRepository == true, session.workers.isEmpty else { return false }
+                  offered.confirmation?.inferredRepository == true, session.workers.isEmpty else { return false }
             publishRows(full)
-            return current()?.specs == [expected]
+            return current()?.specs.isEmpty == true && current()?.confirmation?.spec == expected
         }
         // A clipped flag is stronger evidence than an unrelated partial URL.
         // Even a matching prefix may name another repository or host.
@@ -1810,7 +1806,7 @@ private final class ExplorationMarkerView: NSView {
                 clear()
                 publish()
                 publishRows(crop)
-                guard current()?.specs.isEmpty == true else { return ["clipped repository retained a hint"] }
+                guard current()?.specs.isEmpty == true, current()?.confirmation == nil else { return ["clipped repository retained a hint"] }
                 publishRows([command, url])
                 publishRows(crop)
                 guard current()?.confirmation?.spec == linked, current()?.specs.isEmpty == true else {
@@ -1818,6 +1814,53 @@ private final class ExplorationMarkerView: NSView {
                 }
             }
         }
+        // The command parser need not recognize every flag, wrap, or
+        // cropped continuation to keep an inferred destination inert.
+        var inferenceChecks = 0
+        for verb in ["pr view", "pr checks", "pr diff", "pr merge", "run view"] {
+            let prefix = "gh " + verb + " 722"
+            let path = verb == "run view" ? "actions/runs" : "pull"
+            let link = row("https://github.com/example/app/\(path)/722", 6)
+            let first = prefix + " --repo github.com/example/app"
+            for value in ["github.example/team/private", "github.com/example/other"] {
+                let flag = "--repo " + value
+                let alternatives = [
+                    [row(prefix + " \\"), row("--json state \\", 1), row(flag, 2)],
+                    [row(prefix), row("--watch " + flag, 1)],
+                    [row(prefix + " --json"), row("state " + flag, 1)],
+                    [row(first), row(flag, 1)],
+                    [row(first + "\n" + flag)],
+                    [row(first), row(flag, 1, end: true)],
+                    [row(prefix), row("PAI-1056", 1)],
+                ]
+                for (i, alternative) in alternatives.enumerated() {
+                    let wide = alternative + [link]
+                    let narrow = [row(prefix), link]
+                    for reverse in [false, true] {
+                        for verified in [false, true] {
+                            clear()
+                            for (step, rows) in (reverse ? [wide, narrow] : [narrow, wide]).enumerated() {
+                                publishRows(rows)
+                                guard let job = current(), job.specs.isEmpty,
+                                      job.confirmation?.inferredRepository != false else {
+                                    return ["inferred GitHub read for \(verb), layout \(i), step \(step)"]
+                                }
+                                if rows[0].text == prefix, rows.count == 2, step == 0,
+                                   job.confirmation?.spec == nil { return ["missed repository choice"] }
+                                if step == 0, verified { session.jobs[job.id]?.outcome = .matched }
+                                session.automaticEnabled = true
+                                session.pump()
+                                session.automaticEnabled = false
+                                guard session.workers.isEmpty else { return ["inferred GitHub worker started"] }
+                            }
+                            inferenceChecks += 1
+                        }
+                    }
+                }
+            }
+        }
+        guard await fixture.calls == 0 else { return ["inferred GitHub read bypassed confirmation"] }
+        print("Inferred GitHub targets started zero automatic reads in \(inferenceChecks) overlapping pairs")
         var optionChecks = 0, repeatedChecks = 0
         var hostChecks = 0, quoteChecks = 0, neighborChecks = 0, missingChecks = 0
         for command in commands {
@@ -1949,7 +1992,7 @@ private final class ExplorationMarkerView: NSView {
                             let full = [row(prefix + "app" + quote, score: reverse ? 0.9 : score)]
                             for verified in [false, true] {
                                 guard recovers(crop, full, expected, reverse: reverse, verified: verified) else {
-                                    return ["quoted crop prevented public lookup"]
+                                    return ["quoted crop prevented repository confirmation"]
                                 }
                                 quoteChecks += 1
                             }
@@ -1963,8 +2006,14 @@ private final class ExplorationMarkerView: NSView {
         clear()
         publishRows([row(commands[0], end: true), url])
         let old = TicketLine(key: "PR #722", state: "open", title: "Synthetic", source: "gh")
-        session.jobs[linked.cacheKey]?.lines = [old]
-        session.jobs[linked.cacheKey]?.outcome = .matched
+        guard let suggestion = current(), suggestion.specs.isEmpty, suggestion.confirmation?.spec == linked else {
+            return ["initial command bypassed repository confirmation"]
+        }
+        // Simulate an existing result in the job slot. The suggestion itself
+        // must never start this lookup.
+        session.jobs[suggestion.id] = ExplorationJob(id: suggestion.id, literal: "722", specs: [linked],
+                                                      contextReason: "Fixture", category: .pullRequest,
+                                                      outcome: .matched, lines: [old])
         guard let completed = current(), completed.lines == [old] else { return ["missing prior public result"] }
         session.select(completed.id, retry: false, near: center)
         guard overlay.selectedLine?.key == old.key else { return ["missing public card"] }

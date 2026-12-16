@@ -1112,7 +1112,7 @@ private struct LookupAction {
             case .chooseTracker: return "No tracker selected"
             case let .retry(problem): return problem?.heading ?? "No verified match"
             case let .confirmHost(choice):
-                return choice.conflictingRepository ? "\(choice.reference) · Check repository" : "\(choice.reference) · No host specified"
+                return choice.inferredRepository ? "\(choice.reference) · Check repository" : "\(choice.reference) · No host specified"
             }
         }
 
@@ -1149,8 +1149,8 @@ private struct LookupAction {
     var reviewRequest: SettingsConfirmation {
         if let choice = confirmation {
             return SettingsConfirmation(title: "Look up \(choice.reference) on github.com?",
-                message: choice.conflictingRepository
-                    ? "The project and repository disagree. Check the destination before continuing."
+                message: choice.inferredRepository
+                    ? "Check the repository and number before continuing."
                     : "No host was specified. Check the full destination before continuing.",
                 action: kind.label, destructive: false)
         }

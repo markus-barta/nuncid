@@ -288,7 +288,6 @@ enum ScreenReferenceClassifier {
         let tokens = Dictionary(grouping: TokenParser.parse(bounded), by: \.fragmentIndex)
         var result: [ClassifiedScreenReference] = []
         var explicitRepos: [WindowScope: Set<String>] = [:]
-        var publicRepos: [WindowScope: Set<String>] = [:]
         var visibleCount = 0
         for index in candidates {
             let fragment = fragments[index]
@@ -337,11 +336,10 @@ enum ScreenReferenceClassifier {
                 }
                 result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason, hasExplicitURL: hasExplicitURL, projectInferred: projectInferred, withheldScope: withheldScope, contextGroup: fragment.contextGroup))
             }
-            func remember(_ category: ScreenReferenceCategory, _ number: Int, _ repo: String, explicitHost: Bool) {
+            func remember(_ category: ScreenReferenceCategory, _ number: Int, _ repo: String) {
                 guard let group = fragment.contextGroup, number > 0 else { return }
                 let key = WindowScope(group: group, category: category, number: number)
                 explicitRepos[key, default: []].insert(repo)
-                if explicitHost { publicRepos[key, default: []].insert(repo) }
             }
             func resolve(_ range: NSRange, category: ScreenReferenceCategory, number: Int, scopes: [String], invalid: Bool, reason: String, projectInferred: Bool = false, hasExplicitURL: Bool = false, explicitHost: Bool = false) {
                 let unique = Set(scopes)
@@ -357,9 +355,9 @@ enum ScreenReferenceClassifier {
                 } else { spec = nil }
                 let decision: ScreenReferenceDecision
                 if let spec {
-                    // Built-in project mappings name github.com. A bare repository
-                    // flag or slug alone does not establish a GitHub host.
-                    decision = category == .issue || hasExplicitURL || projectInferred || explicitHost
+                    // Only the link surrounding this number can authorize a
+                    // screen PR/run read. Keep intentional input independent.
+                    decision = category == .issue || hasExplicitURL || (pasted && (projectInferred || explicitHost))
                         ? .lookup(spec) : .confirmGitHub(spec)
                 } else { decision = number <= 0 ? .ignore : .unresolved }
                 append(range, kind: .bareNumber(number), category: category,
@@ -389,7 +387,7 @@ enum ScreenReferenceClassifier {
                 guard let number = Int(ns.substring(with: numberRange)) else { continue }
                 let repo = repository(ns.substring(with: match.range(at: 1)), pasted: pasted)
                 let category: ScreenReferenceCategory = ns.substring(with: match.range(at: 2)).lowercased() == "pull" ? .pullRequest : .workflowRun
-                if let repo { remember(category, number, repo, explicitHost: true) }
+                if let repo { remember(category, number, repo) }
                 resolve(numberRange, category: category, number: number, scopes: repo.map { [$0] } ?? [], invalid: repo == nil, reason: "Explicit GitHub reference URL", hasExplicitURL: true)
             }
             lazy var inferred = repositoryScopes(in: neighbors, keys: keys)
@@ -418,7 +416,7 @@ enum ScreenReferenceClassifier {
                 // first flag to another mention in the same window.
                 let invalid = foreignHost || missingRepository || command.invalidScope
                 if !invalid {
-                    for repo in Set(command.scope) { remember(command.category, number, repo, explicitHost: command.explicitHost) }
+                    for repo in Set(command.scope) { remember(command.category, number, repo) }
                 }
                 let position = result.count
                 resolve(command.number.range, category: command.category, number: number,
@@ -558,12 +556,10 @@ enum ScreenReferenceClassifier {
             guard let repo = repos.first else { continue }
             let spec: CandidateSpec = reference.category == .workflowRun ? .workflowRun(id: number, repo: repo) : .pullRequest(number: number, repo: repo)
             let current = repository(of: reference.spec)
-            let publicHost = publicRepos[key]?.contains(repo) == true
-            if current == repo {
-                guard publicHost, reference.gitHubConfirmation != nil else { continue }
-            } else if current != nil && !reference.projectInferred { continue }
-            let decision: ScreenReferenceDecision = publicHost ? .lookup(spec) : .confirmGitHub(spec)
-            result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: decision, reason: "Unique \(reference.category == .pullRequest ? "pull request" : "workflow run") in this window", contextGroup: group, hasRepositoryFlag: reference.hasRepositoryFlag)
+            // The neighboring link or flag may suggest a destination.
+            // It cannot authorize this label, even when both targets agree.
+            guard current == nil || reference.projectInferred else { continue }
+            result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .confirmGitHub(spec), reason: "Unique \(reference.category == .pullRequest ? "pull request" : "workflow run") in this window", contextGroup: group, hasRepositoryFlag: reference.hasRepositoryFlag)
         }
         // Numeric clutter must not consume the discovery budget before later
         // real references. Retain only as many ignored diagnostics as fit.
@@ -612,7 +608,7 @@ enum ScreenReferenceClassifier {
         return valuedOptions.contains(name) ? (nil, i + 1) : nil
     }
 
-    /// A continuation can veto an automatic lookup, never authorize one.
+    /// A continuation can veto a suggestion, never authorize a lookup.
     /// Stop at prose, a bullet, another command or a command separator.
     private static func continuationWarning(_ parts: [Word], from start: Int,
                                             clippedEdge: Int?) -> ClassifiedScreenReference.WithheldScope? {

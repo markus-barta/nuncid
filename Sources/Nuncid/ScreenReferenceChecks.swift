@@ -130,7 +130,7 @@ enum ScreenReferenceChecks {
         func check(_ input: [OCRContextFragment], inherits: Bool, _ name: String) {
             let hits = ScreenReferenceClassifier.classify(.init(fragments: input)).filter(\.isVisibleCandidate)
             guard hits.count >= 2, hits.count <= 512,
-                  hits[0].token.fragmentIndex == 0, hits[0].decision == (inherits ? .lookup(target) : .unresolved),
+                  hits[0].token.fragmentIndex == 0, hits[0].decision == (inherits ? .confirmGitHub(target) : .unresolved),
                   hits[1].hasExplicitURL, hits[1].lookupSpecs == [target] else { failures.append(name); return }
         }
         let full = start + (2..<256).map { row("notes", $0, group: 2) }
@@ -192,7 +192,6 @@ enum ScreenReferenceChecks {
         for label in labels {
             let run = label.hasPrefix("gh run")
             let path = run ? "actions/runs" : "pull"
-            let target: CandidateSpec = run ? .workflowRun(id: 722, repo: "example/app") : .pullRequest(number: 722, repo: "example/app")
             let url = "https://github.com/example/app/\(path)/722"
             let first = row(url, 6)
             let other = row("https://github.com/inspr-at/paimos/\(path)/722", 8)
@@ -202,11 +201,11 @@ enum ScreenReferenceChecks {
                 return refs.first(where: { $0.isVisibleCandidate && $0.token.fragmentIndex == 0 }).flatMap(GitHubMention.init)
             }
             guard let hint = mention([]), let wider = mention([first]) else { return ["missing repository fixture"] }
-            for (one, two) in [(hint, wider), (wider, hint)] {
+            for (one, two, change) in [(hint, wider, GitHubMention.Change.preferRepository), (wider, hint, .keep)] {
                 var current = two
-                guard current.merge(previous: one) == .review(target) else { return ["repository conflict accepted"] }
+                guard current.merge(previous: one) == change else { return ["repository conflict accepted"] }
                 var again = hint
-                guard again.merge(previous: current) == .keep else { return ["a hint bypassed repository review"] }
+                guard again.merge(previous: change == .keep ? one : current) == .keep else { return ["a hint bypassed repository review"] }
             }
             if label.hasPrefix("gh ") {
                 func command(_ suffix: String) -> GitHubMention? {
@@ -220,25 +219,26 @@ enum ScreenReferenceChecks {
                     var complete = flag, cropped = partial
                     guard complete.merge(previous: partial) == .ordinary,
                           cropped.merge(previous: flag) == .keep else { return ["cropped flag displaced a complete one"] }
-                    for (one, two) in [(flag, hint), (hint, flag)] {
+                    for (one, two, change) in [(flag, hint, GitHubMention.Change.keep), (hint, flag, .preferRepository)] {
                         var current = two
-                        guard current.merge(previous: one) == .review(target) else { return ["flag conflict ignored"] }
+                        guard current.merge(previous: one) == change else { return ["flag conflict ignored"] }
                         let hash = ScreenReferenceClassifier.classify(.init(fragments: [row("#722", 0)]))
-                        guard var bare = hash.first.flatMap(GitHubMention.init), bare.merge(previous: current) == .keep else {
+                        guard var bare = hash.first.flatMap(GitHubMention.init), bare.merge(previous: change == .keep ? one : current) == .keep else {
                             return ["a bare number erased a pending repository choice"]
                         }
                     }
                 }
             }
             for rows in [[other], [row(url, 6, 2)], [row(url + "0", 6)]] {
-                guard var current = mention(rows), current.merge(previous: hint) == .ordinary else {
+                let expected: GitHubMention.Change = rows[0].lineIndex == 8 ? .preferRepository : .ordinary
+                guard var current = mention(rows), current.merge(previous: hint) == expected else {
                     return ["a compatible or unrelated link caused a repository conflict"]
                 }
             }
             let bareFlag = row("gh \(run ? "run" : "pr") view 722 --repo inspr-at/paimos", 7)
             let refs = ScreenReferenceClassifier.classify(.init(fragments: [row(label, 0), bareFlag]))
             guard var unconfirmed = refs.first(where: { $0.token.fragmentIndex == 0 }).flatMap(GitHubMention.init),
-                  unconfirmed.merge(previous: hint) == .confirmHost else { return ["project bypassed a missing host"] }
+                  unconfirmed.merge(previous: hint) == .preferRepository else { return ["project bypassed a missing host"] }
             var again = hint
             guard again.merge(previous: unconfirmed) == .keep else { return ["host choice lost on another read"] }
             for rows in [[first, other], [first, row(String(repeating: " ", count: 2049) + url, 8)]] {
@@ -545,8 +545,9 @@ enum ScreenReferenceChecks {
             check(paste(command) == .confirmGitHub(spec) && unresolved.flatMap(\.lookupSpecs).isEmpty &&
                   unresolved.compactMap(\.gitHubConfirmation) == [spec], "bare gh repository needs the exact host decision")
             let qualified = command.replacingOccurrences(of: "example/project", with: "github.com/example/project")
-            check(paste(qualified) == .github(spec) && classify(qualified).flatMap(\.lookupSpecs) == [spec],
-                  "explicit github.com scope authorizes one read")
+            check(paste(qualified) == .github(spec) && classify(qualified).flatMap(\.lookupSpecs).isEmpty &&
+                  classify(qualified).compactMap(\.gitHubConfirmation) == [spec],
+                  "only an intentional github.com command authorizes a read")
             for host in ["git.example", "github.com.example", "github.coℳ", "github.com:443"] {
                 let foreign = command.replacingOccurrences(of: "example/project", with: host + "/example/project")
                 check(classify(foreign).compactMap(\.spec).isEmpty, "foreign host cannot authorize a screen lookup")
@@ -564,8 +565,8 @@ enum ScreenReferenceChecks {
         for pieces in [labels, Array(labels.reversed())] {
             let input = OCRContextInput(lines: [knownSlug, pieces.joined(separator: gap)])
             let refs = ScreenReferenceClassifier.classify(input)
-            check(refs.flatMap(\.lookupSpecs) == [knownPull]
-                  && refs.compactMap(\.gitHubConfirmation) == [.pullRequest(number: 8, repo: knownSlug)]
+            check(refs.flatMap(\.lookupSpecs).isEmpty
+                  && Set(refs.compactMap(\.gitHubConfirmation)) == [knownPull, .pullRequest(number: 8, repo: knownSlug)]
                   && refs.contains { $0.token.raw == "9" && $0.scopeWithheld && $0.spec == nil },
                   "a local host or conflict cannot affect another label sharing a neighbor")
         }
@@ -583,14 +584,15 @@ enum ScreenReferenceChecks {
               "enclosed and bare copies must use their own ranges and retain host confirmation")
         check(classify("PR 7 " + knownSlug + " src/App.swift inspr-at/paimos").compactMap(\.spec).isEmpty,
               "another repository after an unrelated path still conflicts")
-        check(classify("NUNCID PR 7").flatMap(\.lookupSpecs) == [knownPull], "built-in project retains its public mapping")
+        check(classify("NUNCID PR 7").compactMap(\.gitHubConfirmation) == [knownPull], "built-in project offers a repository choice")
         let bare = fragment("gh pr view 7 --repo example/project", 0, 0.1, 0.2, 0.5)
         let publicURL = "https://github.com/example/project/pull/7"
         for group in [1, 2] {
             let evidence = fragment(publicURL, 1, 0.1, 0.8, 0.6, group: group)
             let refs = ScreenReferenceClassifier.classify(.init(fragments: [bare, evidence]))
-            check(refs.flatMap(\.lookupSpecs) == Array(repeating: pullSpec, count: group == 1 ? 2 : 1)
-                  && refs.compactMap(\.gitHubConfirmation).count == group - 1, "GitHub host evidence crossed a window")
+            check(refs.flatMap(\.lookupSpecs) == [pullSpec] && refs.compactMap(\.gitHubConfirmation) == [pullSpec]
+                  && refs.first(where: { !$0.lookupSpecs.isEmpty })?.hasExplicitURL == true,
+                  "GitHub link authorized a separate command")
         }
         let target = fragment("PR42", 0, 0.1, 0.6, 0.1)
         let near = fragment("--repo example/project", 1, 0.1, 0.66, 0.3)

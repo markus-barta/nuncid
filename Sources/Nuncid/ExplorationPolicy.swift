@@ -168,13 +168,9 @@ struct GitHubMention {
     private let number: Int
     private enum Evidence {
         case missing, partial(CandidateSpec?), ambiguous
-        case project(CandidateSpec), repository(CandidateSpec, needsHost: Bool), review(CandidateSpec)
-        // A window link offered for a command whose --repo value is still missing.
-        case proposed(CandidateSpec)
+        case project(CandidateSpec), repository(CandidateSpec)
     }
     private var evidence: Evidence
-    private let explicitFlag: Bool
-    private var missingFlagValue: Bool
 
     init?(_ reference: ClassifiedScreenReference) {
         guard reference.category != .issue, let group = reference.contextGroup,
@@ -185,48 +181,28 @@ struct GitHubMention {
         }
         window = group
         category = reference.category
-        explicitFlag = reference.hasRepositoryFlag
-        missingFlagValue = reference.withheldScope == .missingFlagValue
         if reference.withheldScope == .conflict { evidence = .ambiguous }
         else if reference.scopeWithheld { evidence = .partial(nil) }
         else if let spec = reference.spec {
-            evidence = reference.projectInferred ? .project(spec) : .repository(spec, needsHost: reference.gitHubConfirmation != nil)
+            evidence = reference.projectInferred ? .project(spec) : .repository(spec)
         } else { evidence = .missing }
     }
 
-    enum Change: Equatable { case ordinary, keep, confirmHost, review(CandidateSpec), withhold }
+    enum Change: Equatable { case ordinary, keep, preferRepository, withhold }
 
-    /// The caller has already checked that the boxes overlap. A successful
-    /// read proves that a number exists in a repo, not that it belongs here.
+    /// The caller has already checked that the boxes overlap. A stronger
+    /// suggestion replaces a hint even at lower confidence. Neither can
+    /// authorize a lookup. Conflicting repositories retire the suggestion.
     mutating func merge(previous: GitHubMention?) -> Change {
         guard let old = previous, old.window == window, old.number == number else { return .ordinary }
-        // Losing the PR label on a later crop cannot undo a pending choice.
         if category == .unknown, old.category != .unknown { return .keep }
         guard old.category == category, category != .unknown else { return .ordinary }
         switch (old.evidence, evidence) {
         case (.ambiguous, _): return .keep
         case (_, .ambiguous): return .withhold
-        // A line below --repo could be a wrapped value or command output.
-        // A link elsewhere may be offered, but only the command's own
-        // complete flag can settle the missing value without a choice.
-        case let (.proposed(repo), .repository(next, needsHost)):
-            guard next == repo else { evidence = .ambiguous; return .withhold }
-            guard explicitFlag else { return .keep }
-            return needsHost ? .confirmHost : .ordinary
-        case let (.proposed(repo), .project(hint)) where repo != hint:
-            evidence = .review(repo)
-            return .review(repo)
-        case (.proposed, _): return .keep
-        case let (.repository(repo, _), .partial) where missingFlagValue && !old.explicitFlag:
-            evidence = .proposed(repo)
-            return .review(repo)
-        case let (.partial(hint), .partial) where missingFlagValue && !old.missingFlagValue:
-            evidence = .partial(hint)
-            return .withhold
-        // Other crops don't contradict a complete destination.
-        case (.repository, .partial), (.review, .partial), (.partial, .partial): return .keep
+        case (.repository, .partial), (.partial, .partial), (_, .missing),
+             (.repository, .project): return .keep
         case let (.project(hint), .partial), let (.partial(nil), .project(hint)):
-            missingFlagValue = missingFlagValue || old.missingFlagValue
             evidence = .partial(hint)
             return .withhold
         case let (.partial(prior?), .project(hint)):
@@ -234,29 +210,8 @@ struct GitHubMention {
             evidence = .ambiguous
             return .withhold
         case (.missing, .partial): return .withhold
-        case let (.partial(hint?), .repository(repo, _)) where hint != repo:
-            evidence = .review(repo)
-            return .review(repo)
-        case let (.partial, .repository(repo, _)) where old.missingFlagValue && !explicitFlag:
-            evidence = .proposed(repo)
-            return .review(repo)
-        case let (.review(target), .repository(next, _)) where target != next:
-            evidence = .ambiguous
-            return .withhold
-        case (.review, _), (_, .missing): return .keep
-        case let (.project(hint), .repository(repo, needsHost)),
-             let (.repository(repo, needsHost), .project(hint)):
-            if hint != repo {
-                evidence = .review(repo)
-                return .review(repo)
-            }
-            // A project hint cannot supply the host missing from a slug.
-            if needsHost {
-                if case .project = evidence { return .keep }
-                return .confirmHost
-            }
-            return .ordinary
-        case let (.repository(a, _), .repository(b, _)) where a != b,
+        case (.project, .repository): return .preferRepository
+        case let (.repository(a), .repository(b)) where a != b,
              let (.project(a), .project(b)) where a != b:
             evidence = .ambiguous
             return .withhold
