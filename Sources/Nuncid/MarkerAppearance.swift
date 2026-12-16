@@ -13,10 +13,12 @@ enum MarkerVisualState: String, CaseIterable, Identifiable {
         case .matched: return "Matched"
         }
     }
-    var explanation: String {
+    func explanation(browseResults: Bool) -> String {
         switch self {
         case .unchecked: return "Not checked yet or still checking."
-        case .missed: return "No Paimos or GitHub match was verified. Option + scroll can retry."
+        case .missed:
+            let message = "No Paimos or GitHub match was verified."
+            return browseResults ? message + " Option + scroll can retry." : message
         case .matched: return "A Paimos or GitHub ticket was verified."
         }
     }
@@ -195,6 +197,7 @@ struct MarkerAppearancePreview: NSViewRepresentable {
 
 struct MarkerAppearanceEditor: View {
     @Binding var preferences: MarkerAppearancePreferences
+    let browseResults: Bool
     @State private var selection: MarkerVisualState = .unchecked
 
     var body: some View {
@@ -202,7 +205,7 @@ struct MarkerAppearanceEditor: View {
             Picker("Detection state", selection: $selection) {
                 ForEach(MarkerVisualState.allCases) { state in Text(state.title).tag(state) }
             }.pickerStyle(.segmented)
-            Text(selection.explanation).font(.callout).settingsInstruction()
+            Text(selection.explanation(browseResults: browseResults)).font(.callout).settingsInstruction()
             HStack(spacing: 12) {
                 VStack {
                     MarkerAppearancePreview(state: selection, style: preferences[selection]).frame(height: 55)

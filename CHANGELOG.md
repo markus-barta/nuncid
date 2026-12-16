@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [261216115458.0.0] - 2026-12-16
+
+- Find likely ticket keys faster in dense text. Nuncid skips distant rows before comparing their characters (NUNCID-320).
+- Keep project suggestions in profile order when one tracker cannot refresh. Tied matches and the arrow keys stay in the same order (NUNCID-309).
+- Use the available width on short Single ticket cards. At high zoom, remove unused height when a display limits the width. Keep controls steady as titles wrap (NUNCID-318, NUNCID-319).
+- If every lookup for a screen reference confirms that the same local command is missing, show its name and how to retry. Partial results keep the usual message (NUNCID-311).
+
+## [261216091922.0.0] - 2026-12-16
+
+- Focus on one ticket with its key, source, status and title. Single ticket hides neighboring IDs and scores and turns off wheel navigation. Choose Browse in Settings → Pinned Card to bring them back. Upgrades keep Browse if you customized your wheel modifier or neighbor count (NUNCID-313).
+- Point anywhere on a long ticket key, even at the last digit. Text under the pointer takes priority over the margin of a nearby result (NUNCID-314).
+- Keep exact project keys ahead of longer matches. If a project disappears, adding a space to its key still requires Return before switching projects. Check the workspace before looking up a saved ticket when its old project name now points elsewhere (NUNCID-306, NUNCID-307, NUNCID-317).
+- Skip repeated marker updates when nothing has moved and find exact matches faster in large project lists (NUNCID-297, NUNCID-308).
+- Drag a small card by its header without catching a control (NUNCID-296).
+- If saved tracker settings are unreadable, keep those trackers off until you repair the settings. Improve test diagnostics for a saved ticket after a missed lookup (NUNCID-301, NUNCID-305).
+
 ## [261215201122.0.0] - 2026-12-15
 
 - When a project changes hands, pinned cards now ask before looking up a saved ticket in a different workspace. Older pins may need one confirmation after updating (NUNCID-293, NUNCID-298).

@@ -247,8 +247,19 @@ enum ScreenReferenceClassifier {
     }
 
     private static func classify(_ input: OCRContextInput, pasted: Bool) -> [ClassifiedScreenReference] {
+        // A missing row can hide a second repository for the very same number.
+        // Look only at window IDs beyond the text budget, and bound that work too.
+        let overflow = input.fragments.dropFirst(maximumFragments)
+        let unknownWindows = overflow.count > maximumFragments
+        var incomplete = Set<Int>()
+        if !unknownWindows {
+            for fragment in overflow {
+                if let group = fragment.contextGroup { incomplete.insert(group) }
+            }
+        }
         let fragments = Array(input.fragments.prefix(maximumFragments)).map { fragment in
             guard (fragment.text as NSString).length > maximumCharactersPerFragment else { return fragment }
+            if let group = fragment.contextGroup { incomplete.insert(group) }
             return OCRContextFragment(text: "", lineIndex: fragment.lineIndex, order: fragment.order,
                 confidence: fragment.confidence, region: fragment.region, contextGroup: fragment.contextGroup,
                 startClipped: fragment.startClipped, endClipped: fragment.endClipped)
@@ -264,6 +275,7 @@ enum ScreenReferenceClassifier {
         var result: [ClassifiedScreenReference] = []
         var explicitRepos: [WindowScope: Set<String>] = [:]
         var publicRepos: [WindowScope: Set<String>] = [:]
+        var scopedCommands = Set<Int>()
         var visibleCount = 0
         for index in candidates {
             let fragment = fragments[index]
@@ -373,12 +385,14 @@ enum ScreenReferenceClassifier {
                 if !command.invalidScope {
                     for repo in Set(command.scope) { remember(command.category, number, repo, explicitHost: command.explicitHost) }
                 }
+                let position = result.count
                 resolve(command.number.range, category: command.category, number: number,
                         scopes: inherited ? inferred.scopes : command.scope,
                         invalid: command.invalidScope || (command.scope.isEmpty && inferred.invalid),
                         reason: "Explicit gh \(command.category == .workflowRun ? "run" : "pr") \(command.verb) command",
                         projectInferred: inherited && inferred.projectOnly,
                         explicitHost: inherited ? inferred.explicitHost : command.explicitHost)
+                if !command.scope.isEmpty, result.count > position { scopedCommands.insert(position) }
             }
             // A known explicit issue key can contain a long number; numeric/hash
             // heuristics must not reinterpret that key. Paths/compound names still win.
@@ -461,7 +475,15 @@ enum ScreenReferenceClassifier {
                        decision: ambiguousHash ? .unresolved : .ignore,
                        reason: noise ?? (ambiguousHash ? "Reference type and scope needed" : "No local reference evidence"))
             }
-            if visibleCount >= maximumReferences { break }
+            if visibleCount >= maximumReferences {
+                // All explicit links and flags in this fragment have been read.
+                // Only remaining numeric rows can contain another mention.
+                for remaining in candidates.reversed() {
+                    guard remaining > index else { break }
+                    if let group = fragments[remaining].contextGroup { incomplete.insert(group) }
+                }
+                break
+            }
         }
         // A unique pull URL or --repo for this number anywhere in the same
         // window fills mentions the one-line neighborhood could not scope.
@@ -474,6 +496,15 @@ enum ScreenReferenceClassifier {
                   reference.category == .pullRequest || reference.category == .workflowRun,
                   let group = reference.contextGroup,
                   let number = mentionedNumber(reference) else { continue }
+            if unknownWindows || incomplete.contains(group) {
+                // Keep direct links and explicit --repo commands exactly as parsed.
+                // Never promote a host confirmation or fall back to a nearby hint.
+                if !reference.hasExplicitURL, !scopedCommands.contains(index), reference.spec != nil {
+                    result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category,
+                        decision: .unresolved, reason: "Incomplete window context", scopeWithheld: true, contextGroup: group)
+                }
+                continue
+            }
             let key = WindowScope(group: group, category: reference.category, number: number)
             guard let repos = explicitRepos[key], !repos.isEmpty else { continue }
             if repos.count > 1 {
@@ -789,7 +820,6 @@ enum ScreenReferenceClassifier {
         var above: (OCRContextFragment, Double)?
         var below: (OCRContextFragment, Double)?
         for (otherIndex, other) in fragments.enumerated() where otherIndex != index && other.contextGroup == target.contextGroup {
-            guard (other.text as NSString).length <= maximumCharactersPerFragment else { continue }
             guard let a = target.region, let b = other.region else {
                 if target.region == nil, other.region == nil, abs(other.lineIndex - target.lineIndex) == 1 {
                     if other.lineIndex < target.lineIndex { above = (other, 1) } else { below = (other, 1) }
@@ -799,11 +829,13 @@ enum ScreenReferenceClassifier {
             let h = max(a.height, b.height)
             guard h > 0 else { continue }
             let vertical = abs((a.y + a.height / 2) - (b.y + b.height / 2))
+            // Both neighbor rules exclude distant rows. Count graphemes only for rows in reach.
+            guard vertical <= h * 2.2 else { continue }
             let charWidth = max(a.width / Double(max(1, target.text.count)), b.width / Double(max(1, other.text.count)))
             let horizontal = max(0, max(a.x, b.x) - min(a.x + a.width, b.x + b.width))
             if vertical <= h * 0.4, horizontal <= min(0.04, charWidth * 3) { sameRow.append(other); continue }
             let overlap = min(a.x + a.width, b.x + b.width) - max(a.x, b.x)
-            guard vertical > h * 0.4, vertical <= h * 2.2,
+            guard vertical > h * 0.4,
                   abs(a.x - b.x) <= min(0.05, charWidth * 4),
                   overlap >= min(a.width, b.width) * 0.6 else { continue }
             if b.y > a.y, above == nil || vertical < above!.1 { above = (other, vertical) }

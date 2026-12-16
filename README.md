@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/screenshots/hero-261215201122.0.0.png" alt="Nuncid — point at a ticket and know what matters" width="100%">
+  <img src="docs/screenshots/hero-261216115458.0.0.png" alt="Nuncid — point at a ticket and know what matters" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/markus-barta/nuncid/releases/latest"><img src="https://img.shields.io/badge/release-261215201122.0.0-0A84FF?style=flat-square" alt="Latest release 261215201122.0.0"></a>
+  <a href="https://github.com/markus-barta/nuncid/releases/latest"><img src="https://img.shields.io/badge/release-261216115458.0.0-0A84FF?style=flat-square" alt="Latest release 261216115458.0.0"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-111827?style=flat-square&logo=apple" alt="macOS 13 or newer">
   <img src="https://img.shields.io/badge/Swift-5.10-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10">
   <img src="https://img.shields.io/badge/OCR-local-22C55E?style=flat-square" alt="Local OCR">
@@ -29,12 +29,12 @@
 Click Nuncid or use the activation shortcut to toggle **detection ON/OFF**. ON immediately opens an inspection window and keeps it visible. Apple Vision discovers ticket references progressively outward from the pointer, then scans the other awake displays one by one. Each display keeps its own markers. References to the same ticket share a lookup when they have the same destination. Nuncid checks nearby candidates first through your existing Paimos and GitHub sessions. Hovering prioritizes a pending ID and opens its cached card. Turning detection off stops scans and automatic ticket lookups. You can still look up a key by hand.
 
 <p align="center">
-  <img src="docs/screenshots/workflow-261215201122.0.0.png" alt="Nuncid keeps the current ticket fixed between previous and next results" width="100%">
+  <img src="docs/screenshots/workflow-261216115458.0.0.png" alt="Nuncid shows a single card for the ticket under the pointer" width="100%">
 </p>
 
-| Invoke anywhere | Keep context nearby | Navigate without friction |
-| --- | --- | --- |
-| The **activation shortcut** and menu icon toggle detection. A menu invocation waits for content, without a timeout. | ON always keeps the window visible. OFF closes an unpinned window but preserves a pinned one, including cached navigation and manual entry. Unpinning while OFF closes it. | Normal scrolling includes matches and pending IDs. **Option + scroll** includes misses and deliberately retries them. You can also browse with the header arrows or the global scroll modifier. |
+**Single ticket** shows the key, source, status and title for the ticket you point to. Click the card to type or paste a ticket. Pin it to keep it open when you turn detection off. If a lookup misses, use **Retry** on the card. For a ticket on screen, Nuncid names a missing command if every lookup reports the same one.
+
+Choose **Settings → Pinned Card → Card view → Browse** for neighboring tickets, result arrows and wheel navigation. Switch back to **Single ticket** at any time. Nuncid remembers your wheel modifier and neighbor count. Upgrades keep Browse for people who customized either value.
 
 All visible candidates use three quiet frame styles—no status badges:
 
@@ -44,16 +44,16 @@ All visible candidates use three quiet frame styles—no status badges:
 
 The selected source uses a slightly thicker outline, without changing your configured opacity or adding glow. Frames have 3 extra screen points of headroom at the top; the bottom edge and OCR coordinates stay fixed.
 
-When you scroll, every row follows one continuous direction while the ticket key and first title line travel between NEXT, the fixed card, and PREVIOUS. Long titles remain on one line while moving, then reveal their wrapped lines after landing—so the card never jumps.
+In **Single ticket**, scrolling never switches results or projects. In **Browse**, the ticket key and first title line move between the neighboring rows and the primary card. Long titles expand after the movement ends.
 
-Pinned and unpinned windows have exactly the same header and controls. Close is at the left; project/result arrows and the permanent pin sit at the right. The unpinned pin is a gray ghost button; the pinned pin is tilted and pressed in. Pinning never rearranges the window.
+Both views keep Close on the left and the project arrows and pin on the right. Pinning keeps these controls in place.
 
 ## Every card points back to its source
 
 The active source remains emphasized for as long as its card is visible. All candidates are marked during exploration—there is no pinned-only visibility switch. A pending selection shows “Checking…” rather than inventing ticket content.
 
 <p align="center">
-  <img src="docs/screenshots/lookup-highlight-261215201122.0.0.png" alt="Three badge-free detection styles: gray dashes, dark-gray diagonal, and green fill" width="100%">
+  <img src="docs/screenshots/lookup-highlight-261216115458.0.0.png" alt="Three badge-free detection styles: gray dashes, dark-gray diagonal, and green fill" width="100%">
 </p>
 
 Markers ignore mouse input, do not animate, and remain excluded from screen capture. Source scrolling or Space changes invalidate stale coordinates immediately. After a short settling delay, Nuncid rediscovers visible IDs and reanchors their markers while keeping the card and cached results. **Refresh when the source window changes** in Detection settings is off by default, including after upgrades: changing terminal/TUI window titles no longer repeatedly restart discovery. Enable it to rescan on source-window changes, or toggle detection off and on for a fresh scan. Off-screen IDs lose only their outline after refresh.
@@ -71,7 +71,7 @@ Detection settings expose the shortcut, **hover delay (default 100 ms, 0–500 m
 **Detection Frames** settings configure each state's outline color/opacity and fill color/opacity. Strike-through is available **only for no-match results**, with its own on/off toggle, color, and opacity. Pending/checking and verified matches never have a diagonal, even if older saved settings enabled one. Changes update visible markers immediately—without OCR or tracker requests. A local preview shows normal/selected frames; reset one state or all marker styles without resetting other preferences.
 
 <p align="center">
-  <img src="docs/screenshots/settings-markers-261215201122.0.0.png" alt="Detection frame colors, opacity, and independent diagonal strike-through settings" width="100%">
+  <img src="docs/screenshots/settings-markers-261216115458.0.0.png" alt="Detection frame colors, opacity, and independent diagonal strike-through settings" width="100%">
 </p>
 
 | Idle | Exploring | Ticket found |
@@ -79,18 +79,18 @@ Detection settings expose the shortcut, **hover delay (default 100 ms, 0–500 m
 | <img src="docs/screenshots/menu-hover-off-0.3.2.png" alt="Dimmed Nuncid menu bar icon: hover is off" width="40"> | <img src="docs/screenshots/menu-hover-on-0.3.2.png" alt="Filled viewfinder menu bar icon: hover is on" width="40"> | <img src="docs/screenshots/menu-ticket-found-0.3.2.png" alt="Checkmark menu bar icon: ticket found" width="40"> |
 
 <p align="center">
-  <img src="docs/screenshots/settings-showcase-261215201122.0.0.png" alt="Nuncid activation and spatial card appearance settings" width="100%">
+  <img src="docs/screenshots/settings-showcase-261216115458.0.0.png" alt="Nuncid activation and card appearance settings" width="100%">
 </p>
 
-The card keeps the adjacent ticket IDs visible when available, even in a short window. Choose a text size, density and surface in **Settings → Appearance**. These preferences define the **100% baseline**.
+In **Browse**, the card keeps adjacent ticket IDs visible when available, even in a short window. Choose a text size, density and surface in **Settings → Appearance**. These preferences define the **100% baseline**.
 
-Move the pointer into the window to reveal the top grip and zoom controls. Drag the grip to move the window. The **−** and **+** controls change zoom in 10-point steps from **30% to 300%**. The top-right corner stays in place when space permits, so you can click again without chasing the button. The card scales to fit the available space without scrollbars. Click the percentage to reset to 100%. With the card focused, press **⌘+** or **⌘=** to zoom in, **⌘−** to zoom out and **⌘0** to reset.
+Drag the detection label or the space beside it to move the window. Move the pointer inside to reveal the zoom controls. A grip appears between the label and the arrows when there’s room. The **−** and **+** controls change zoom in 10-point steps from **30% to 300%**. The top-right corner stays in place when space permits, so you can click again without chasing the button. The card scales to fit the available space without scrollbars. Click the percentage to reset to 100%. With the card focused, press **⌘+** or **⌘=** to zoom in, **⌘−** to zoom out and **⌘0** to reset.
 
-If scaling would shrink neighboring IDs below 10 points, Nuncid switches to a native-size summary. It keeps the previous and next IDs, current ticket key, title and source link visible. Hover over the ticket or use VoiceOver to read its full title, details and metadata.
+At small sizes, a summary keeps the ticket key, title and source link readable. Browse also shows adjacent IDs. Hover over the ticket or use VoiceOver to read its full title, details and metadata.
 
 <p align="center">
-  <img src="docs/screenshots/inspection-zoom30-261215201122.0.0.png" alt="Inspection window at 30% zoom with ticket results below a native-size header" width="28%">
-  <img src="docs/screenshots/inspection-zoom300-261215201122.0.0.png" alt="300% zoom with the card scaled to fit the display" width="68%">
+  <img src="docs/screenshots/inspection-zoom30-261216115458.0.0.png" alt="Inspection window at 30% zoom with a single ticket below the full-size header" width="28%">
+  <img src="docs/screenshots/inspection-zoom300-261216115458.0.0.png" alt="300% zoom with the card scaled to fit the display" width="68%">
 </p>
 
 ## Screen Recording setup
@@ -118,8 +118,8 @@ asks for confirmation and rechecks access before removing only Nuncid’s entry.
 You can then add the app again and restart it.
 
 <p align="center">
-  <img src="docs/screenshots/permission-guide-261215201122.0.0.png" alt="Three steps to enable Screen Recording: open settings, drag Nuncid, restart" width="65%">
-  <img src="docs/screenshots/permission-helper-261215201122.0.0.png" alt="Compact Nuncid app drag source beside System Settings" width="33%">
+  <img src="docs/screenshots/permission-guide-261216115458.0.0.png" alt="Three steps to enable Screen Recording: open settings, drag Nuncid, restart" width="65%">
+  <img src="docs/screenshots/permission-helper-261216115458.0.0.png" alt="Compact Nuncid app drag source beside System Settings" width="33%">
 </p>
 
 ## Quiet updates
@@ -140,7 +140,7 @@ self-updating is unavailable. Install the packaged app into Applications to use 
 The app’s **Version History** explains each release in concise, positive human language. Open it from the menu, About window, or by clicking the version in Settings; your running version is always highlighted.
 
 <p align="center">
-  <img src="docs/screenshots/version-history-261215201122.0.0.png" alt="Nuncid Version History with the current release highlighted and benefit-led notes" width="100%">
+  <img src="docs/screenshots/version-history-261216115458.0.0.png" alt="Nuncid Version History with the current release highlighted and benefit-led notes" width="100%">
 </p>
 
 ## Smarter resolution, fewer wrong guesses
@@ -155,8 +155,7 @@ Issue labels use nearby text in the same window. A unique GitHub pull or workflo
 crop-edge identifiers and incomplete repository names are withheld until complete context is available. At most eight targeted context rereads per viewport refresh can recover a repository that sits outside the first discovery tile. Pictured commands are never executed.
 
 A plausible reference without a unique type/repository/project remains gray and
-unresolved. It does **not** trigger a broad namespace search, and Option retry does
-not invent missing scope. Add nearby context or paste a complete typed reference.
+unresolved. Nuncid keeps the original scope even on retry. Add nearby context or paste a complete typed reference.
 Intentional pinned number entry remains separate and keeps its explicit project.
 
 GitHub lookups use github.com. A full GitHub link, a host-qualified repository flag
@@ -187,14 +186,14 @@ and PRs after 15 minutes. Reading a cached card keeps its original expiry.
 Leaving the pointer still does not poll for updates.
 
 <p align="center">
-  <img src="docs/screenshots/workflow-run-261215201122.0.0.png" alt="GitHub workflow run summary with status, branch, commit, duration and link" width="70%">
+  <img src="docs/screenshots/workflow-run-261216115458.0.0.png" alt="GitHub workflow run summary with status, branch, commit, duration and link" width="70%">
 </p>
 
 Automatic discovery no longer uses global project history to turn unrelated numbers into tickets. Intentional pinned number/project entry remains available separately, and Nuncid never fabricates a “maybe” result.
 
 - At launch and when detection starts, Nuncid discovers projects across the profiles in **Settings → Trackers**. It reads up to three profile lists in parallel and reuses a complete list for up to five minutes. Project discovery has its own limit so known tickets can load while it runs. If a profile fails, its last working projects remain available offline. The next request can retry after 30 seconds.
 - A new key on screen can trigger discovery once the last check is 30 seconds old. If a complete list has no matching project, Nuncid can remember the miss for up to five minutes from that check. Use **Refresh Projects** to clear remembered misses and check immediately. A check already in progress for the same profiles is shared.
-- For a plain key such as `HNET-130`, Nuncid checks the profiles that list its project, within the parallel lookup limit. If several trackers return a match, scroll through the results to see each one. The source label identifies the tracker. Explicit issue URLs stay on their instance. A manual key goes to its only known owner. For an unknown project, Nuncid can use a sole configured profile. If several trackers are possible, the card asks you to choose one before sending the key. A number continues the visible ticket on the same tracker. Nuncid never retries a manual lookup on a different profile.
+- For a plain key such as `HNET-130`, Nuncid checks the profiles that list its project, within the parallel lookup limit. In **Single ticket**, a key with several possible owners asks you to choose a matching tracker. Click a tracker or select it with the arrow keys and press Return. In **Browse**, scroll through the verified results. The source label identifies the tracker. Explicit issue URLs stay on their instance. A manual key goes to its only known owner. For an unknown project, Nuncid can use a sole configured profile. If several trackers are possible, the card asks you to choose one before sending the key. A number continues the visible ticket on the same tracker. Nuncid never retries a manual lookup on a different profile.
 - Add additional local `paimos` profile names in Trackers. Existing local authentication is preferred; credentials stay in the CLI’s Keychain, and the local profile determines its API server. Each instance can have several HTTPS browser endpoints: add or remove endpoints and choose **Make Primary** without replacing the instance. The first endpoint opens the canonical ticket at `<primary>/p/<PROJECT>/<KEY>`; every endpoint recognizes both AEON and legacy `/issues/<KEY>` links on screen. A shared endpoint on two instances is ambiguous and triggers no lookup. Before removing a browser link, Nuncid shows which address will open tickets afterward and asks you to confirm. Removing the last link keeps local project discovery and ticket reads available.
 - New installs use the AEON endpoints for PPM and PMA, with their legacy hosts retained as recognition aliases. Upgrades migrate only the exact old default URLs once; custom URLs and an empty browser configuration remain as saved. Browser endpoints require HTTPS without credentials, query or fragment.
 - Move the popup by dragging the detection label or empty space in its top header. Pin, close, navigation and zoom controls remain clickable.
@@ -257,10 +256,10 @@ Both shortcuts are fully configurable. F1 through F20 work without modifiers; re
 
 | Input | Result |
 | --- | --- |
-| Mouse wheel | Browse matches and untried/queued/checking IDs; skip unsuccessful IDs. |
-| `⌥` + mouse wheel | Also include unsuccessful IDs and deliberately retry a selected miss. |
-| `⇧` + mouse wheel or project arrows | Keep the number and try another project. If you wrap back to the same ticket on a different tracker, confirm the tracker first. |
-| Chosen modifier + wheel, anywhere | Select another result while any app remains active. |
+| Wheel in Browse | Visit matches and pending IDs. Skip unsuccessful IDs. |
+| `⌥` + wheel in Browse | Also include unsuccessful IDs and deliberately retry a selected miss. |
+| Project arrows in either view, or `⇧` + wheel in Browse | Keep the number and try another project. If you wrap back to the same ticket on a different tracker, confirm the tracker first. |
+| Chosen modifier + wheel anywhere in Browse | Select another result while any app remains active. |
 | Type digits | Pause briefly to look up that number in the current project. If you switch windows mid-entry, the card keeps your draft. Click back and press Return or keep typing. A comma or period pauses lookup. Backspace corrects the draft and Escape clears it. Holding Command, Option, Control or Shift with Delete pauses automatic lookup and keeps the draft intact. |
 | Type a complete key such as `SAMPLE2-42` | The hyphen switches to exact entry. Press Return to look up the whole key or Escape to cancel. |
 | Type letters | Preview the closest project. Pause briefly or press Return to apply it. A Return symbol beside a suggestion means Nuncid needs confirmation before looking it up. Confirm if a refresh changes the suggestion or the same ticket would go to a different tracker. |
@@ -276,7 +275,7 @@ Only an explicit Copy action puts the reference on this Mac’s clipboard. Nunci
 
 The focused card reads the clipboard once per press of ⌘V, ⇧⌘V or ⌥⇧⌘V. Other Command-V combinations pass through.
 
-Typing is captured only while the inspection window is focused. Global wheel navigation is passive: Nuncid responds to the configured modifier without consuming the active app’s scroll event. While you scroll outside the card, it fades to 50% opacity; it returns when scrolling settles or the pointer re-enters. Reduce Transparency keeps it opaque.
+Typing is captured only while the inspection window is focused. In **Browse**, global wheel navigation is passive. Nuncid responds to the configured modifier without consuming the active app’s scroll event. While you scroll outside the card, it fades to 50% opacity; it returns when scrolling settles or the pointer re-enters. Reduce Transparency keeps it opaque.
 
 ## Build from source
 
