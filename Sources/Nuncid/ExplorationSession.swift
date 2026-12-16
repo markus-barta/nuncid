@@ -900,21 +900,44 @@ private final class ExplorationMarkerView: NSView {
     }
 
     private func occurrence(at point: CGPoint) -> ExplorationOccurrence? {
-        let nearby = occurrences.filter { $0.anchor.bounds.insetBy(dx: -5, dy: -4).contains(point) }
-        guard !nearby.isEmpty else { return nil }
-        let blockers = ownWindowFrames()
+        Self.hit(at: point, in: occurrences, blockers: ownWindowFrames())
+    }
+
+    private static func hit(at point: CGPoint, in occurrences: [ExplorationOccurrence],
+                            blockers frames: @autoclosure () -> [CGRect]) -> ExplorationOccurrence? {
+        let verticalPadding: CGFloat = 4
+        let nearby = occurrences.filter {
+            // Most labels are on other lines. Skip the horizontal work there.
+            let box = $0.anchor.bounds
+            let y = box.origin.y - verticalPadding
+            let height = box.size.height + 2 * verticalPadding
+            if box.size.height >= 0, point.y < y || point.y > y + height { return false }
+            return box.insetBy(dx: -5, dy: -verticalPadding).contains(point)
+        }
+        guard let first = nearby.first else { return nil }
+        let blockers = frames()
         let pointer = CGRect(origin: point, size: CGSize(width: 1, height: 1))
         guard !blockers.contains(where: { $0.intersects(pointer) }) else { return nil }
+        if nearby.count == 1 { return first.covered(by: blockers) ? nil : first }
+
         var nearest: ExplorationOccurrence?
+        var direct = false
         var distance = CGFloat.infinity
         for item in nearby {
+            let contains = item.anchor.bounds.contains(point)
             if item.covered(by: blockers) {
-                // A neighbor's hit padding must not steal the hidden text.
-                if item.anchor.bounds.contains(point) { return nil }
+                // A covered direct hit vetoes selection even if it comes last.
+                if contains { return nil }
                 continue
             }
+            // Padding can bridge a gap, but never outranks the text itself.
+            if direct && !contains { continue }
             let candidate = ExplorationPolicy.distance(item.anchor.bounds, to: point)
-            if candidate < distance { nearest = item; distance = candidate }
+            if contains != direct || candidate < distance {
+                nearest = item
+                direct = contains
+                distance = candidate
+            }
         }
         return nearest
     }
@@ -1629,10 +1652,44 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    private static func checkHitPriority() -> [String] {
+        // Vision spans from a 2× synthetic Menlo 14 pt sample, separated by
+        // 1.5 pt. The shorter key's hover margin covers the final long digit.
+        func label(_ key: String, _ box: CGRect) -> ExplorationOccurrence {
+            ExplorationOccurrence(jobID: key, anchor: ScanFeedbackAnchor(literal: key, bounds: box), confidence: 1)
+        }
+        let long = label("NUNCID-314", CGRect(x: 31, y: 47, width: 85.5, height: 12))
+        let short = label("UX-8", CGRect(x: 118, y: 47, width: 36, height: 12))
+        let edge = CGPoint(x: 115.5, y: 53)
+        let gap = CGPoint(x: 117, y: 53)
+        for pair in [[long, short], [short, long]] {
+            guard hit(at: edge, in: pair, blockers: [])?.jobID == long.jobID,
+                  hit(at: gap, in: pair, blockers: [])?.jobID == short.jobID else {
+                return ["a hover margin won over text or stopped bridging a gap"]
+            }
+            let covered = CGRect(x: 31, y: 47, width: 2, height: 12)
+            let blocked = CGRect(x: 117, y: 53, width: 0.5, height: 1)
+            guard hit(at: edge, in: pair, blockers: [covered]) == nil,
+                  hit(at: gap, in: pair, blockers: [blocked]) == nil else {
+                return ["hover crossed a covered label or a blocked pointer"]
+            }
+        }
+        let duplicate = label("UX-9", long.anchor.bounds)
+        let overlap = label("UX-8", CGRect(x: 114, y: 47, width: 36, height: 12))
+        guard hit(at: edge, in: [long, duplicate], blockers: [])?.jobID == long.jobID,
+              hit(at: edge, in: [duplicate, long], blockers: [])?.jobID == duplicate.jobID,
+              hit(at: edge, in: [long, overlap], blockers: [])?.jobID == overlap.jobID else {
+            return ["overlapping labels changed distance or tie order"]
+        }
+        print("Hover favored visible text over padding and preserved gaps, overlaps and occlusion")
+        return []
+    }
+
     /// Real queue/lifetime paths with synthetic jobs and an in-process resolver.
     /// No OCR, subprocess or network work is performed by this probe.
     static func checkInspectionLifetimes() async -> [String] {
         var failures = await checkInitialCatalog()
+        failures += checkHitPriority()
         failures += await checkRouteOrdering()
         let overlay = OverlayController(allowsCapture: true)
         failures += await checkOwnerDispatch(overlay: overlay)
