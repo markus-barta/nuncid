@@ -985,7 +985,11 @@ struct SettingsConfirmation {
             Task { @MainActor [weak self] in self?.showScanFeedbackProbe() }
         }
         if CommandLine.arguments.contains("--overlay-probe") || CommandLine.arguments.contains("--overlay-stress-probe") {
-            let overlay = OverlayController(allowsCapture: true)
+            let reopen = CommandLine.arguments.contains("--overlay-reopen-probe")
+            let suite = "org.example.nuncid.lookup-" + UUID().uuidString
+            guard let store = reopen ? UserDefaults(suiteName: suite) : UserDefaults.standard else { Darwin.exit(2) }
+            defer { if reopen { store.removePersistentDomain(forName: suite) } }
+            let overlay = OverlayController(allowsCapture: true, windowDefaults: store)
             let stress = CommandLine.arguments.contains("--overlay-stress-probe")
             let single = CommandLine.arguments.contains("--overlay-single-probe")
             let minimumStress = CommandLine.arguments.contains("--overlay-minimum-stress-probe")
@@ -1047,6 +1051,7 @@ struct SettingsConfirmation {
                 // Start like a manual lookup, with room for the card to grow below its header.
                 overlay.openPinned(status: "Look up a ticket")
                 overlay.replacePinnedResults([pair[1]])
+                if reopen && !overlay.checkReopenedLookup(pair[1]) { Darwin.exit(2) }
             } else {
                 overlay.show(pair, near: point)
                 if !CommandLine.arguments.contains("--overlay-temporary-probe") {

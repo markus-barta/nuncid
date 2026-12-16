@@ -470,17 +470,19 @@ jobs:
           for kind, zoom in (("preset", "100"), ("custom", "100"), ("preset", "300"), ("custom", "300"),
                              ("short-custom", "200"), ("short-detail", "200"), ("tall-preset", "300"),
                              ("preset", "70"), ("custom", "90"), ("compact-standard", "100"), ("compact-large", "100"),
-                             ("replace-title", "100"), ("replace-title", "300")):
+                             ("replace-title", "100"), ("replace-title", "300"), ("replace-wide", "110")):
               for browse in (False, True):
                   mode = "browse" if browse else "single"
                   pair = []
                   header_tops = []
-                  replacing = kind == "replace-title"
+                  replacing = kind.startswith("replace-")
                   for title in (("short", "long") if replacing else ("long", "short")):
                       name = f"title-{kind}-{zoom}-{mode}-{title}"
                       flags = ["--overlay-compare-titles-probe"]
                       if replacing:
                           flags.append("--overlay-replace-title-probe")
+                          if kind == "replace-wide":
+                              flags += ["-presentation.width", "wide", "--overlay-reopen-probe"]
                       elif kind == "custom":
                           flags.append("--overlay-minimum-stress-probe")
                       elif kind == "short-detail":
