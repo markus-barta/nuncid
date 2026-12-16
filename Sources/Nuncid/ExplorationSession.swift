@@ -524,11 +524,13 @@ private final class ExplorationMarkerView: NSView {
     private func presentChoice(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool) {
         let options = job.lines.compactMap { Tracker(rawValue: $0.source) }
         guard let first = job.lines.first, options.count == job.lines.count, Set(options).count == options.count else {
-            overlay.showExploration([], status: "Paste a complete ticket link", near: point, refreshing: refreshing)
+            overlay.showExploration([], status: "Paste a complete ticket link", near: point,
+                                    refreshing: refreshing, unresolvedTracker: true)
             return
         }
         let status = "Choose a tracker for " + first.key
-        overlay.showExploration([], status: status, near: point, refreshing: refreshing) { [weak self] in
+        overlay.showExploration([], status: status, near: point,
+                                refreshing: refreshing, unresolvedTracker: true) { [weak self] in
             guard let self else { return }
             overlay.chooseTracker(for: first.key, options: options, verified: true) { [weak self] choice in
                 guard let self else { return }
@@ -555,6 +557,9 @@ private final class ExplorationMarkerView: NSView {
     }
 
     private func present(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool = false) {
+        // A shared key is still unresolved when a refresh temporarily or
+        // permanently loses every owner, in either card view.
+        let unresolved = job.category == .issue && job.specs.count > 1 && job.lines.isEmpty
         let status: String?
         switch job.outcome {
         case .queued, .resolving:
@@ -565,7 +570,8 @@ private final class ExplorationMarkerView: NSView {
                 let message = ExplorationPolicy.missStatus(literal: job.literal, specs: job.specs,
                                                            missingTool: job.missingTool, browse: false)
                 overlay.showExploration([], status: message, near: point, refreshing: refreshing,
-                                        gitHub: job.category == .pullRequest || job.category == .workflowRun) { [weak self] in
+                                        gitHub: job.category == .pullRequest || job.category == .workflowRun,
+                                        unresolvedTracker: unresolved) { [weak self] in
                     self?.overlay.offerRetry(target, problem: job.missingTool.map(ManualLookupProblem.unavailable)) { [weak self] in
                         guard let self else { return }
                         guard acceptsAction(for: job) else {
@@ -594,7 +600,8 @@ private final class ExplorationMarkerView: NSView {
             // open, copy or remember a different owner's ticket.
             let unavailable = overlay.browsesResults ? "Match unavailable · Scroll to browse other results"
                 : "Match unavailable · Point at another ticket"
-            overlay.showExploration([], status: unavailable, near: point, refreshing: refreshing)
+            overlay.showExploration([], status: unavailable, near: point,
+                                    refreshing: refreshing, unresolvedTracker: true)
             onStateChange?(true, false, unavailable)
             return
         }
@@ -621,7 +628,8 @@ private final class ExplorationMarkerView: NSView {
         // An unresolved GitHub mention can have no request specs at all.
         let pendingGitHub = lines.isEmpty && (job.category == .pullRequest || job.category == .workflowRun)
         overlay.showExploration(lines, selecting: current?.id, status: status, near: point,
-                                refreshing: refreshing, gitHub: pendingGitHub, confirmation: job.confirmation)
+                                refreshing: refreshing, gitHub: pendingGitHub, confirmation: job.confirmation,
+                                unresolvedTracker: unresolved)
         let activity = job.confirmation?.explanation ?? status
         onStateChange?(true, job.outcome == .matched, activity ?? current?.title ?? "Exploring")
     }
@@ -705,7 +713,8 @@ private final class ExplorationMarkerView: NSView {
             if job.explicitIssue, case let .issue(tracker, _) = job.specs.first {
                 status = "Tracker \(tracker.rawValue) is no longer available."
             } else { status = "Trackers changed · Point at the ticket again." }
-            overlay.showExploration([], status: status, near: focus, refreshing: true)
+            overlay.showExploration([], status: status, near: focus, refreshing: true,
+                                    unresolvedTracker: job.category == .issue)
             onStateChange?(true, false, status)
         }
         renderMarkers(); pump()
@@ -2287,9 +2296,10 @@ private final class ExplorationMarkerView: NSView {
         defer { directory.replace(connections: connections, projects: projects, persist: false) }
         let owners: [Tracker] = [.ppm, .pma]
         let catalog = owners.map { ProjectDescriptor(key: "SHARED", name: "Shared", aliases: [], tracker: $0) }
+        let hidden = ProjectDescriptor(key: "SAMPLE", name: "Previous", aliases: [], tracker: .ppm)
         directory.replace(connections: owners.map {
             TrackerConnection(tracker: $0, endpoints: ["https://\($0.rawValue).invalid"])
-        }, projects: catalog, persist: false)
+        }, projects: catalog + [hidden], persist: false)
         let suite = "NuncidSelfTests.Single.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { return ["single ticket test settings unavailable"] }
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -2317,6 +2327,94 @@ private final class ExplorationMarkerView: NSView {
         session.jobs[job.id] = job
         var selections: [String] = []
         overlay.onSelectionChange = { selections.append($0.id) }
+
+        let saved = PinnedTicketContext(project: hidden.key, number: 36)
+        saved.persist(defaults: defaults, verifiedBy: .ppm)
+        // A visible owner must first clear any earlier block. Exercise
+        // both partial and total loss of that selection in each view.
+        enum ScreenState: String, CaseIterable { case picker, partial, checking, miss }
+        for browse in [false, true] {
+            for state in ScreenState.allCases where !browse || state != .picker {
+                for step in ["paste", "digits", "arrow"] {
+                    session.jobs[job.id] = job
+                    session.selectedLineID = nil
+                    overlay.debugSetBrowsing(browse)
+                    let label = "\(browse ? "Browse" : "Single") \(state) \(step)"
+                    let stale: TrackerChoice?
+                    if state == .picker {
+                        session.select(job.id, retry: false, near: point)
+                        stale = overlay.debugChoice
+                        guard stale != nil else { return ["missing screen choice for \(label)"] }
+                        if step != "paste" { coordinator.escapeInspection() }
+                    } else {
+                        stale = nil
+                        session.select(job.id, retry: false, near: point, lineID: original[1].id)
+                        guard overlay.selectedLine?.id == original[1].id, !overlay.awaitingScreenTracker else {
+                            return ["owner never visible before \(label)"]
+                        }
+                        session.jobs[job.id]?.lines = state == .partial ? [original[0]] : []
+                        if state == .checking { session.jobs[job.id]?.outcome = .resolving }
+                        if state == .miss { session.jobs[job.id]?.outcome = .missed }
+                        session.refreshSelection()
+                        guard overlay.selectedLine == nil, !overlay.isChoosingTracker else {
+                            return ["missing owner silently replaced for \(label)"]
+                        }
+                    }
+                    selections.removeAll()
+                    switch step {
+                    case "paste": coordinator.debugInput(.paste("45"))
+                    case "digits": coordinator.debugInput(.digits("4")); coordinator.debugInput(.digits("5"))
+                    default: overlay.debugProjectArrow()
+                    }
+                    guard overlay.debugGuidance == .project, !coordinator.debugEntryPending,
+                          overlay.selectedLine == nil, !overlay.isChoosingTracker, await fixture.calls == 0 else {
+                        return ["unresolved tracker accepted \(label) before a project was chosen"]
+                    }
+                    let reopen = overlay.debugReopenChoice
+                    reopen?() // A queued click cannot bypass the visible guidance.
+                    if let stale { stale.answer(stale.id, .ppm) }
+                    session.refreshSelection()
+                    coordinator.debugInput(.paste("46"))
+                    guard overlay.debugGuidance == .project, !coordinator.debugEntryPending,
+                          overlay.selectedLine == nil, !overlay.isChoosingTracker, selections.isEmpty,
+                          PinnedTicketContext.load(defaults: defaults) == saved,
+                          saved.verifiedTracker(defaults: defaults) == .ppm, await fixture.calls == 0 else {
+                        return ["hidden pin used after \(label)"]
+                    }
+                    coordinator.escapeInspection()
+                    if let stale {
+                        reopen?()
+                        guard let next = overlay.debugChoice, next.key == "SHARED-2", next.highlighted == nil,
+                              next.id != stale.id else { return ["guidance lost the tracker choice"] }
+                    }
+                }
+            }
+        }
+        // A complete key remains actionable and must get its own choice.
+        coordinator.debugInput(.paste("SHARED-46"))
+        guard overlay.debugChoice?.key == "SHARED-46", !coordinator.debugEntryPending,
+              await fixture.calls == 0 else { return ["full key did not replace the ambiguous target safely"] }
+        coordinator.escapeInspection()
+        coordinator.debugInput(.letters("shared"))
+        coordinator.debugInput(.submit)
+        overlay.onLeaveInput?()
+        guard PinnedTicketContext.load(defaults: defaults) == .init(project: "SHARED", number: nil),
+              !overlay.awaitingScreenTracker, overlay.debugInput == "SHARED", await fixture.calls == 0 else {
+            return ["standalone project did not replace the screen choice"]
+        }
+        overlay.debugProjectArrow()
+        guard overlay.debugGuidance == .number else { return ["standalone project used a hidden number"] }
+        coordinator.escapeInspection()
+        coordinator.debugInput(.paste("45"))
+        guard overlay.debugChoice?.key == "SHARED-45", await fixture.calls == 0 else {
+            return ["lost the new project after leaving the card to paste a number"]
+        }
+        coordinator.escapeInspection()
+        session.jobs[job.id] = job
+        overlay.debugSetBrowsing(false)
+        session.selectedLineID = nil
+        print("Unresolved screen owners kept paste, digits and project arrows off a hidden pin in both views")
+
         func survivesPin(_ stillOffered: () -> Bool) -> Bool {
             overlay.onTogglePin?()
             guard overlay.isSticky, stillOffered(), coordinator.toggleMenuTargetSelection(), stillOffered() else { return false }
@@ -2349,7 +2447,8 @@ private final class ExplorationMarkerView: NSView {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         guard overlay.debugChoiceKey(36), !overlay.isChoosingTracker,
-              overlay.selectedLine?.id == original[1].id, overlay.selectedLine?.metadata == "Bug",
+              !overlay.awaitingScreenTracker, overlay.selectedLine?.id == original[1].id,
+              overlay.selectedLine?.metadata == "Bug",
               overlay.debugCardLines.count == 1, selections == [original[1].id] else {
             return ["single ticket did not honor keyboard choice"]
         }

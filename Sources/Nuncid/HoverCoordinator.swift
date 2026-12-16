@@ -281,6 +281,8 @@ enum LookupSourceLifecyclePolicy {
     var debugOverlay: OverlayController { overlay }
     var debugExploration: ExplorationSession { exploration }
     var debugDetectionEnabled: Bool { detection.enabled }
+    var debugEntryPending: Bool { editTask != nil || editState.hasInput }
+    func debugInput(_ event: PinnedInputEvent) { handleInput(event) }
 
     init(testResolver: TicketResolver, defaults: UserDefaults, screen: ScreenSession? = nil) {
         entryDefaults = defaults
@@ -3278,6 +3280,9 @@ enum LookupSourceLifecyclePolicy {
         if let miss = overlay.missedIssue {
             return PinnedTicketContext(project: miss.project, number: miss.number)
         }
+        // The unresolved screen key has no chosen owner. A hidden pin
+        // supplies neither a project for digits nor a number for arrows.
+        guard !overlay.awaitingScreenTracker else { return nil }
         return PinnedTicketContext.load(defaults: entryDefaults)
     }
 
@@ -3322,6 +3327,18 @@ enum LookupSourceLifecyclePolicy {
     }
 
     private func handleInput(_ event: PinnedInputEvent) {
+        // Check before claiming the presentation or clearing the action.
+        // An explicit key or link can still replace the screen choice.
+        if overlay.awaitingScreenTracker, overlay.hasExplorationAction {
+            switch event {
+            case .digits:
+                if overlay.guideScreenTracker() { return }
+            case let .paste(value):
+                if case .issue(nil, _, _) = ScreenReferenceClassifier.paste(value),
+                   overlay.guideScreenTracker() { return }
+            default: break
+            }
+        }
         // While choosing a tracker, typing its name or number must never
         // start a fuzzy project search with the previous ticket number.
         if overlay.isChoosingTracker {
@@ -3529,7 +3546,10 @@ enum LookupSourceLifecyclePolicy {
                 // A project chosen without a ticket number is useful on its own.
                 // Over GitHub this is only a local prefix. Keep the saved
                 // ticket until a complete Paimos lookup succeeds.
-                if !inGitHubContext { PinnedTicketContext(project: match.key, number: nil).persist(defaults: entryDefaults) }
+                if !inGitHubContext {
+                    PinnedTicketContext(project: match.key, number: nil).persist(defaults: entryDefaults)
+                    overlay.didAcceptManualProject()
+                }
                 overlay.setInput(match.key, gitHub: inGitHubContext)
                 activity.selected(overlay.selectedLine)
             }

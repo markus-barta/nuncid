@@ -1435,7 +1435,9 @@ private struct OverlayContent: View {
     @ViewBuilder private var guidanceBanner: some View {
         if let guidance {
             HStack(spacing: 8) {
-                Text(guidance.rawValue).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(guidance == .project && retry?.choosesTracker == true
+                     ? "Press Esc, then click Choose tracker." : guidance.rawValue)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: onDismissGuidance) {
                     Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
@@ -1979,6 +1981,7 @@ struct AppearanceCardPreview: View {
 
     private func status(for draft: OverlayEntry.Draft) -> String? {
         if let retry, retry.pending { return "Checking \(retry.target)…" }
+        if guidance == .project, let retry, retry.choosesTracker { return "\(retry.target) needs a tracker" }
         if let choice = retry?.confirmation { return choice.status }
         if draft.hint == .resolving, let key = draft.text { return "Checking \(key)…" }
         if draft.gitHub, let label = draft.text, label.hasPrefix("Checking ") { return label }
@@ -2118,7 +2121,12 @@ private struct OverlayRootView: View {
             }
         }
     }
-    private var displayedLines: [TicketLine] = []
+    // A screen choice can outlive its picker (Escape, guidance, refresh).
+    // A visible result, accepted project or fresh card restores pin use.
+    private(set) var awaitingScreenTracker = false
+    private var displayedLines: [TicketLine] = [] {
+        didSet { if !displayedLines.isEmpty { awaitingScreenTracker = false } }
+    }
     private var selectedIndex = 0
     private var navigationGeneration = 0
     private var navigationDirection = 1
@@ -2192,6 +2200,7 @@ private struct OverlayRootView: View {
     }
     func debugSetPasteReader(_ reader: @escaping () -> String) { readPaste = reader }
     var debugNavigation: InspectionNavigation { viewState.navigation }
+    func debugProjectArrow() { cycleProject(1) }
     var debugCardLines: [TicketLine] { viewState.lines }
     func debugSetBrowsing(_ enabled: Bool) {
         var next = interactionPreferences
@@ -3194,7 +3203,7 @@ private struct OverlayRootView: View {
 
     func showExploration(_ lines: [TicketLine], selecting id: String? = nil, status: String?, near point: CGPoint,
                          refreshing: Bool = false, gitHub: Bool = false, confirmation: GitHubHostConfirmation? = nil,
-                         onPresented: (() -> Void)? = nil) {
+                         unresolvedTracker: Bool = false, onPresented: (() -> Void)? = nil) {
         let visible = Array(lines.prefix(HoverResultPolicy.maximumResults))
         let index = id.flatMap { selected in visible.firstIndex { $0.id == selected } } ?? 0
         let status = confirmation == nil ? status : GitHubHostConfirmation.prompt
@@ -3204,6 +3213,7 @@ private struct OverlayRootView: View {
             guard isVisible, viewState.trackerChoice == nil, viewState.guidance == nil,
                   !viewState.entry.draft.active else { return }
             if index == selectedIndex, status == statusText, visible == displayedLines, gitHub == hasGitHubEntry,
+               !unresolvedTracker || awaitingScreenTracker,
                viewState.retry?.confirmation == confirmation, onPresented == nil || hasExplorationAction { return }
         }
         resetResultInteraction()
@@ -3211,6 +3221,7 @@ private struct OverlayRootView: View {
         let previousID = selectedLine?.id
         if !isVisible { anchorMouse = point }
         displayedLines = visible
+        if unresolvedTracker { awaitingScreenTracker = true }
         selectedIndex = index
         statusText = status; hasGitHubEntry = gitHub; viewState.updateEntry()
         if previousID != selectedLine?.id { navigationGeneration = TicketTitleSettlePolicy.nextGeneration(after: navigationGeneration) }
@@ -3235,6 +3246,24 @@ private struct OverlayRootView: View {
     private func rememberExplorationAction() {
         explorationActionID = viewState.trackerChoice?.id ?? viewState.retry?.id
         if hasExplorationAction { manualMiss = false }
+    }
+
+    // Keep the action alive under the hint. Escape dismisses the hint and
+    // restores Choose tracker without guessing or starting a new lookup.
+    func guideScreenTracker() -> Bool {
+        guard awaitingScreenTracker, hasExplorationAction,
+              isChoosingTracker || viewState.retry?.choosesTracker == true else { return false }
+        cancelTrackerChoice()
+        viewState.guidance = .project
+        return true
+    }
+
+    // A new standalone project replaces both the implicit pin and the
+    // obsolete screen prompt, even if the user leaves to copy a number.
+    func didAcceptManualProject() {
+        guard awaitingScreenTracker else { return }
+        awaitingScreenTracker = false
+        showPinnedStatus("Ready for a ticket number")
     }
 
     func offerTrackerSelection(_ key: String, reopen: @escaping () -> Void) {
@@ -3282,6 +3311,7 @@ private struct OverlayRootView: View {
     }
 
     func openPinned(status: String = "Reading near pointer…") {
+        awaitingScreenTracker = false
         resetResultInteraction()
         isSticky = true; displayedLines = []; selectedIndex = 0; statusText = status
         anchorMouse = NSEvent.mouseLocation
@@ -3318,6 +3348,7 @@ private struct OverlayRootView: View {
 
     func restorePinnedIfNeeded() {
         guard interactionPreferences.restorePinned, !panel.isVisible else { return }
+        awaitingScreenTracker = false
         resetResultInteraction()
         isSticky = true; displayedLines = []; selectedIndex = 0
         statusText = PinnedTicketContext.load(defaults: windowDefaults) == nil ? "Look up a ticket" : "Ready for a ticket number"
@@ -3479,7 +3510,7 @@ private struct OverlayRootView: View {
         clearRetry()
         viewState.retry = LookupAction(target: target, kind: kind) { [weak self] id, intent in
             guard let self, let current = viewState.retry, current.id == id, isVisible,
-                  !requiresPermissionGuide else { return }
+                  viewState.guidance == nil, !requiresPermissionGuide else { return }
             switch intent {
             case .review:
                 guard panel.attachedSheet == nil else { return }
@@ -3569,6 +3600,7 @@ private struct OverlayRootView: View {
         hide()
     }
     func hide() {
+        awaitingScreenTracker = false
         viewState.permissionFlow?.cancelRemoval(on: panel)
         hasGitHubEntry = false
         manualDefaults = nil
@@ -3868,7 +3900,7 @@ private struct OverlayRootView: View {
     private func cycleProject(_ direction: Int) {
         // Discovery may have finished before its main-loop notification.
         if viewState.navigation == .projects { syncNavigation() }
-        guard viewState.navigation.canCycleProjects else { return }
+        guard viewState.navigation.canCycleProjects, !guideScreenTracker() else { return }
         resetResultInteraction()
         let normalizedDirection = direction >= 0 ? 1 : -1
         navigationDirection = normalizedDirection
