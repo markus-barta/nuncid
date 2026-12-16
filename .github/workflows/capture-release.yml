@@ -56,6 +56,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import json
+          import struct
           import subprocess
           import tempfile
           import time
@@ -440,6 +441,27 @@ jobs:
           for control in ("pin", "navigation", "zoom"):
               threshold[control][0] += 420 - 378
           compare(three, threshold, ("pin", "navigation", "zoom"))
+          # Compare the same Single ticket preset before and after the
+          # display caps its width. Only the body below the header scales.
+          def single_size(zoom):
+              name = f"single-preset-{zoom}"
+              preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-stress-probe",
+                      "--overlay-zoom-probe", zoom, "--overlay-capture-probe", browse=False)
+              frames = json.loads((output / f"{name}.json").read_text())
+              print(f"Card frames {name} {frames}")
+              width, height = struct.unpack(">II", (output / f"{name}.png").read_bytes()[16:24])
+              return width, height, frames["primary"][2]
+
+          width, height, body = single_size("100")
+          wide, tall, enlarged_body = single_size("300")
+          pixels_per_point = width / 590
+          header = 58 * pixels_per_point
+          scale = min(wide / width, (tall - header) / (height - header))
+          if tall - header > (height - header) * wide / width + 2 * pixels_per_point:
+              raise SystemExit("Single ticket reserved height beyond its fitted content")
+          if abs(enlarged_body - body * scale) > 2:
+              raise SystemExit("Single ticket lost content scale at high zoom")
+
           layout("neighbors-300", "300")
           enlarged = layout("empty-300", "300", "--overlay-empty-probe")
           if enlarged["status"][3] <= empty["status"][3]:

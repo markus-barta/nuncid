@@ -3592,11 +3592,20 @@ private struct OverlayRootView: View {
         guard let targetScreen = probe ?? (panel.isVisible ? panel.screen : nil) ?? screen(containing: anchorMouse) else { return }
         let visible = targetScreen.visibleFrame
         let layout = sizing
-        let size = InspectionZoom.bounded(requiresPermissionGuide ? CGSize(width: 580, height: 500) : zoom.requestedSize(baseline: layout.window), visible: visible)
+        let singlePreset = !browsesResults && presentationPreferences.width != .custom
+            && !requiresPermissionGuide && !viewState.liveResize
+        let fitResult = singlePreset && selectedLine != nil && !isChoosingTracker && viewState.guidance == nil
+        let size = requiresPermissionGuide
+            ? InspectionZoom.bounded(CGSize(width: 580, height: 500), visible: visible)
+            : zoom.windowSize(baseline: layout.window, visible: visible, fitHeightToWidth: fitResult)
         var origin = panel.frame.origin
         let anchorTopRight = anchorNextFrameToTopRight && panel.isVisible
+        // Keep the header still in both directions between a status and a fitted result.
+        // Only a user zoom command may save the resulting position.
+        let keepHeader = singlePreset && panel.isVisible && size.width == panel.frame.width
+            && zoom.widthIsCapped(size.width, baseline: layout.window)
         if useSavedPosition { origin = savedOrigin(for: targetScreen, size: size) }
-        else if anchorTopRight {
+        else if anchorTopRight || keepHeader {
             origin = PanelPlacement.topRightAnchored(current: panel.frame, newSize: size, visibleFrame: visible)
             anchorNextFrameToTopRight = false
         } else if !panel.isVisible {

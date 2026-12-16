@@ -37,6 +37,21 @@ struct InspectionZoom: Equatable {
         CGSize(width: min(max(minimumWindow.width, size.width), max(1, visible.width - 16)),
                height: min(max(minimumWindow.height, size.height), max(1, visible.height - 16)))
     }
+    func widthIsCapped(_ width: CGFloat, baseline: CGSize) -> Bool {
+        baseline.width > 0 && width >= baseline.width && width < baseline.width * scale
+    }
+
+    /// Width can hit the screen edge before height does. The header stays
+    /// native and the body scales uniformly. Drop only the unused strip
+    /// beneath a magnified preset, never the user's saved zoom or size.
+    func windowSize(baseline: CGSize, visible: CGRect, fitHeightToWidth: Bool) -> CGSize {
+        let requested = requestedSize(baseline: baseline)
+        let size = Self.bounded(requested, visible: visible)
+        guard fitHeightToWidth, widthIsCapped(size.width, baseline: baseline) else { return size }
+        let scaledBody = (baseline.height - Self.headerHeight) * (size.width / baseline.width)
+        let height = max(Self.minimumWindow.height, ceil(Self.headerHeight + scaledBody))
+        return CGSize(width: size.width, height: min(size.height, height))
+    }
     func baseline(afterResize size: CGSize) -> CGSize {
         CGSize(width: size.width / scale, height: Self.headerHeight + max(0, size.height - Self.headerHeight) / scale)
     }

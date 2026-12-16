@@ -107,6 +107,44 @@ enum InspectionChecks {
                 check(visible.contains(CGRect(origin: origin, size: bounded)), "placement supports negative display origins")
             }
         }
+        // Zoom is a requested scale. A narrow display must not turn it
+        // into a new baseline, even after the result refreshes.
+        let preset = CGSize(width: 590, height: 210)
+        let narrow = CGRect(x: -1024, y: 0, width: 1024, height: 768)
+        let wide = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let zoomed = InspectionZoom(300)
+        zoomed.persist(defaults: defaults)
+        let fittedSize = CGSize(width: 1008, height: 318)
+        for screen in [narrow, wide, narrow] {
+            let previous = InspectionZoom.bounded(zoomed.requestedSize(baseline: preset), visible: screen)
+            let expected = screen == narrow ? fittedSize : CGSize(width: 1770, height: 514)
+            check(zoomed.windowSize(baseline: preset, visible: screen, fitHeightToWidth: false) == previous,
+                  "custom and Browse windows keep their height")
+            let frame = InspectionZoom.load(defaults: defaults).windowSize(
+                baseline: preset, visible: screen, fitHeightToWidth: true)
+            check(frame == expected, "width-limited zoom recovers on a wider display")
+            let old = CGRect(x: screen.maxX - previous.width - 8, y: 120, width: previous.width, height: previous.height)
+            let origin = PanelPlacement.topRightAnchored(current: old, newSize: frame, visibleFrame: screen)
+            check(origin.x + frame.width == old.maxX && origin.y + frame.height == old.maxY,
+                  "fitting left the zoom controls behind")
+        }
+        let statusSize = zoomed.windowSize(baseline: CGSize(width: 590, height: 264),
+                                           visible: narrow, fitHeightToWidth: false)
+        var current = CGRect(x: narrow.minX + 8, y: 30, width: statusSize.width, height: statusSize.height)
+        let headerTop = current.maxY
+        for size in [fittedSize, fittedSize, statusSize] {
+            check(size.width == current.width && zoomed.widthIsCapped(size.width, baseline: preset),
+                  "width cap lost during a result refresh")
+            let origin = PanelPlacement.topRightAnchored(current: current, newSize: size, visibleFrame: narrow)
+            current = CGRect(origin: origin, size: size)
+            check(current.maxY == headerTop, "refresh moved the header at high zoom")
+        }
+        check(!zoomed.widthIsCapped(1770, baseline: preset) && !zoomed.widthIsCapped(580, baseline: preset),
+              "unconstrained or undersized window counted as a zoom cap")
+        let tinyZoom = InspectionZoom(30)
+        check(tinyZoom.windowSize(baseline: preset, visible: narrow, fitHeightToWidth: true) == InspectionZoom.minimumWindow,
+              "minimum summary window changed")
+        print("Width-limited Single ticket zoom kept its scale and recovered on a wider display")
         let anchored = CGRect(x: 400, y: 400, width: 400, height: 300)
         let grown = PanelPlacement.topRightAnchored(current: anchored, newSize: CGSize(width: 500, height: 360), visibleFrame: CGRect(x: 0, y: 0, width: 1_600, height: 1_000))
         check(grown.x + 500 == anchored.maxX && grown.y + 360 == anchored.maxY, "zoom keeps the top-right corner fixed")
