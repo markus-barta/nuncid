@@ -27,7 +27,7 @@ enum ReleaseHistory {
             date: "16 December 2026",
             theme: "Card layout",
             headline: "Controls stay in place.",
-            intro: "Short cards in Single ticket view give the title more room. When a title wraps, the controls stay put in both views.",
+            intro: "Single ticket gives titles more room on short cards. In both views, preset cards grow downward when there’s space below.",
             items: [
                 ReleaseNoteItem(label: "Dense text", detail: "Nuncid skips distant rows sooner when matching ticket keys. Project suggestions keep their order if a tracker can’t refresh."),
                 ReleaseNoteItem(label: "Retry a lookup", detail: "When every lookup for a ticket on screen reports the same missing command, the card names it. Choose Retry in Single ticket or use Option + scroll over the card in Browse.")
