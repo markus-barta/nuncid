@@ -205,6 +205,30 @@ def cards(zoom):
                               "--overlay-compare-titles-probe", *detail,
                               "--overlay-guidance-probe", *extra, browse=False, preset=True)
 
+            # Worst preset for the source link. Keep every action fixed
+            # while the banner background clears the bottom of the link.
+            for contrast in ("normal", "high"):
+                appearance = ["--overlay-contrast-probe"] if contrast == "high" else []
+                def compact(label, *extra):
+                    return layout(f"banner-{contrast}-{label}-{mode}", zoom, *flags, *appearance,
+                                  "-presentation.width", "compact", "-presentation.textSize", "small",
+                                  "-presentation.density", "detailed", "--overlay-single-probe",
+                                  "--overlay-guidance-probe", *extra, browse=False, preset=True)
+                plain = compact("plain")
+                guide = compact("guidance", "--overlay-invalid-entry-probe")
+                pending = compact("retry", "--overlay-pending-retry-probe")
+                for shown in (guide, pending):
+                    compare(plain, shown, ("source", "resultKey", "resultState", "navigation", "close", "pin", "zoom"))
+                    if "bannerDivider" in shown:
+                        raise SystemExit("Divider crosses the compact heading")
+                compare({"guidanceDismiss": [264, 100, 24, 24]}, guide, ("guidanceDismiss",))
+                bottom = max(guide[k][1] + guide[k][3] for k in ("source", "resultKey", "resultState"))
+                if (guide["guidance"] != [0, 96, 300, 34] or bottom <= 101
+                        or guide["guidanceFill"] != [0, 102, 300, 28] or bottom > 102.5
+                        or abs(pending["retry"][0] + pending["retry"][2] / 2 - 150) > 0.5
+                        or abs(pending["retry"][1] + pending["retry"][3] / 2 - 113) > 0.5):
+                    raise SystemExit(f"Banner covers a heading or moved at {contrast} contrast in {mode}: {guide}")
+
             half = single("default", "50")
             minimum = single("default", "30")
             short = single("short", "70", "--overlay-short-title-probe")
@@ -218,6 +242,8 @@ def cards(zoom):
                                  ("retry", "--overlay-pending-retry-probe")):
                 shown = single(banner, "50", flag)
                 compare(half, shown, ("source", "resultKey", "resultState", "pin", "zoom"))
+                if "bannerDivider" not in shown:
+                    raise SystemExit(f"Missing divider on the clear {banner} at 50% in {mode}")
                 _, top, _, h = shown["summaryTitle"]
                 edge = min(shown[banner][1], shown["summary"][1] + shown["summary"][3] - 34)
                 if h < 14 or top + h > edge + 0.5:
@@ -578,7 +604,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 137, "cards-100": 179}
+    counts = {"settings": 100, "cards-30": 149, "cards-100": 179}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:

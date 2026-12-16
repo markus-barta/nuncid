@@ -1645,6 +1645,19 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: compact title clipped or displaced a neighbor\n", stderr)
             exit(1)
         }
+        var compact = PresentationPreferences.defaults
+        compact.width = .compact
+        compact.textSize = .small
+        compact.density = .detailed
+        let crowded = OverlayMetrics.ActionRow(preferences: compact, window: smallest, bodyScale: 0.5)
+        guard OverlayMetrics.bannerInset(height: smallHeight, row: crowded) == 6,
+              OverlayMetrics.bannerInset(height: smallHeight + 5, row: crowded) == 1,
+              OverlayMetrics.bannerInset(height: smallHeight + 6, row: crowded) == 0,
+              OverlayMetrics.bannerInset(height: smallHeight, row: defaultRow) == 0,
+              OverlayMetrics.bannerInset(height: smallHeight, row: nil) == 0 else {
+            fputs("self-test failed: banner backing covers the heading or moved at a safe size\n", stderr)
+            exit(1)
+        }
         print("Single ticket used the full width of a short card without resizing the window")
         let bodyHeight = shortLayout.size.height - InspectionZoom.headerHeight
         let reserved = 2 * (OverlayMetrics.compactRowHeight(shortTemporaryPreferences) + OverlayMetrics.sectionSpacing)

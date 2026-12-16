@@ -167,6 +167,7 @@ enum OverlayMetrics {
         let height: CGFloat
         let inset: CGFloat
         let top: CGFloat
+        let headingBottom: CGFloat
         let bottom: CGFloat
         let bodyInset: CGFloat
         let titleOffset: CGFloat
@@ -189,7 +190,8 @@ enum OverlayMetrics {
             top = custom ? (density == .compact ? 12 : 15) : inset
             let half = max(height * scale / 2, 9.5)
             let middle = (top + height / 2) * scale
-            bottom = middle + half + 2
+            headingBottom = middle + half
+            bottom = headingBottom + 2
             // Use some lower padding above the title when the body shrinks.
             // If that is still too tight, retain the heading in the summary.
             bodyInset = min(outerPadding, max(0, (middle - half - 1) / bodyScale))
@@ -203,6 +205,14 @@ enum OverlayMetrics {
     // Summary text stays at its display size even when the heading scales.
     // Retry matches the guidance banner's 24 pt control and 10 pt padding.
     static let bannerHeight: CGFloat = 34
+
+    // At minimum zoom the heading can extend into the banner padding.
+    // Keep the controls stationary and start the paint below the heading.
+    static func bannerInset(height: CGFloat, row: ActionRow?) -> CGFloat {
+        guard let row else { return 0 }
+        return min(6, max(0, ceil(row.headingBottom - (height - bannerHeight))))
+    }
+
     static let summaryTitleSize: CGFloat = 12
     private static let summaryLineHeight = lineHeight(for: .systemFont(ofSize: summaryTitleSize, weight: .semibold))
 
@@ -1446,8 +1456,18 @@ private struct OverlayContent: View {
         }
     }
 
+    private var bannerInset: CGFloat {
+        guard selectedLine != nil else { return 0 }
+        return OverlayMetrics.bannerInset(height: constrainedSize.height - InspectionZoom.headerHeight, row: actionRow)
+    }
+
+    @ViewBuilder private func bannerDivider(inset: CGFloat) -> some View {
+        if inset == 0 { Divider().measureForCardProbe("bannerDivider") }
+    }
+
     @ViewBuilder private var guidanceBanner: some View {
         if let guidance {
+            let inset = bannerInset
             HStack(spacing: 8) {
                 Text(guidance == .project && retry?.choosesTracker == true
                      ? "Press Esc, then click Choose tracker." : guidance.rawValue)
@@ -1457,14 +1477,20 @@ private struct OverlayContent: View {
                     Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
+                .measureForCardProbe("guidanceDismiss")
                 .accessibilityLabel("Dismiss guidance")
                 .help("Dismiss (Esc)")
             }
             .padding(.horizontal, 12).padding(.vertical, 4)
             .padding(.bottom, 2)
             .measureForCardProbe("guidance")
-            .background(Color(nsColor: .windowBackgroundColor))
-            .overlay(alignment: .top) { Divider() }
+            .background {
+                Color(nsColor: .windowBackgroundColor)
+                    .measureForCardProbe("guidanceFill")
+                    .padding(.top, inset)
+                    .contentShape(Rectangle())
+            }
+            .overlay(alignment: .top) { bannerDivider(inset: inset) }
         } else if let retry, retry.pending {
             Button(action: retry.submit) {
                 Label(retry.kind.label, systemImage: retry.kind.image).frame(minHeight: 18)
@@ -1475,7 +1501,7 @@ private struct OverlayContent: View {
             .measureForCardProbe("retry")
             .frame(maxWidth: .infinity)
             .frame(height: OverlayMetrics.bannerHeight)
-            .overlay(alignment: .top) { Divider() }
+            .overlay(alignment: .top) { bannerDivider(inset: bannerInset) }
         }
     }
 
