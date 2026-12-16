@@ -469,14 +469,19 @@ jobs:
           # Compare action rectangles in screen pixels, including any panel movement.
           for kind, zoom in (("preset", "100"), ("custom", "100"), ("preset", "300"), ("custom", "300"),
                              ("short-custom", "200"), ("short-detail", "200"), ("tall-preset", "300"),
-                             ("preset", "70"), ("custom", "90"), ("compact-standard", "100"), ("compact-large", "100")):
+                             ("preset", "70"), ("custom", "90"), ("compact-standard", "100"), ("compact-large", "100"),
+                             ("replace-title", "100"), ("replace-title", "300")):
               for browse in (False, True):
                   mode = "browse" if browse else "single"
                   pair = []
-                  for title in ("long", "short"):
+                  header_tops = []
+                  replacing = kind == "replace-title"
+                  for title in (("short", "long") if replacing else ("long", "short")):
                       name = f"title-{kind}-{zoom}-{mode}-{title}"
                       flags = ["--overlay-compare-titles-probe"]
-                      if kind == "custom":
+                      if replacing:
+                          flags.append("--overlay-replace-title-probe")
+                      elif kind == "custom":
                           flags.append("--overlay-minimum-stress-probe")
                       elif kind == "short-detail":
                           flags += ["--overlay-short-custom-probe", "--overlay-short-detail-probe"]
@@ -504,9 +509,15 @@ jobs:
                       left, top, width, _ = frames["panel"]
                       pixels = struct.unpack(">I", (output / f"{name}.png").read_bytes()[16:20])[0]
                       scale = pixels / width
+                      header_tops.append(top * scale)
                       pair.append({key: [(left+x)*scale, (top-y)*scale, w*scale, h*scale]
                                    for key, (x, y, w, h) in frames.items()})
                   compare(*pair, ("close", "navigation", "pin", "zoom", "source"))
+                  if replacing:
+                      if pair[1]["resultTitle"][3] < 1.8 * pair[0]["resultTitle"][3]:
+                          raise SystemExit(f"Replacement title did not wrap in {name}")
+                      if abs(header_tops[1] - header_tops[0]) > 0.5:
+                          raise SystemExit(f"Replacement moved the header in {name}")
           layout("neighbors-300", "300")
           enlarged = layout("empty-300", "300", "--overlay-empty-probe")
           if enlarged["status"][3] <= empty["status"][3]:

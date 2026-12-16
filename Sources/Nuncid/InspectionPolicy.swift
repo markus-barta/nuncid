@@ -9,7 +9,7 @@ struct DetectionMode: Equatable {
     func keepsWindow(pinned: Bool) -> Bool { enabled || pinned }
 }
 
-/// Keep the bottom-left pair readable by older versions. A Single ticket
+/// Keep the bottom-left pair readable by older versions. In either view a
 /// preset may change height while a lookup completes, so its top travels
 /// with the pair only when the user explicitly positions that window.
 struct PinnedPlacement {
