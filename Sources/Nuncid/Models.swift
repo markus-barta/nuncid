@@ -527,7 +527,8 @@ struct ProjectDescriptor: Hashable, Identifiable, Codable, Sendable {
         .init(key: "PHAROS", name: "Pharos", aliases: ["pharos", "pharos crm"], tracker: .ppm),
         .init(key: "START", name: "Start AGM", aliases: ["start", "start agm"], tracker: .pma),
     ]
-    var isSelectable: Bool { key != "GLINT" }
+    static func isSelectableKey(_ key: String) -> Bool { key != "GLINT" }
+    var isSelectable: Bool { Self.isSelectableKey(key) }
     static var selectable: [ProjectDescriptor] { selectable(from: known) }
     static func selectable(from projects: [ProjectDescriptor]) -> [ProjectDescriptor] {
         projects.filter { $0.isSelectable }.map { project in
@@ -539,6 +540,11 @@ struct ProjectDescriptor: Hashable, Identifiable, Codable, Sendable {
 }
 
 enum ProjectMatcher {
+    static func compactKey(_ literal: String?) -> String? {
+        guard let literal, literal.utf8.contains(UInt8(ascii: " ")) else { return literal }
+        return literal.filter { $0 != " " }
+    }
+
     static func cycle(_ direction: Int, projects: [ProjectDescriptor], current: String, tracker: Tracker?) -> ProjectDescriptor? {
         // Search aliases are irrelevant to arrows. Prefer the visible
         // tracker, then the first owner of the key, then the first project.
@@ -584,9 +590,9 @@ enum ProjectMatcher {
         }
 
         func suggestion(for rawQuery: String, current: String? = nil) -> Suggestion? {
+            let literal = rawQuery.containsOnlyASCII ? rawQuery.uppercased() : nil
             if rawQuery.contains(where: \.isNumber) {
-                guard rawQuery.containsOnlyASCII else { return nil }
-                let exact = rawQuery.uppercased()
+                guard let exact = literal else { return nil }
                 return projects.first { $0.key == exact }.map { Suggestion(project: $0, canApplyAutomatically: true) }
             }
             let query = normalize(rawQuery, locale: locale)
@@ -594,10 +600,15 @@ enum ProjectMatcher {
                 let fallback = projects.first(where: { $0.key == current }) ?? projects.first
                 return fallback.map { Suggestion(project: $0, canApplyAutomatically: false) }
             }
+            // Spaces are legal while typing names. A trailing or inserted
+            // space must not let a digit-stripped key outrank the real key.
+            let compact = ProjectMatcher.compactKey(literal)
             let length = query.count
             var winner: (index: Int, score: Int)?
+            var exactIndex: Int?
             var best = Int.min
             for (index, project) in projects.enumerated() {
+                if exactIndex == nil, project.key == compact { exactIndex = index }
                 let bias = project.key == current ? 5 : 0
                 for term in terms[index] {
                     let score: Int
@@ -625,6 +636,24 @@ enum ProjectMatcher {
                 }
             }
             guard let winner else { return nil }
+            // Normalization drops digits and accents. A name, alias or TEST2
+            // can otherwise outrank the literal key TEST. Show the key, but
+            // wait for Return before moving a number to a different project.
+            if let exactIndex, let literal, projects[exactIndex].key != projects[winner.index].key {
+                let ranked = projects[winner.index]
+                let words = literal.split(separator: " ")
+                // An actual multiword name or alias is still a search term.
+                let named = words.count > 1 && ([ranked.name] + ranked.aliases).contains {
+                    $0.containsOnlyASCII && $0.uppercased().split(separator: " ") == words
+                }
+                if !named { return Suggestion(project: projects[exactIndex], canApplyAutomatically: false) }
+            }
+            // Even after the current key disappears it is still an exact
+            // reference to the card. Do not send its number to a look-alike.
+            // Retired names use their declared historical route.
+            if let literal, literal == current, exactIndex == nil, ProjectDescriptor.isSelectableKey(literal) {
+                return Suggestion(project: projects[winner.index], canApplyAutomatically: false)
+            }
             // Current-project bias breaks ties. It must not turn a zero
             // score or completely unrelated letters into a timed lookup.
             let supported = winner.score > 0 && terms[winner.index].contains { term in
@@ -633,7 +662,7 @@ enum ProjectMatcher {
             let project = projects[winner.index]
             // Keep accented names and aliases searchable. A fuzzy Unicode
             // resemblance alone must wait for deliberate confirmation.
-            let intentional = rawQuery.containsOnlyASCII
+            let intentional = literal != nil
                 || ([project.name] + project.aliases).contains { $0.utf8.elementsEqual(rawQuery.utf8) }
             return Suggestion(project: project, canApplyAutomatically: supported && intentional)
         }
@@ -644,7 +673,7 @@ enum ProjectMatcher {
         return index.bestMatch(for: rawQuery, current: current)
     }
 
-    private static func normalize(_ value: String, locale: Locale) -> String {
+    static func normalize(_ value: String, locale: Locale) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
             .filter(\.isLetter)
             .lowercased()

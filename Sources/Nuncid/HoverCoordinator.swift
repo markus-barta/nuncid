@@ -1042,6 +1042,11 @@ enum LookupSourceLifecyclePolicy {
             func read(_ spec: CandidateSpec) -> TicketLine? {
                 sent.append(spec)
                 guard case let .issue(tracker, key) = spec, !key.hasPrefix("MISSING-") else { return nil }
+                if key.hasPrefix("GLINT-") {
+                    let canonical = "NUNCID-" + key.dropFirst(6)
+                    let data = Data(#"{"issue_key":"\#(canonical)","title":"Synthetic","status":"open"}"#.utf8)
+                    return TicketResolver.issueLine(data: data, tracker: tracker, key: key)
+                }
                 return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
             }
         }
@@ -1368,6 +1373,56 @@ enum LookupSourceLifecyclePolicy {
         let ticket = TicketLine(key: "OTHER-3", state: "open", title: "Previous", source: "ppm")
         overlay.replacePinnedResults([ticket])
         let frame = overlay.debugTrackerFrame
+        for rival in [ProjectDescriptor(key: "SAND2", name: "Second", aliases: [], tracker: .pma),
+                      ProjectDescriptor(key: "DECOY", name: "Sand", aliases: [], tracker: .pma)] {
+            refresh([rival, sand])
+            coordinator.handleInput(.letters("sand"))
+            coordinator.commitEditing(automatic: true)
+            guard coordinator.previewedProject?.key == "SAND", coordinator.editTask == nil,
+                  overlay.debugKeyHint == .pausedProject, await reads.sent.isEmpty else {
+                return ["another project won a literal key or started an automatic read"]
+            }
+            coordinator.handleInput(.escape)
+            coordinator.handleInput(.letters("sa"))
+            coordinator.handleInput(.text(" "))
+            coordinator.handleInput(.letters("nd"))
+            coordinator.commitEditing(automatic: true)
+            guard coordinator.previewedProject?.key == "SAND", coordinator.editTask == nil,
+                  overlay.debugKeyHint == .pausedProject, await reads.sent.isEmpty else {
+                return ["a space bypassed the exact project prompt"]
+            }
+            coordinator.handleInput(.escape)
+            refresh([sand, rival])
+            coordinator.handleInput(.letters("sand"))
+            guard let timer = coordinator.editTask, overlay.debugKeyHint == nil else {
+                return ["an unchanged exact winner lost its pause"]
+            }
+            coordinator.handleInput(.escape)
+            await timer.value
+            guard timer.isCancelled, await reads.sent.isEmpty else { return ["cancelled key started a request"] }
+            refresh([rival, sand, moved])
+            coordinator.handleInput(.letters("sand"))
+            guard overlay.debugKeyHint == .pausedProject, coordinator.editTask == nil else {
+                return ["a competing term bypassed the shared key prompt"]
+            }
+            coordinator.handleInput(.submit)
+            guard let choice = overlay.debugChoice, choice.key == "SAND-3", choice.options == [.ppm, .pma],
+                  choice.highlighted == nil, overlay.cancelTrackerChoice(), await reads.sent.isEmpty else {
+                return ["confirming a literal key bypassed its owner choice"]
+            }
+        }
+        for rival in [ProjectDescriptor(key: "OTHER2", name: "Second", aliases: [], tracker: .pma),
+                      ProjectDescriptor(key: "DECOY", name: "Other", aliases: [], tracker: .pma)] {
+            refresh([rival])
+            coordinator.handleInput(.letters("other"))
+            coordinator.commitEditing(automatic: true)
+            guard coordinator.previewedProject?.key == rival.key, coordinator.editTask == nil,
+                  overlay.debugKeyHint == .pausedProject, overlay.selectedLine == ticket,
+                  await reads.sent.isEmpty else { return ["a missing current key automatically reused its number"] }
+            coordinator.handleInput(.escape)
+        }
+        print("Missing current project keys kept their number until Return")
+        print("Contested exact project keys waited for Return and kept the tracker choice unselected")
         for automatic in [false, true] {
             for list in [[salt, sand], [moved], [sand, moved], []] {
                 refresh([sand, salt])
@@ -1722,6 +1777,150 @@ enum LookupSourceLifecyclePolicy {
         print("Project arrows and suggestions asked before switching the same ticket to a new tracker")
         print("Unrelated project guesses waited for Return and a transposition applied after 320 ms")
         print("Project preview refresh: 8 changed or missing routes, zero automatic reads, stable 320 ms pause")
+        return await coordinator.checkRenamedProjects(near: center) { await reads.sent }
+    }
+
+    private func checkRenamedProjects(near center: CGPoint, history: () async -> [CandidateSpec]) async -> [String] {
+        func refresh(_ list: [ProjectDescriptor]) {
+            TrackerDirectory.shared.replace(connections: TrackerConnection.defaults, projects: list, persist: false)
+        }
+        // A historical request can display a canonical reply. Keep the saved
+        // binding literal, but protect both spellings when reusing the number.
+        let moves: [(Tracker, Tracker, Bool)] = [(.pma, .ppm, true), (.pma, .ppm, false),
+                                                 (.ppm, .pma, true), (.ppm, .pma, false)]
+        for (index, move) in moves.enumerated() {
+            let (origin, destination, historical) = move
+            let number = 910 + index
+            let project = historical ? "GLINT" : "NUNCID"
+            let key = "\(project)-\(number)"
+            let canonical = "NUNCID-\(number)"
+            let original = ProjectDescriptor(key: "NUNCID", name: "Nuncid", aliases: [], tracker: origin)
+            let changed = ProjectDescriptor(key: "NUNCID", name: "Nuncid", aliases: [], tracker: destination)
+            closePinned()
+            refresh([original])
+            performManualLookup()
+            handleInput(.paste(key))
+            await editTask?.value
+            let pin = PinnedTicketContext(project: project, number: number)
+            guard overlay.selectedLine?.key == canonical, PinnedTicketContext.load(defaults: entryDefaults) == pin,
+                  pin.verifiedTracker(defaults: entryDefaults) == origin else {
+                return ["a historical reply rewrote the saved binding for \(number)"]
+            }
+            closePinned()
+            refresh([changed])
+            performManualLookup()
+            let other = historical ? "NUNCID" : "GLINT"
+            let previous = priorOwner(for: other, reusingContext: true)
+            let before = await history()
+            guard previous.tracker == origin, !previous.confirm else { return ["lost prior owner for \(number)"] }
+            func asked(_ owner: Tracker?) -> Bool {
+                guard let choice = overlay.debugChoice, choice.key == canonical, choice.highlighted == nil,
+                      choice.previousTracker == owner, choice.options == [destination],
+                      editTask == nil else { return false }
+                return overlay.cancelTrackerChoice()
+            }
+            for action in 0..<4 {
+                switch action {
+                case 0: cycleProject(-1)
+                case 1: cycleProject(1)
+                default:
+                    handleInput(.letters(action == 2 ? "glin" : "nunc"))
+                    handleInput(.submit)
+                }
+                guard asked(origin), await history() == before,
+                      pin.verifiedTracker(defaults: entryDefaults) == origin else {
+                    return ["renamed project switched tracker on action \(action) for \(number)"]
+                }
+            }
+            if historical {
+                entryDefaults.set(destination.rawValue, forKey: "lastSeenTracker")
+                cycleProject(1)
+                guard asked(nil) else { return ["a legacy rename authorized a tracker for \(number)"] }
+                let line = TicketLine(key: key, state: "open", title: "Synthetic", source: origin.rawValue)
+                overlay.showExploration([line], status: nil, near: center)
+                cycleProject(-1)
+                guard asked(origin) else { return ["a visible historical ticket moved for \(number)"] }
+                overlay.showPinnedStatus("Missing", miss: .init(project: project, number: number, tracker: origin))
+                cycleProject(1)
+                guard asked(origin), await history() == before else { return ["a historical miss moved for \(number)"] }
+            }
+            refresh([original])
+            cycleProject(1)
+            await editTask?.value
+            guard overlay.debugChoice == nil, overlay.selectedLine?.key == canonical,
+                  overlay.selectedLine?.source == origin.rawValue else {
+                return ["a same-owner rename required confirmation for \(number)"]
+            }
+        }
+        let competing = ProjectDescriptor(key: "OTHER", name: "Other", aliases: ["glint", "nuncid"], tracker: .pma)
+        refresh([competing])
+        guard let last = currentContext?.number else { return ["lost the canonical ticket"] }
+        let prior = await history()
+        func typeProject(_ query: String) {
+            for character in query {
+                if let event = PinnedInputEvent.typed(String(character)) { handleInput(event) }
+            }
+        }
+        for (query, expected) in [("glint", "GLINT"), ("glint ", "GLINT"), ("gl int", "GLINT"),
+                                  ("nuncid", "NUNCID"), ("nún cid", "NUNCID")] {
+            typeProject(query)
+            guard editTask == nil, overlay.debugKeyHint == .pausedProject else {
+                return ["competing rename lacked the Return hint"]
+            }
+            commitEditing(automatic: true)
+            guard editTask == nil, overlay.debugChoice == nil, await history() == prior else {
+                return ["a competing rename applied on the timer"]
+            }
+            handleInput(.submit)
+            guard let choice = overlay.debugChoice, choice.replacingProject == expected,
+                  choice.highlighted == nil, choice.key == "OTHER-\(last)", editTask == nil,
+                  overlay.cancelTrackerChoice(), await history() == prior else {
+                return ["a competing search hint overrode a declared project name"]
+            }
+        }
+        handleInput(.paste("https://pm.barta.cm/issues/GLINT-920"))
+        await editTask?.value
+        guard overlay.selectedLine?.key == "NUNCID-920", overlay.selectedLine?.source == "ppm",
+              await history() == prior + [.issue(tracker: .ppm, key: "GLINT-920")] else {
+            return ["a historical link lost its explicit tracker"]
+        }
+        for github in [false, true] {
+            closePinned()
+            for key in PinnedTicketContext.storedKeys { entryDefaults.removeObject(forKey: key) }
+            if github {
+                let run = TicketLine(key: "Run 73", state: "open", title: "Synthetic run", source: "gh")
+                overlay.showExploration([run], status: nil, near: center)
+            } else {
+                performManualLookup()
+            }
+            let before = await history()
+            typeProject("glint")
+            guard editTask == nil, overlay.debugKeyHint == .pausedProject else {
+                return ["a competing project armed a timer before the first number"]
+            }
+            commitEditing(automatic: true)
+            handleInput(.digits("42"))
+            guard editTask == nil, editState.appliedProject == nil, currentContext == nil,
+                  PinnedTicketContext.load(defaults: entryDefaults) == nil, await history() == before else {
+                return ["digits used an unconfirmed competing project"]
+            }
+            handleInput(.escape)
+            typeProject("gl int")
+            handleInput(.submit)
+            guard editState.appliedProject == "OTHER", editTask == nil, await history() == before else {
+                return ["Return did not explicitly choose the competing project"]
+            }
+            let digits = github ? "922" : "921"
+            handleInput(.digits(digits))
+            handleInput(.submit)
+            await editTask?.value
+            guard overlay.selectedLine?.key == "OTHER-\(digits)",
+                  await history() == before + [.issue(tracker: .pma, key: "OTHER-\(digits)")] else {
+                return ["missing confirmed project after the first number"]
+            }
+        }
+        print("Competing historical spellings waited for Return before and after the first number")
+        print("Renamed projects required confirmation before changing trackers and preserved the original binding")
         return []
     }
 
@@ -3037,23 +3236,35 @@ enum LookupSourceLifecyclePolicy {
         let route: TrackerDirectory.ManualRoute
     }
 
-    private func continuingTracker(for project: String) -> Tracker? {
-        guard let line = overlay.selectedLine, Self.projectAndNumber(from: line.key)?.0 == project,
-              line.id == "\(line.source):\(line.key)" else { return nil }
-        return Tracker(rawValue: line.source)
+    private var visibleIssue: (project: String, tracker: Tracker?)? {
+        guard let line = overlay.selectedLine, let (project, _) = Self.projectAndNumber(from: line.key) else { return nil }
+        let verified = line.id == "\(line.source):\(line.key)"
+        return (project, verified ? Tracker(rawValue: line.source) : nil)
     }
 
-    // Previous ownership can only require a choice. It never picks an
-    // owner for a shared project or overrides a visible ticket or miss.
+    private func continuingTracker(for project: String) -> Tracker? {
+        // Only a literal match may authorize continuation on the visible tracker.
+        guard let issue = visibleIssue, issue.project == project else { return nil }
+        return issue.tracker
+    }
+
+    // Previous ownership can require confirmation, never grant permission.
     private func priorOwner(for project: String, reusingContext: Bool) -> (tracker: Tracker?, confirm: Bool) {
+        func matches(_ previous: String) -> Bool {
+            previous == project || (reusingContext &&
+                TrackerDirectory.routingKey(for: previous) == TrackerDirectory.routingKey(for: project))
+        }
         // A miss only supersedes the pin for the project it names.
-        if let miss = overlay.missedIssue, miss.project == project {
+        if let miss = overlay.missedIssue, matches(miss.project) {
             return (miss.tracker, miss.tracker == nil)
         }
         guard reusingContext, !inGitHubContext else { return (nil, false) }
-        if overlay.selectedLine != nil { return (continuingTracker(for: project), false) }
+        if overlay.selectedLine != nil {
+            guard let issue = visibleIssue, matches(issue.project) else { return (nil, false) }
+            return (issue.tracker, issue.tracker == nil)
+        }
         guard let pin = PinnedTicketContext.load(defaults: entryDefaults),
-              pin.project == project, pin.number != nil else { return (nil, false) }
+              matches(pin.project), pin.number != nil else { return (nil, false) }
         let owner = pin.verifiedTracker(defaults: entryDefaults)
         return (owner, owner == nil)
     }
@@ -3076,8 +3287,15 @@ enum LookupSourceLifecyclePolicy {
             let match = TrackerDirectory.shared.preview(for: editState.projectQuery, current: context?.project ?? "")
             previewedProject = match
             if let match {
+                var prompt: LiteralKeyHint?
+                if !match.canApplyAutomatically {
+                    let literal = match.query.containsOnlyASCII ? match.query.uppercased() : nil
+                    let compact = ProjectMatcher.compactKey(literal)
+                    let needsReturn = match.conflictingRename != nil || compact == match.key || literal == match.current
+                    prompt = needsReturn ? .pausedProject : .reviewProject
+                }
                 overlay.setInput(editState.projectQuery, projectPreview: match.key,
-                                 keyHint: match.canApplyAutomatically ? nil : .reviewProject, gitHub: inGitHubContext)
+                                 keyHint: prompt, gitHub: inGitHubContext)
                 if match.canApplyAutomatically { scheduleResolve(after: 0.32) }
             } else {
                 overlay.setInput(editState.projectQuery, keyHint: .incomplete, gitHub: inGitHubContext)
@@ -3162,7 +3380,7 @@ enum LookupSourceLifecyclePolicy {
             editState.clear()
             if let number = context?.number {
                 resolveDirect(project: match.key, number: number, preview: match,
-                              replacingProject: changed ? previous?.key ?? match.key : nil)
+                              replacingProject: changed ? previous?.key ?? match.key : match.conflictingRename)
             } else {
                 // A project chosen without a ticket number is useful on its own.
                 // Over GitHub this is only a local prefix. Keep the saved
