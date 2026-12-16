@@ -1839,14 +1839,14 @@ private final class ExplorationMarkerView: NSView {
                     for reverse in [false, true] {
                         for verified in [false, true] {
                             clear()
-                            for (step, rows) in (reverse ? [wide, narrow] : [narrow, wide]).enumerated() {
-                                publishRows(rows)
+                            let pair = reverse ? [wide, narrow] : [narrow, wide]
+                            for step in pair.indices {
+                                publishRows(pair[step])
                                 guard let job = current(), job.specs.isEmpty,
                                       job.confirmation?.inferredRepository != false else {
                                     return ["inferred GitHub read for \(verb), layout \(i), step \(step)"]
                                 }
-                                if rows[0].text == prefix, rows.count == 2, step == 0,
-                                   job.confirmation?.spec == nil { return ["missed repository choice"] }
+                                if !reverse, step == 0, job.confirmation?.spec == nil { return ["missed repository choice"] }
                                 if step == 0, verified { session.jobs[job.id]?.outcome = .matched }
                                 session.automaticEnabled = true
                                 session.pump()
