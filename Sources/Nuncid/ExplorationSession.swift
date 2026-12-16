@@ -1712,7 +1712,6 @@ private final class ExplorationMarkerView: NSView {
         let long = row(String(repeating: " ", count: 2049) + "notes", 8)
         let partials = [[row("PR #722 https://github.com/example/ap", end: true)],
                         [label, row("hub.com/example/app", 1, start: true)],
-                        [command, row("--repo example/ap", 1, end: true)],
                         [row("gh pr view 722", end: true)], [command, url, long], [label, long]]
         for (index, partial) in partials.enumerated() {
             let complete = [partial[0].text.hasPrefix("gh") ? command : label, url]
@@ -1777,11 +1776,103 @@ private final class ExplorationMarkerView: NSView {
             publishRows(crop)
             return current()?.id == resolved.id && current()?.specs == [expected]
         }
+        func checkMissing(_ crop: [OCRContextFragment], _ unscoped: [OCRContextFragment],
+                          _ full: [OCRContextFragment], _ expected: CandidateSpec, reverse: Bool, verified: Bool) -> Bool {
+            clear()
+            publishRows(reverse ? unscoped : crop)
+            guard let prior = current(), prior.specs == (reverse ? [expected] : []) else { return false }
+            if reverse, verified { session.jobs[prior.id]?.outcome = .matched }
+            publishRows(reverse ? crop : unscoped)
+            publishRows(unscoped)
+            session.automaticEnabled = true
+            session.pump()
+            session.automaticEnabled = false
+            guard let offered = current(), offered.specs.isEmpty, offered.confirmation?.spec == expected,
+                  offered.confirmation?.conflictingRepository == true, session.workers.isEmpty else { return false }
+            publishRows(full)
+            return current()?.specs == [expected]
+        }
+        // A clipped flag is stronger evidence than an unrelated partial URL.
+        // Even a matching prefix may name another repository or host.
+        let pictured = [row("gh pr view 722 --repo github.com/example/app")]
+        for value in ["example/ap", "example/oth", "github.com/example/app"] {
+            let tail = "--repo " + value
+            let crops = [[command, row(tail, 1, end: true)], [row("gh pr view 722 " + tail, end: true)],
+                         [row("gh pr view 722\n" + tail, end: true)]]
+            for crop in crops {
+                for reverse in [false, true] {
+                    for verified in [false, true] {
+                        guard checkMissing(crop, [command, url], pictured, linked, reverse: reverse, verified: verified) else {
+                            return ["clipped repository borrowed a window link or failed to recover"]
+                        }
+                    }
+                }
+                clear()
+                publish()
+                publishRows(crop)
+                guard current()?.specs.isEmpty == true else { return ["clipped repository retained a hint"] }
+                publishRows([command, url])
+                publishRows(crop)
+                guard current()?.confirmation?.spec == linked, current()?.specs.isEmpty == true else {
+                    return ["clipped repository lost a repository choice"]
+                }
+            }
+        }
+        var optionChecks = 0, repeatedChecks = 0
         var hostChecks = 0, quoteChecks = 0, neighborChecks = 0, missingChecks = 0
         for command in commands {
             let path = command.hasPrefix("gh run") ? "actions/runs" : "pull"
             let link = row("https://github.com/example/app/\(path)/722", 6)
             let expected: CandidateSpec = command.hasPrefix("gh run") ? .workflowRun(id: 722, repo: different) : linked
+            // A wrapped option may itself have a value. Include quoted pipes
+            // and spaces, a second flag, and a host cut before its first slash.
+            let options = ["--json state", "--json=state", "--jq '.state'", "--jq='.state | length'",
+                           "-q '.title'", "-q=.title", "--template '{{ .title }}'", "--template='{{ .number }}'",
+                           "-t '{{ .state }}'", "-t='{{ .title }}'", "--attempt 2", "--attempt=2",
+                           "--repo github.com/example/app", "-R example/app", "--json files -q '.files[] | .name'"]
+            let unscoped = [row(command), link]
+            let complete = [row(command + " --repo github.com/example/app")]
+            // The first complete flag must not hide a second one on a
+            // wrapped line, including after a successful narrower read.
+            for first in ["--repo github.com/example/app", "-R example/app"] {
+                for reverse in [false, true] {
+                    for score in [0.8, 0.9, 1.0] {
+                        let head = command + " " + first
+                        let tail = row("--json state --repo github.example/team/private", 1)
+                        let wide = [row(head, score: reverse ? score : 0.9), tail, link]
+                        for before in [head, command] {
+                            let narrow = [row(before, score: reverse ? 0.9 : score), link]
+                            for verified in [false, true] {
+                                guard checkHost(narrow, wide, reverse: reverse, verified: verified) else {
+                                    return ["first repository flag hid a second host"]
+                                }
+                                repeatedChecks += 1
+                            }
+                        }
+                    }
+                }
+            }
+            for option in options {
+                func layouts(_ value: String, clipped: Bool) -> [[OCRContextFragment]] {
+                    let tail = option + " --repo " + value
+                    return [[row(command + " " + tail, end: clipped), link],
+                            [row(command), row(tail, 1, end: clipped), link],
+                            [row(command + "\n" + tail, end: clipped), link]]
+                }
+                let foreign = layouts("github.example/team/private", clipped: false)
+                let incomplete = layouts("git.exam", clipped: true)
+                for reverse in [false, true] {
+                    for verified in [false, true] {
+                        for i in foreign.indices {
+                            guard checkHost(unscoped, foreign[i], reverse: reverse, verified: verified),
+                                  checkMissing(incomplete[i], unscoped, complete, expected, reverse: reverse, verified: verified) else {
+                                return ["repository after \(option) lost protection at layout \(i), reverse \(reverse), verified \(verified)"]
+                            }
+                            optionChecks += 1
+                        }
+                    }
+                }
+            }
             for (prefix, value) in flags {
                 let option = prefix.trimmingCharacters(in: .whitespaces)
                 let tail = prefix + value
@@ -1825,23 +1916,9 @@ private final class ExplorationMarkerView: NSView {
                         let dangling = [head, row(value, 1), link]
                         let unscoped = [row(command, score: reverse ? 0.9 : score), link]
                         for verified in [false, true] {
-                            clear()
-                            publishRows(reverse ? unscoped : dangling)
-                            guard let prior = current(), prior.specs == (reverse ? [expected] : []) else {
-                                return ["unexpected initial repository for split value"]
+                            guard checkMissing(dangling, unscoped, full, expected, reverse: reverse, verified: verified) else {
+                                return ["split repository value skipped confirmation or did not recover"]
                             }
-                            if reverse, verified { session.jobs[prior.id]?.outcome = .matched }
-                            publishRows(reverse ? dangling : unscoped)
-                            publishRows(unscoped)
-                            session.automaticEnabled = true
-                            session.pump()
-                            session.automaticEnabled = false
-                            guard let offered = current(), offered.specs.isEmpty, offered.confirmation?.spec == expected,
-                                  offered.confirmation?.conflictingRepository == true, session.workers.isEmpty else {
-                                return ["a window link answered an incomplete repository flag"]
-                            }
-                            publishRows(full)
-                            guard current()?.specs == [expected] else { return ["complete command failed to resolve split value"] }
                             missingChecks += 1
                         }
                     }
@@ -1898,6 +1975,8 @@ private final class ExplorationMarkerView: NSView {
         print("Other hosts blocked \(hostChecks) overlapping command lookups and retired a completed result")
         print("Quoted public flags survived \(quoteChecks) cropped command comparisons")
         print("Output and adjacent commands allowed \(neighborChecks) public repository recoveries")
+        print("Wrapped second flags vetoed \(repeatedChecks) conflicting repository lookups")
+        print("Valued options preserved other-host blocks and cropped-host choices in \(optionChecks) pairs")
         print("Missing repository flags required confirmation without a read in \(missingChecks) cases")
 
         // The same lookup may also back an independent occurrence.
