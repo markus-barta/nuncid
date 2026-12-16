@@ -1171,6 +1171,9 @@ struct SettingsConfirmation {
                     overlay.showGuidance(message)
                 }
             }
+            if CommandLine.arguments.contains("--overlay-pending-retry-probe") {
+                overlay.retryStarted("NUNCID-36")
+            }
             if CommandLine.arguments.contains("--overlay-github-guidance-probe") {
                 overlay.replacePinnedResults([TicketLine(key: "#42", state: "open", title: "Synthetic pull request",
                     source: "gh", metadata: "example/demo", identity: "pr:example/demo:42")])

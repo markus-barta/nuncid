@@ -1600,10 +1600,16 @@ private actor ResolverConcurrencyProbe {
         let smallest = InspectionZoom.minimumWindow
         let smallHeight = smallest.height - InspectionZoom.headerHeight
         let smallRow = OverlayMetrics.ActionRow(preferences: singleCard, window: smallest, bodyScale: scale)
-        guard OverlayMetrics.summaryTitleLines(height: smallHeight, row: smallRow) == 2,
-              OverlayMetrics.summaryTitleLines(height: smallRow.bottom + 20, row: smallRow) == 1,
-              OverlayMetrics.summaryTitleLines(height: smallHeight, row: nil) == 1,
-              OverlayMetrics.summaryTitleLines(height: 105, row: nil) == 2 else {
+        let defaultRow = OverlayMetrics.ActionRow(preferences: .defaults, window: smallest, bodyScale: 0.5)
+        guard OverlayMetrics.summaryTitleLines(height: smallHeight, row: smallRow, hasBanner: false) == 2,
+              OverlayMetrics.summaryTitleLines(height: smallHeight, row: defaultRow, hasBanner: false) == 2,
+              OverlayMetrics.summaryTitleLines(height: 95, row: defaultRow, hasBanner: false) == 2,
+              OverlayMetrics.summaryTitleLines(height: 95, row: defaultRow, hasBanner: true) == 1,
+              OverlayMetrics.summaryTitleLines(height: smallHeight, row: defaultRow, hasBanner: true) == 0,
+              OverlayMetrics.summaryTitleLines(height: 108, row: defaultRow, hasBanner: true) == 2,
+              OverlayMetrics.summaryTitleLines(height: smallRow.bottom + 20, row: smallRow, hasBanner: false) == 1,
+              OverlayMetrics.summaryTitleLines(height: smallHeight, row: nil, hasBanner: false) == 1,
+              OverlayMetrics.summaryTitleLines(height: 105, row: nil, hasBanner: true) == 2 else {
             fputs("self-test failed: compact title clipped or displaced a neighbor\n", stderr)
             exit(1)
         }
