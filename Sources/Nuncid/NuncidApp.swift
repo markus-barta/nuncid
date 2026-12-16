@@ -1080,9 +1080,10 @@ struct SettingsConfirmation {
                     case "confirm-host", "confirm-wrap", "confirm-long": message = GitHubHostConfirmation.headline
                     case "reading": message = "Reading text… · Esc to cancel"
                     case "checking": message = "Checking LONGPROJECT1-123456789…"
-                    case "link-miss":
+                    case "link-miss", "link-missing-paimos":
                         message = ExplorationPolicy.missStatus(literal: "LONGPROJECT1-123456789",
-                            specs: [.issue(tracker: Tracker(rawValue: "sample-tracker")!, key: "LONGPROJECT1-123456789")])
+                            specs: [.issue(tracker: Tracker(rawValue: "sample-tracker")!, key: "LONGPROJECT1-123456789")],
+                            missingTool: state == "link-missing-paimos" ? .paimos : nil)
                     case "miss", "retry", "retry-wrap", "retry-long", "retrying", "missing-gh", "missing-paimos", "timed-out", "oversized":
                         message = ExplorationPolicy.manualMiss(target, problem: problem)
                     case "context": message = "#123456789 · Reference type and scope needed. Add context or paste a complete reference."

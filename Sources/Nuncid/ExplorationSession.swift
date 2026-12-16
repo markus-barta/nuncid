@@ -27,6 +27,7 @@ private struct ExplorationJob {
     var outcome: ExplorationOutcome = .queued
     var lines: [TicketLine] = []
     var matches: [CandidateSpec] = []
+    var missingTool: LookupFailure.Tool?
     var expiresAt: Date?
 }
 
@@ -485,6 +486,7 @@ private final class ExplorationMarkerView: NSView {
             jobs[id] = job
         }
         if retry, job.outcome == .missed {
+            job.missingTool = nil
             job.outcome = .queued
             jobs[id] = job
             // Bypass only these negative entries, never the entire cache.
@@ -559,10 +561,11 @@ private final class ExplorationMarkerView: NSView {
         case .missed:
             if !overlay.browsesResults, !job.specs.isEmpty, job.confirmation == nil {
                 let target = ExplorationPolicy.missTarget(literal: job.literal, specs: job.specs)
-                let message = "No match for " + target
+                let message = ExplorationPolicy.missStatus(literal: job.literal, specs: job.specs,
+                                                           missingTool: job.missingTool, browse: false)
                 overlay.showExploration([], status: message, near: point, refreshing: refreshing,
                                         gitHub: job.category == .pullRequest || job.category == .workflowRun) { [weak self] in
-                    self?.overlay.offerRetry(target) { [weak self] in
+                    self?.overlay.offerRetry(target, problem: job.missingTool.map(ManualLookupProblem.unavailable)) { [weak self] in
                         guard let self else { return }
                         guard acceptsAction(for: job) else {
                             overlay.showPinnedStatus("Reference changed · Point again to retry")
@@ -574,7 +577,8 @@ private final class ExplorationMarkerView: NSView {
                 onStateChange?(true, false, message)
                 return
             }
-            status = overlay.browsesResults ? ExplorationPolicy.missStatus(literal: job.literal, specs: job.specs)
+            status = overlay.browsesResults
+                ? ExplorationPolicy.missStatus(literal: job.literal, specs: job.specs, missingTool: job.missingTool)
                 : "No match for " + job.literal
         case .matched: status = nil
         }
@@ -662,13 +666,15 @@ private final class ExplorationMarkerView: NSView {
                 let specs = job.matches.isEmpty ? job.specs : job.matches
                 let access: TrackerDirectory.IssueAccess? = job.category == .issue
                     ? .init(job.explicitIssue ? .explicit : .screen, revision: job.revision) : nil
-                let results = await resolver.resolveScreen(specs, read: read, access: access)
+                let (results, missingTool) = await resolver.resolveScreen(specs, read: read, access: access)
                 guard !Task.isCancelled, isActive, generation == sessionGeneration, mayContinue(read) else { return }
                 if let access, !specs.allSatisfy(access.permits) {
                     retireChangedRoute(job)
                     return
                 }
                 let lines = results.map(\.line)
+                // A revisit can cover only a subset of the original owners.
+                jobs[id]?.missingTool = specs == job.specs ? missingTool : nil
                 jobs[id]?.lines = lines
                 // A temporary failure on one verified route must not remove it
                 // from future revisits. A full miss allows explicit retry of all.
@@ -1887,8 +1893,14 @@ private final class ExplorationMarkerView: NSView {
                                   category: .issue, revision: directory.configuration.revision, outcome: .missed)
         session.jobs[miss.id] = miss
         session.select(miss.id, retry: false, near: point)
-        guard let retry = overlay.debugRetry, overlay.debugVisibleStatus?.contains("scroll") != true else {
+        guard overlay.debugRetry != nil, overlay.debugVisibleStatus?.contains("scroll") != true else {
             return ["single ticket did not offer explicit retry"]
+        }
+        session.jobs[miss.id]?.missingTool = .paimos
+        session.select(miss.id, retry: false, near: point)
+        guard let retry = overlay.debugRetry, overlay.debugVisibleStatus?.hasPrefix("Can’t find paimos · ") == true,
+              overlay.debugVisibleStatus?.contains("scroll") == false else {
+            return ["missing screen command lost the target or showed a wheel hint"]
         }
         guard survivesPin({ overlay.debugRetry != nil }), coordinator.toggleMenuTargetSelection() else {
             return ["pinning lost the screen retry action"]
@@ -1903,9 +1915,10 @@ private final class ExplorationMarkerView: NSView {
         await reset.value
         await session.workers[miss.id]?.value
         guard await fixture.calls == 1, session.jobs[miss.id]?.matches == [routes[1]],
-              overlay.selectedLine?.id == original[1].id else {
+              session.jobs[miss.id]?.missingTool == nil, overlay.selectedLine?.id == original[1].id else {
             return ["single ticket retry changed route or ran twice"]
         }
+        print("Missing screen command kept the target and cleared after Retry")
         print("Single ticket kept source refresh and retried the same missed target once")
         session.holdPresentation()
         overlay.chooseTracker(for: "SHARED-2", options: owners, verified: false) { _ in }
