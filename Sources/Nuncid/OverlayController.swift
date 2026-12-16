@@ -3599,6 +3599,9 @@ private struct OverlayRootView: View {
 
     func dismissMiss() {
         guard missedIssue != nil || manualMiss else { return }
+        // Dismissing a manual miss returns to an empty card. Screen
+        // actions never pass this guard and keep their owner requirement.
+        awaitingScreenTracker = false
         clearRetry()
         statusText = nil
         viewState.statusText = nil

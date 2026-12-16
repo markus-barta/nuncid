@@ -518,7 +518,13 @@ private final class ExplorationMarkerView: NSView {
               live.lines == job.lines, screen.available else { return false }
         guard job.category == .issue else { return true }
         let access = TrackerDirectory.IssueAccess(job.explicitIssue ? .explicit : .screen, revision: job.revision)
-        return job.specs.allSatisfy(access.permits)
+        guard job.specs.allSatisfy(access.permits) else {
+            // A rejected picker or retry must not return on a later
+            // refresh, including dismissal of a number-entry hint.
+            retireChangedRoute(job)
+            return false
+        }
+        return true
     }
 
     private func presentChoice(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool) {
@@ -2622,6 +2628,43 @@ private final class ExplorationMarkerView: NSView {
         guard overlay.selectedLine == nil, selections == before, await fixture.calls == 0 else {
             return ["a stale tracker choice reached the card or launched a lookup"]
         }
+        func staysRetired(_ reason: String) async -> Bool {
+            for dismiss in ["escape", "backspace", "button"] {
+                guard session.selected == nil, !overlay.hasExplorationAction,
+                      overlay.debugVisibleStatus == reason else { return false }
+                coordinator.debugInput(.digits("4"))
+                guard overlay.debugGuidance == .screenIssue else { return false }
+                switch dismiss {
+                case "escape": coordinator.escapeInspection()
+                case "backspace": coordinator.debugInput(.backspace)
+                default: overlay.dismissGuidance(resumeSelection: true)
+                }
+                guard overlay.debugVisibleStatus == reason, overlay.debugGuidance == nil,
+                      !overlay.hasExplorationAction, !overlay.isChoosingTracker,
+                      !coordinator.debugEntryPending, session.workers.isEmpty, await fixture.calls == 0 else {
+                    return false
+                }
+            }
+            return true
+        }
+        guard await staysRetired("Tracker changed · Point at the ticket again") else {
+            return ["a rejected tracker choice returned after guidance"]
+        }
+        let rejected = ExplorationJob(id: "old", literal: job.literal, specs: [routes[0]], contextReason: "Fixture",
+                                      category: .issue, revision: job.revision, outcome: .missed)
+        session.jobs[rejected.id] = rejected
+        session.select(rejected.id, retry: false, near: point)
+        guard let rejectedRetry = overlay.debugRetry else { return ["missing old tracker retry"] }
+        rejectedRetry()
+        guard await staysRetired("Reference changed · Point again to retry") else {
+            return ["a rejected retry returned after guidance"]
+        }
+        // Use the remaining owner for the independent source-scroll check.
+        job = ExplorationJob(id: job.id, literal: job.literal, specs: [routes[1]], contextReason: "Fixture",
+                             category: .issue, revision: directory.configuration.revision,
+                             outcome: .matched, lines: [original[1]], matches: [routes[1]])
+        session.jobs[job.id] = job
+        session.select(job.id, retry: false, near: point)
         print("Single ticket required a keyboard choice for shared keys and rejected changed owners without a read")
         var send: ((NSEvent) -> Void)?
         session.automaticEnabled = true
