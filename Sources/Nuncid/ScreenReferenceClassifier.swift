@@ -789,7 +789,6 @@ enum ScreenReferenceClassifier {
         var above: (OCRContextFragment, Double)?
         var below: (OCRContextFragment, Double)?
         for (otherIndex, other) in fragments.enumerated() where otherIndex != index && other.contextGroup == target.contextGroup {
-            guard (other.text as NSString).length <= maximumCharactersPerFragment else { continue }
             guard let a = target.region, let b = other.region else {
                 if target.region == nil, other.region == nil, abs(other.lineIndex - target.lineIndex) == 1 {
                     if other.lineIndex < target.lineIndex { above = (other, 1) } else { below = (other, 1) }
@@ -799,11 +798,13 @@ enum ScreenReferenceClassifier {
             let h = max(a.height, b.height)
             guard h > 0 else { continue }
             let vertical = abs((a.y + a.height / 2) - (b.y + b.height / 2))
+            // Both neighbor rules exclude distant rows. Count graphemes only for rows in reach.
+            guard vertical <= h * 2.2 else { continue }
             let charWidth = max(a.width / Double(max(1, target.text.count)), b.width / Double(max(1, other.text.count)))
             let horizontal = max(0, max(a.x, b.x) - min(a.x + a.width, b.x + b.width))
             if vertical <= h * 0.4, horizontal <= min(0.04, charWidth * 3) { sameRow.append(other); continue }
             let overlap = min(a.x + a.width, b.x + b.width) - max(a.x, b.x)
-            guard vertical > h * 0.4, vertical <= h * 2.2,
+            guard vertical > h * 0.4,
                   abs(a.x - b.x) <= min(0.05, charWidth * 4),
                   overlap >= min(a.width, b.width) * 0.6 else { continue }
             if b.y > a.y, above == nil || vertical < above!.1 { above = (other, vertical) }
