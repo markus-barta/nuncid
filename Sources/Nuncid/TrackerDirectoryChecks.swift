@@ -87,6 +87,55 @@ enum TrackerDirectoryChecks {
         for query in ["test", "test2", "sy", "snthtc", "synthetiq", "tset", "Büro", "wrkrm"] {
             check(terms.suggestion(for: query)?.canApplyAutomatically == true, "supported project match waits for Return")
         }
+        // The literal key can coexist with a digit-suffixed key, title or
+        // alias. Reuse the normal pause only if the previous winner agrees.
+        let decoys = [
+            ProjectDescriptor(key: "TEST2", name: "Second", aliases: [], tracker: .pma),
+            ProjectDescriptor(key: "OTHER", name: "Test", aliases: [], tracker: .pma),
+            ProjectDescriptor(key: "OTHER", name: "Other", aliases: ["test"], tracker: .pma),
+            ProjectDescriptor(key: "OTHER", name: "Tést", aliases: [], tracker: .pma)
+        ]
+        for item in decoys {
+            for reversed in [false, true] {
+                let target = ProjectDescriptor(key: "TEST", name: "Testing", aliases: [], tracker: reversed ? .pma : .ppm)
+                let rival = ProjectDescriptor(key: item.key, name: item.name, aliases: item.aliases, tracker: reversed ? .ppm : .pma)
+                let missing = ProjectMatcher.Index([rival])
+                check(missing.suggestion(for: "test", current: target.key)?.canApplyAutomatically == false &&
+                      missing.suggestion(for: "tes", current: target.key)?.canApplyAutomatically == true,
+                      "a missing current key started a timed lookup or disabled ordinary prefixes")
+                for rivalFirst in [false, true] {
+                    let index = ProjectMatcher.Index(rivalFirst ? [rival, target] : [target, rival])
+                    for selected in [target.key, rival.key, "SAND"] {
+                        let same = selected == target.key || (selected != rival.key && !rivalFirst)
+                        for raw in ["test", "TEST", "TeSt"] {
+                            let match = index.suggestion(for: raw, current: selected)
+                            check(match?.project == target && match?.canApplyAutomatically == same,
+                                  "an exact key was redirected or lost its Return requirement")
+                        }
+                    }
+                }
+            }
+        }
+        let spaced = ProjectMatcher.Index([second, first])
+        for query in ["test ", "te st", "t e s t", "te  st "] {
+            let alternative = spaced.suggestion(for: query, current: "TEST2")
+            let same = terms.suggestion(for: query, current: "TEST")
+            check(alternative?.project == first && alternative?.canApplyAutomatically == false &&
+                  same?.project == first && same?.canApplyAutomatically == true,
+                  "spacing changed a literal project or its confirmation")
+        }
+        let namedWords = ProjectDescriptor(key: "WORDS", name: "Te St", aliases: ["T Est"], tracker: .pma)
+        let phrases = ProjectMatcher.Index([namedWords, first])
+        for query in ["te st", "T Est", "TE  ST "] {
+            let exact = phrases.suggestion(for: query)
+            check(exact?.project == namedWords && exact?.canApplyAutomatically == true,
+                  "a real multiword name or alias lost its normal pause")
+        }
+        print("Spaced keys kept their confirmation and multiword names kept their normal pause")
+        let historicalIndex = ProjectMatcher.Index(ProjectDescriptor.selectable(from: [current]))
+        check(historicalIndex.suggestion(for: "glint", current: "GLINT")?.canApplyAutomatically == true,
+              "an intentional project rename lost its matching shortcut")
+        print("Exact project keys survived 144 name, alias and digit collisions with both tracker orders")
         let long = String(repeating: "z", count: 36) + "t"
         for query in ["", "zzzz", long] {
             let guess = terms.suggestion(for: query, current: "TEST")
