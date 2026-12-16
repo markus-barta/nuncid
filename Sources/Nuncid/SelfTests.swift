@@ -1621,6 +1621,30 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: single ticket wasted width or lost its saved size\n", stderr)
             exit(1)
         }
+        let smallest = InspectionZoom.minimumWindow
+        let smallHeight = smallest.height - InspectionZoom.headerHeight
+        let smallRow = OverlayMetrics.ActionRow(preferences: singleCard, window: smallest, bodyScale: scale)
+        let defaultRow = OverlayMetrics.ActionRow(preferences: .defaults, window: smallest, bodyScale: 0.5)
+        guard OverlayMetrics.summaryTitleLines(height: smallHeight, row: smallRow, hasBanner: false) == 2,
+              OverlayMetrics.summaryTitleLines(height: smallHeight, row: defaultRow, hasBanner: false) == 2,
+              OverlayMetrics.summaryTitleLines(height: 95, row: defaultRow, hasBanner: false) == 2,
+              OverlayMetrics.summaryTitleLines(height: 95, row: defaultRow, hasBanner: true) == 1,
+              OverlayMetrics.summaryTitleLines(height: 89, row: defaultRow, hasBanner: true) == 1,
+              OverlayMetrics.summaryTitleLines(height: 88.5, row: defaultRow, hasBanner: true) == 1,
+              OverlayMetrics.summaryTitleLines(height: 88, row: defaultRow, hasBanner: true) == 0,
+              OverlayMetrics.summaryTitleLines(height: smallHeight, row: defaultRow, hasBanner: true) == 0,
+              OverlayMetrics.summaryTitleLines(height: 103, row: defaultRow, hasBanner: true) == 1,
+              OverlayMetrics.summaryTitleLines(height: 103.5, row: defaultRow, hasBanner: true) == 2,
+              OverlayMetrics.summaryTitleLines(height: 105, row: defaultRow, hasBanner: true) == 2,
+              OverlayMetrics.summaryTitleLines(height: 108, row: defaultRow, hasBanner: true) == 2,
+              OverlayMetrics.summaryTitleLines(height: smallRow.bottom + 30, row: smallRow, hasBanner: false) == 2,
+              OverlayMetrics.summaryTitleLines(height: smallRow.bottom + 29.5, row: smallRow, hasBanner: false) == 1,
+              OverlayMetrics.summaryTitleLines(height: smallRow.bottom + 20, row: smallRow, hasBanner: false) == 1,
+              OverlayMetrics.summaryTitleLines(height: smallHeight, row: nil, hasBanner: false) == 1,
+              OverlayMetrics.summaryTitleLines(height: 105, row: nil, hasBanner: true) == 2 else {
+            fputs("self-test failed: compact title clipped or displaced a neighbor\n", stderr)
+            exit(1)
+        }
         print("Single ticket used the full width of a short card without resizing the window")
         let bodyHeight = shortLayout.size.height - InspectionZoom.headerHeight
         let reserved = 2 * (OverlayMetrics.compactRowHeight(shortTemporaryPreferences) + OverlayMetrics.sectionSpacing)

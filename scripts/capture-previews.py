@@ -117,8 +117,9 @@ def check_source(name, frames):
                 or x + w > px + pw + 0.5 or y + h > py + ph + 0.5):
             raise SystemExit(f"Overlapping, clipped or shrunken source control in {name}")
 
-def layout(name, zoom, *args, browse=True):
-    preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-minimum-stress-probe",
+def layout(name, zoom, *args, browse=True, preset=False):
+    size = [] if preset else ["--overlay-minimum-stress-probe"]
+    preview(name, "--overlay-probe", "--overlay-layout-probe", *size,
             "--overlay-zoom-probe", zoom, *args, "--overlay-capture-probe", browse=browse)
     frames = json.loads((output / f"{name}.json").read_text())
     print(f"Card frames {name} {frames}")
@@ -190,6 +191,52 @@ def cards(zoom):
             raise SystemExit(f"Neighbor leaked into {name}")
         if card["navigation"][2] >= empty["navigation"][2]:
             raise SystemExit(f"Result buttons remained in {name}")
+        if zoom == "30":
+            x, y, w, h = card["summaryTitle"]
+            px, py, pw, ph = card["primary"]
+            above = max(card[k][1] + card[k][3] for k in ("resultKey", "resultState", "source"))
+            if h < 29 or y < above - 0.5 or y + h > py + ph + 0.5 or x < px - 0.5 or x + w > px + pw + 0.5:
+                raise SystemExit(f"Two full title lines do not fit below the controls in {name}")
+            # Exercise the default dimensions as well as the custom card.
+            # At 50% the second line would straddle a bottom banner.
+            def single(label, percent, *extra):
+                detail = [] if percent == "60" else ["--overlay-mixed-detail-probe"]
+                return layout(f"single-{label}-{mode}-{percent}", percent, *flags,
+                              "--overlay-compare-titles-probe", *detail,
+                              "--overlay-guidance-probe", *extra, browse=False, preset=True)
+
+            half = single("default", "50")
+            minimum = single("default", "30")
+            short = single("short", "70", "--overlay-short-title-probe")
+            wrapped = single("wrapped", "60")
+            for plain in (minimum, half):
+                _, top, _, h = plain["summaryTitle"]
+                _, y, _, height = plain["primary"]
+                if h < 29 or top + h > y + height - 1.5 or not 72 <= height < 105:
+                    raise SystemExit(f"Default Single ticket clipped the title in {mode}: {plain}")
+            for banner, flag in (("guidance", "--overlay-invalid-entry-probe"),
+                                 ("retry", "--overlay-pending-retry-probe")):
+                shown = single(banner, "50", flag)
+                compare(half, shown, ("source", "resultKey", "resultState", "pin", "zoom"))
+                _, top, _, h = shown["summaryTitle"]
+                edge = min(shown[banner][1], shown["summary"][1] + shown["summary"][3] - 34)
+                if h < 14 or top + h > edge + 0.5:
+                    raise SystemExit(f"{banner} overlaps Single ticket in {mode}: {shown}")
+                # Preserve one and two complete lines at the banner edge.
+                for plain, snug, lines in (
+                    (short, single(f"short-{banner}", "70", "--overlay-short-title-probe", flag), 1),
+                    (wrapped, single(f"wrapped-{banner}", "60", flag), 2),
+                ):
+                    compare(plain, snug, ("source", "resultKey", "resultState", "pin", "zoom", "summaryTitle"))
+                    _, top, _, h = snug["summaryTitle"]
+                    edge = min(snug[banner][1], snug["summary"][1] + snug["summary"][3] - 34)
+                    if h < 15 * lines - 1 or not -0.5 <= edge - top - h <= 2:
+                        raise SystemExit(f"{lines} lines failed at the {banner} edge in {mode}: {snug}")
+                tight = single(banner, "30", flag)
+                compare(minimum, tight, ("source", "resultKey", "resultState", "pin", "zoom"))
+                edge = min(tight[banner][1], tight["summary"][1] + tight["summary"][3] - 34)
+                if "summaryTitle" in tight or tight["source"][1] + tight["source"][3] > edge + 0.5:
+                    raise SystemExit(f"{banner} overlaps the minimum card in {mode}: {tight}")
         if zoom == "100" and (card["primary"][2] < 380 or card["source"][2] < 44):
             raise SystemExit(f"Single ticket left spare width or shrank the source target in {name}")
         name = f"manual-lookup-{mode}-{zoom}"
@@ -531,7 +578,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 113, "cards-100": 179}
+    counts = {"settings": 100, "cards-30": 137, "cards-100": 179}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:

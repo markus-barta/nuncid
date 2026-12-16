@@ -200,6 +200,20 @@ enum OverlayMetrics {
         }
     }
 
+    // Summary text stays at its display size even when the heading scales.
+    // Retry matches the guidance banner's 24 pt control and 10 pt padding.
+    static let bannerHeight: CGFloat = 34
+    static let summaryTitleSize: CGFloat = 12
+    private static let summaryLineHeight = lineHeight(for: .systemFont(ofSize: summaryTitleSize, weight: .semibold))
+
+    static func summaryTitleLines(height: CGFloat, row: ActionRow?, hasBanner: Bool) -> Int {
+        guard let row else { return height < 105 ? 1 : 2 } // Browse and live resizing
+        let room = height - row.bottom - (hasBanner ? bannerHeight : 0)
+        // Reserve only the space actually used by the heading and banner.
+        if room >= 2 * summaryLineHeight { return 2 }
+        return hasBanner && room < summaryLineHeight ? 0 : 1
+    }
+
     static func primarySlots(line: TicketLine, preferences: PresentationPreferences, width: CGFloat) -> Slots {
         let cardPadding = preferences.density.verticalPadding
         let textWidth = max(160, width - outerPadding * 2 - cardPadding * 2)
@@ -1427,7 +1441,7 @@ private struct OverlayContent: View {
             .accessibilityLabel("\(label) · \(action.target)")
             .measureForCardProbe("retry")
             .frame(maxWidth: .infinity)
-            .frame(height: 34)
+            .frame(height: OverlayMetrics.bannerHeight)
             .overlay(alignment: .top) { Divider() }
         }
     }
@@ -1460,7 +1474,7 @@ private struct OverlayContent: View {
             .accessibilityLabel(retry.description)
             .measureForCardProbe("retry")
             .frame(maxWidth: .infinity)
-            .frame(height: 34)
+            .frame(height: OverlayMetrics.bannerHeight)
             .overlay(alignment: .top) { Divider() }
         }
     }
@@ -1558,13 +1572,16 @@ private struct OverlayContent: View {
     private func summary(_ line: TicketLine, row: OverlayMetrics.ActionRow?) -> some View {
         let height = constrainedSize.height - InspectionZoom.headerHeight
         let indices = NeighborRailPolicy.indices(count: lines.count, selectedIndex: selectedIndex, visibleCount: 2)
+        let titleLines = OverlayMetrics.summaryTitleLines(height: height, row: row,
+            hasBanner: guidance != nil || retry?.pending == true)
         let full = [SourceCaption(line).record, line.state, line.title, line.detail, line.metadata]
             .filter { !$0.isEmpty }.joined(separator: "\n")
         return VStack(alignment: .leading, spacing: 0) {
             if browseResults { summaryNeighbor(indices.previous.last, previous: true) }
             VStack(alignment: .leading, spacing: 0) {
                 if let row {
-                    Color.clear.frame(height: row.bottom).allowsHitTesting(false).accessibilityHidden(true)
+                    Color.clear.frame(height: row.bottom).allowsHitTesting(false)
+                        .accessibilityElement().accessibilityLabel(full).accessibilityHidden(titleLines > 0)
                 } else {
                     HStack(spacing: 4) {
                         Text(line.key).font(.system(size: 12, weight: .bold, design: .monospaced))
@@ -1581,11 +1598,13 @@ private struct OverlayContent: View {
                     // Keep the title below the input banner edge at minimum zoom.
                     .padding(.top, 2)
                 }
-                Text(line.title).font(.system(size: 12, weight: .semibold))
-                    .lineLimit(height < 105 ? 1 : 2)
-                    .measureForCardProbe("summaryTitle")
-                    .accessibilityLabel(full)
-                    .help(full)
+                if titleLines > 0 {
+                    Text(line.title).font(.system(size: OverlayMetrics.summaryTitleSize, weight: .semibold))
+                        .lineLimit(titleLines)
+                        .measureForCardProbe("summaryTitle")
+                        .accessibilityLabel(full)
+                        .help(full)
+                }
                 if height >= 130, preferences.density.showsDetail, !line.detail.isEmpty {
                     Text(line.detail).font(.caption).foregroundStyle(.secondary)
                         .lineLimit(height >= 172 ? 3 : 1).padding(.top, 4).help(full)
