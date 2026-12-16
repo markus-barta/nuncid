@@ -1025,10 +1025,11 @@ struct SettingsConfirmation {
             ]
             let point = NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation
             let compareTitles = CommandLine.arguments.contains("--overlay-compare-titles-probe")
+            let mixedDetail = CommandLine.arguments.contains("--overlay-mixed-detail-probe")
             let full = CommandLine.arguments.contains("--overlay-tall-preset-probe")
                 || CommandLine.arguments.contains("--overlay-short-custom-probe")
             let repeatCount = CommandLine.arguments.contains("--overlay-short-detail-probe") ? 3 : 8
-            let detail = full
+            let detail = full || mixedDetail
                 ? String(repeating: "Read the ticket without losing your place. ", count: repeatCount)
                 : "Read the ticket without losing your place."
             let title = "Keep the inspection controls in place when switching to a ticket with a long title that spans several lines"
@@ -1037,7 +1038,7 @@ struct SettingsConfirmation {
                     title: full ? String(repeating: title + " ", count: 3) : title,
                     source: "ppm", metadata: "ticket · high priority", detail: detail),
                 TicketLine(key: "NUNCID-37", state: "open", title: "Read a ticket",
-                    source: "ppm", metadata: "ticket · high priority", detail: detail)
+                    source: "ppm", metadata: "ticket · high priority", detail: mixedDetail ? "" : detail)
             ] : lines
             overlay.setDetectionEnabled(!CommandLine.arguments.contains("--overlay-detection-off-probe"))
             overlay.setShortcutLabel("⌥⇧Space")

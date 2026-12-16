@@ -1542,7 +1542,7 @@ private struct OverlayContent: View {
                     .frame(height: 20)
                 }
                 Text(line.title).font(.system(size: 12, weight: .semibold))
-                    .lineLimit(height < 105 ? 1 : 2, reservesSpace: true)
+                    .lineLimit(height < 105 ? 1 : 2)
                     .measureForCardProbe("summaryTitle")
                     .accessibilityLabel(full)
                     .help(full)
@@ -1551,7 +1551,8 @@ private struct OverlayContent: View {
                         .lineLimit(height >= 172 ? 3 : 1).padding(.top, 4).help(full)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: row == nil ? .leading : .topLeading)
+            // Optional details must grow below the link, even while browsing.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .overlay {
                 // Keep the full card's selection cue in the existing margin.
                 Capsule().fill(Color.accentColor).frame(width: 3)

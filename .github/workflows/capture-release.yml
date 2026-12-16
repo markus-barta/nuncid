@@ -469,7 +469,7 @@ jobs:
           # Compare action rectangles in screen pixels, including any panel movement.
           for kind, zoom in (("preset", "100"), ("custom", "100"), ("preset", "300"), ("custom", "300"),
                              ("short-custom", "200"), ("short-detail", "200"), ("tall-preset", "300"),
-                             ("preset", "70"), ("compact-standard", "100"), ("compact-large", "100")):
+                             ("preset", "70"), ("custom", "90"), ("compact-standard", "100"), ("compact-large", "100")):
               for browse in (False, True):
                   mode = "browse" if browse else "single"
                   pair = []
@@ -484,6 +484,9 @@ jobs:
                           flags.append("--overlay-repin-probe")
                       elif kind in ("short-custom", "tall-preset", "compact-standard", "compact-large"):
                           flags.append(f"--overlay-{kind}-probe")
+                      mixed = browse and zoom in ("70", "90")
+                      if mixed:
+                          flags.append("--overlay-mixed-detail-probe")
                       if title == "short":
                           flags.append("--overlay-short-title-probe")
                       preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-zoom-probe",
@@ -491,6 +494,8 @@ jobs:
                       frames = json.loads((output / f"{name}.json").read_text())
                       print(f"Card frames {name} {frames}")
                       check_source(name, frames)
+                      if mixed and "summary" not in frames:
+                          raise SystemExit(f"Expected a Browse summary for {name}")
                       start = frames["summaryTitle" if "summary" in frames else "resultTitle"][1]
                       for field in ("resultKey", "resultState", "source"):
                           _, y, _, h = frames[field]
