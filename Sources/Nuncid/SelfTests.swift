@@ -711,7 +711,7 @@ private actor ResolverConcurrencyProbe {
         }
     }
 
-    private static func verifyStatusLabels() {
+    private static func verifyLabelContrast() {
         // Test the actual label and its 12% capsule tint on muted surfaces
         // in both appearances. A bright symbol on white may need more contrast.
         func luminance(_ color: NSColor, opacity: CGFloat, over gray: CGFloat) -> CGFloat {
@@ -725,6 +725,15 @@ private actor ResolverConcurrencyProbe {
         }
         for dark in [false, true] {
             NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                // The hardest selection tints are black on the light base
+                // and white on the dark base. The label uses primary ink.
+                let base = NSColor.controlBackgroundColor.usingColorSpace(.sRGB)!
+                let edge: NSColor = dark ? .white : .black
+                let background = luminance(edge, opacity: SettingsSelection.tintOpacity, over: base.redComponent)
+                let ink = luminance(.labelColor, opacity: 1, over: dark ? 0 : 1)
+                guard (max(ink, background) + 0.05) / (min(ink, background) + 0.05) >= 4.5 else {
+                    fputs("self-test failed: selected Settings page contrast\n", stderr); exit(1)
+                }
                 let surface: CGFloat = dark ? 0.30 : 0.72
                 for tone in [StatusPill.Tone.positive, .active, .negative, .other] {
                     let normal = tone.foreground(increased: false)
@@ -738,6 +747,7 @@ private actor ResolverConcurrencyProbe {
             }
         }
         print("Status labels contrasted with each tint and respected increased contrast")
+        print("Selected Settings page stayed legible at both accent extremes")
     }
 
     private static func verifySettingsInstructions() {
@@ -841,7 +851,7 @@ private actor ResolverConcurrencyProbe {
         }
         print("Original app artwork loaded at full resolution")
         verifyMenuBarIconPresentation()
-        verifyStatusLabels()
+        verifyLabelContrast()
         verifySettingsInstructions()
         verifyMenuBarTargetSelection()
         verifyExploration()
