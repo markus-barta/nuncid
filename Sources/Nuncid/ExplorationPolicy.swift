@@ -348,8 +348,11 @@ enum ExplorationPolicy {
         return target
     }
 
-    static func missStatus(literal: String, specs: [CandidateSpec]) -> String {
-        "No match for \(missTarget(literal: literal, specs: specs)) · Option + scroll to retry"
+    static func missStatus(literal: String, specs: [CandidateSpec], missingTool: LookupFailure.Tool? = nil,
+                           browse: Bool = true) -> String {
+        let target = missTarget(literal: literal, specs: specs)
+        let message = missingTool.map { "\($0.unavailableMessage) · \(target)" } ?? "No match for \(target)"
+        return browse ? message + " · Option + scroll to retry" : message
     }
 
     static func sameOccurrence(_ lhs: CGRect, _ rhs: CGRect) -> Bool {

@@ -229,17 +229,17 @@ actor TicketResolver {
     /// The sliding window bounds queued work for this job. TrackerReadBudget
     /// still controls actual reads across jobs, manual entry and shared hits.
     func resolveScreen(_ specs: [CandidateSpec], read: ScreenSession.Read,
-                       access: TrackerDirectory.IssueAccess? = .init(.screen)) async -> [ScreenMatch] {
-        guard !specs.isEmpty, !Task.isCancelled, read.current else { return [] }
+                       access: TrackerDirectory.IssueAccess? = .init(.screen)) async -> (matches: [ScreenMatch], missingTool: LookupFailure.Tool?) {
+        guard !specs.isEmpty, !Task.isCancelled, read.current else { return ([], nil) }
         applyPendingClear()
         let generation = cacheGeneration
         if specs.count == 1 {
-            guard let match = await match(specs[0], generation: generation, read: read, access: access) else { return [] }
-            return [match]
+            let result = await match(specs[0], generation: generation, read: read, access: access)
+            return (result.match.map { [$0] } ?? [], result.missingTool)
         }
         let count = min(specs.count, ExplorationPreferences.load().parallelLookups)
-        return await withTaskGroup(of: (Int, ScreenMatch?).self) { group in
-            var results = [ScreenMatch?](repeating: nil, count: specs.count)
+        return await withTaskGroup(of: (Int, ScreenAttempt).self) { group in
+            var results = [ScreenAttempt](repeating: (nil, nil), count: specs.count)
             var next = 0
             while next < count {
                 let index = next
@@ -249,7 +249,7 @@ actor TicketResolver {
             while let (index, value) = await group.next() {
                 guard !Task.isCancelled, generation == cacheGeneration, read.current else {
                     group.cancelAll()
-                    return []
+                    return ([], nil)
                 }
                 results[index] = value
                 if next < specs.count {
@@ -258,24 +258,35 @@ actor TicketResolver {
                     next += 1
                 }
             }
-            return results.compactMap { $0 }
+            // Silence from a service, a retired owner or a mixed result
+            // cannot establish that the same local command is missing.
+            let common = results[0].missingTool.flatMap { tool in
+                results.allSatisfy { $0.missingTool == tool } ? tool : nil
+            }
+            return (results.compactMap { $0.match }, common)
         }
     }
 
+    private typealias ScreenAttempt = (match: ScreenMatch?, missingTool: LookupFailure.Tool?)
+
     /// Return the original expiry with the exact result, even on a shared or persisted hit.
     private func match(_ spec: CandidateSpec, generation: Int, read: ScreenSession.Read?,
-                       access: TrackerDirectory.IssueAccess? = nil) async -> ScreenMatch? {
+                       access: TrackerDirectory.IssueAccess? = nil) async -> ScreenAttempt {
         guard read?.current != false,
               let entry = await resolveEntry(spec, generation: generation, screenRead: read, access: access),
-              let line = entry.line, !Task.isCancelled, generation == cacheGeneration, read?.current != false,
-              access?.permits(spec) != false else { return nil }
-        return ScreenMatch(spec: spec, line: line, expiresAt: entry.expiresAt(key: spec.cacheKey))
+              !Task.isCancelled, generation == cacheGeneration, read?.current != false,
+              access?.permits(spec) != false else { return (nil, nil) }
+        if let line = entry.line {
+            return (ScreenMatch(spec: spec, line: line, expiresAt: entry.expiresAt(key: spec.cacheKey)), nil)
+        }
+        if case let .unavailable(tool) = entry.problem { return (nil, tool) }
+        return (nil, nil)
     }
 
 #if DEBUG
     func resolveWithExpiry(_ spec: CandidateSpec, screenRead: ScreenSession.Read? = nil) async -> ScreenMatch? {
         applyPendingClear()
-        return await match(spec, generation: cacheGeneration, read: screenRead)
+        return await match(spec, generation: cacheGeneration, read: screenRead).match
     }
 #endif
 
@@ -745,7 +756,7 @@ actor TicketResolver {
             let queued = await TrackerReadBudget.whileQueued {
                 pending = Task {
                     if origin == .screen || origin == .explicit {
-                        return await resolver.resolveScreen([spec], read: screen.read, access: access).first?.line
+                        return await resolver.resolveScreen([spec], read: screen.read, access: access).matches.first?.line
                     }
                     return await resolver.resolve(spec, access: access)
                 }
@@ -778,7 +789,7 @@ actor TicketResolver {
                 directory.replace(connections: all, projects: [b])
                 return hit ? line : nil
             })
-            guard await resolver.resolveScreen([spec], read: screen.read, access: access).isEmpty,
+            guard await resolver.resolveScreen([spec], read: screen.read, access: access).matches.isEmpty,
                   await resolver.cache.isEmpty else { return ["late response became a cached hit or miss"] }
             directory.replace(connections: all, projects: [a])
             guard !access.permits(spec) else { return ["refused lookup revived after ownership was restored"] }

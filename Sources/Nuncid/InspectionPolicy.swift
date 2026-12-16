@@ -9,7 +9,7 @@ struct DetectionMode: Equatable {
     func keepsWindow(pinned: Bool) -> Bool { enabled || pinned }
 }
 
-/// Keep the bottom-left pair readable by older versions. A Single ticket
+/// Keep the bottom-left pair readable by older versions. In either view a
 /// preset may change height while a lookup completes, so its top travels
 /// with the pair only when the user explicitly positions that window.
 struct PinnedPlacement {
@@ -89,17 +89,25 @@ struct InspectionZoom: Equatable {
         CGSize(width: min(max(minimumWindow.width, size.width), max(1, visible.width - 16)),
                height: min(max(minimumWindow.height, size.height), max(1, visible.height - 16)))
     }
+
+    // AppKit expands a fractional frame outward. Multiply before dividing:
+    // 700 * 1.1 would request 770.0000000000001 pt and open a 771 pt panel.
+    private func presetWidth(_ width: CGFloat) -> CGFloat {
+        ceil(width * CGFloat(percent) / 100)
+    }
+
     func widthIsCapped(_ width: CGFloat, baseline: CGSize) -> Bool {
-        baseline.width > 0 && width >= baseline.width && width < baseline.width * scale
+        baseline.width > 0 && width >= baseline.width && width < presetWidth(baseline.width)
     }
 
     /// Width can hit the screen edge before height does. The header stays
     /// native and the body scales uniformly. Drop only the unused strip
     /// beneath a magnified preset, never the user's saved zoom or size.
-    func windowSize(baseline: CGSize, visible: CGRect, fitHeightToWidth: Bool) -> CGSize {
-        let requested = requestedSize(baseline: baseline)
+    func windowSize(baseline: CGSize, visible: CGRect, preset: Bool, fitHeightToWidth: Bool) -> CGSize {
+        var requested = requestedSize(baseline: baseline)
+        if preset { requested.width = presetWidth(baseline.width) }
         let size = Self.bounded(requested, visible: visible)
-        guard fitHeightToWidth, widthIsCapped(size.width, baseline: baseline) else { return size }
+        guard preset, fitHeightToWidth, widthIsCapped(size.width, baseline: baseline) else { return size }
         let scaledBody = (baseline.height - Self.headerHeight) * (size.width / baseline.width)
         let height = max(Self.minimumWindow.height, ceil(Self.headerHeight + scaledBody))
         return CGSize(width: size.width, height: min(size.height, height))
