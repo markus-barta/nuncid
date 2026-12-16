@@ -173,28 +173,46 @@ private let card = image("docs/screenshots/pinned-card-\(releaseVersion).png")
 private let scanning = image("docs/screenshots/settings-scanning-\(releaseVersion).png")
 private let appearance = image("docs/screenshots/settings-appearance-\(releaseVersion).png")
 
-private let hero = withCanvas(size: NSSize(width: 1600, height: 900)) {
-    cover(scanField, in: NSRect(x: 0, y: 0, width: 1600, height: 900))
-    NSGradient(colorsAndLocations:
-        (NSColor(calibratedWhite: 0.01, alpha: 0.05), 0),
-        (NSColor(calibratedWhite: 0.01, alpha: 0.78), 1)
-    )!.draw(in: NSRect(x: 0, y: 0, width: 1600, height: 900), angle: 0)
+// Fit the real card in the right column at its own aspect ratio.
+// Keep the bright center of the artwork behind the card, clear of the type.
+private func overview(size: NSSize) -> NSImage {
+    withCanvas(size: size) {
+        let compact = size.width < 1400
+        let margin: CGFloat = compact ? 54 : 78
+        let copyWidth = size.width / 2 - margin * 1.5
+        let width = min(size.width / 2 - margin, (size.height - 2 * margin) * card.size.width / card.size.height)
+        let height = width * card.size.height / card.size.width
+        let frame = NSRect(x: size.width - margin - width, y: (size.height - height) / 2, width: width, height: height)
 
-    roundedImage(icon, in: NSRect(x: 82, y: 72, width: 76, height: 76), radius: 18)
-    text("Nuncid", in: NSRect(x: 178, y: 89, width: 220, height: 42), size: 31, weight: .bold)
-    eyebrow("Context at the speed of sight", at: NSPoint(x: 84, y: 227))
-    text("Point at a ticket.\nKnow what matters.", in: NSRect(x: 80, y: 274, width: 690, height: 178), size: 67, weight: .bold, lineHeight: 70, tracking: -2.7)
-    text("A private macOS menu-bar utility that turns nearby issue references into useful, navigable cards.", in: NSRect(x: 84, y: 478, width: 590, height: 112), size: 25, color: NSColor(calibratedRed: 0.75, green: 0.81, blue: 0.89, alpha: 1), lineHeight: 36)
-    var chipX: CGFloat = 84
-    for label in ["Local OCR", "Read-only", "No AI upload"] {
-        chipX += chip(label, x: chipX, y: 631) + 12
+        NSGraphicsContext.saveGraphicsState()
+        let mirror = NSAffineTransform()
+        mirror.translateX(by: size.width, yBy: 0)
+        mirror.scaleX(by: -1, yBy: 1)
+        mirror.concat()
+        cover(scanField, in: NSRect(origin: .zero, size: size))
+        NSGraphicsContext.restoreGraphicsState()
+
+        let iconSize: CGFloat = compact ? 60 : 78
+        // The text column stays put whether the captured card has one result or a list.
+        let top: CGFloat = compact ? 76 : 163
+        roundedImage(icon, in: NSRect(x: margin, y: top, width: iconSize, height: iconSize), radius: iconSize / 4)
+        text("Nuncid for macOS", in: NSRect(x: margin + iconSize + 18, y: top + iconSize / 4, width: 400, height: 54),
+             size: compact ? 28 : 34, weight: .semibold)
+        text("Check a ticket.\nKeep your place.", in: NSRect(x: margin - 4, y: size.height * 0.33, width: copyWidth, height: 192),
+             size: compact ? 58 : 73, weight: .bold, lineHeight: compact ? 64 : 80, tracking: -2)
+        text("Point at a ticket key to see its title and status without switching apps.",
+             in: NSRect(x: margin, y: size.height * 0.59, width: copyWidth - 30, height: 130),
+             size: compact ? 28 : 34, color: Palette.muted, lineHeight: compact ? 36 : 45)
+        eyebrow("Local OCR  ·  Read-only lookups", at: NSPoint(x: margin, y: compact ? 534 : 703))
+
+        let radius = width * 14 / card.size.width
+        panel(frame, radius: radius)
+        roundedContainedImage(card, in: frame, radius: radius)
     }
-
-    let outer = NSRect(x: 798, y: 260, width: 760, height: 380)
-    panel(outer, radius: 30)
-    roundedContainedImage(card, in: outer.insetBy(dx: 11, dy: 11), radius: 21)
 }
-save(hero, name: "hero-\(releaseVersion).png")
+
+save(overview(size: NSSize(width: 1600, height: 900)), name: "hero-\(releaseVersion).png")
+save(overview(size: NSSize(width: 1280, height: 640)), name: "social-preview-\(releaseVersion).png")
 
 private let workflow = withCanvas(size: NSSize(width: 1600, height: 920)) {
     NSGradient(colors: [NSColor(calibratedRed: 0.025, green: 0.045, blue: 0.08, alpha: 1), NSColor(calibratedRed: 0.055, green: 0.09, blue: 0.14, alpha: 1)])!.draw(in: NSRect(x: 0, y: 0, width: 1600, height: 920), angle: -25)
@@ -256,19 +274,3 @@ private let settingsShot = withCanvas(size: NSSize(width: 1600, height: 1040)) {
     _ = chip("Remembered Custom size", x: 1260, y: 906)
 }
 save(settingsShot, name: "settings-showcase-\(releaseVersion).png")
-
-private let social = withCanvas(size: NSSize(width: 1280, height: 640)) {
-    cover(scanField, in: NSRect(x: 0, y: 0, width: 1280, height: 640))
-    NSGradient(colorsAndLocations:
-        (NSColor(calibratedWhite: 0.01, alpha: 0.08), 0),
-        (NSColor(calibratedWhite: 0.01, alpha: 0.86), 1)
-    )!.draw(in: NSRect(x: 0, y: 0, width: 1280, height: 640), angle: 0)
-    roundedImage(icon, in: NSRect(x: 58, y: 50, width: 65, height: 65), radius: 15)
-    text("Ticket context,\nright where you point.", in: NSRect(x: 56, y: 164, width: 570, height: 150), size: 55, weight: .bold, lineHeight: 58, tracking: -2.2)
-    text("Private, instant issue lookup for macOS.", in: NSRect(x: 60, y: 340, width: 500, height: 64), size: 22, color: NSColor(calibratedRed: 0.74, green: 0.81, blue: 0.90, alpha: 1))
-    eyebrow("Nuncid · NUN-sid", at: NSPoint(x: 60, y: 474))
-    let cardRect = NSRect(x: 650, y: 170, width: 590, height: 294)
-    panel(cardRect, radius: 24)
-    roundedContainedImage(card, in: cardRect.insetBy(dx: 9, dy: 9), radius: 16)
-}
-save(social, name: "social-preview-\(releaseVersion).png")
