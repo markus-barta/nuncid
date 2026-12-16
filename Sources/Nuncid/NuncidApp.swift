@@ -1046,6 +1046,40 @@ struct SettingsConfirmation {
             ] : lines
             overlay.setDetectionEnabled(!CommandLine.arguments.contains("--overlay-detection-off-probe"))
             overlay.setShortcutLabel("⌥⇧Space")
+            if compareTitles && CommandLine.arguments.contains("--overlay-fractional-origin-probe") {
+                guard let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main else { Darwin.exit(2) }
+                let rect = screen.visibleFrame
+                let width: CGFloat = CommandLine.arguments.contains("wide") ? 770 : 590
+                var failed = false
+                for delta: CGFloat in [0, 0.3, 0.5, 0.7] {
+                    for right in [false, true] {
+                        let point = CGPoint(x: (right ? rect.maxX - 70 : rect.minX + 70) + delta,
+                                            y: rect.maxY - 60 + delta)
+                        overlay.showExploration([], status: "Detection on · Point at an ID", near: point)
+                        guard overlay.isVisible && overlay.debugOnProbeDisplay else { Darwin.exit(2) }
+                        let status = overlay.debugTrackerFrame
+                        overlay.showExploration([pair[1]], status: nil, near: point)
+                        guard overlay.isVisible && overlay.debugOnProbeDisplay else { Darwin.exit(2) }
+                        let first = overlay.debugTrackerFrame
+                        overlay.showExploration([pair[0]], status: nil, near: point)
+                        guard overlay.isVisible && overlay.debugOnProbeDisplay else { Darwin.exit(2) }
+                        let long = overlay.debugTrackerFrame
+                        let scale = screen.backingScaleFactor
+                        let y1 = (first.maxY - status.maxY) * scale
+                        let y2 = (long.maxY - status.maxY) * scale
+                        let x1 = (first.minX - status.minX) * scale
+                        let x2 = (long.minX - status.minX) * scale
+                        let frames = [status, first, long]
+                        let valid = frames.allSatisfy { !$0.isEmpty && rect.contains($0) && $0.width == width }
+                            && first.height < status.height && first.height < long.height
+                            && [x1, x2, y1, y2].allSatisfy { abs($0) <= 0.5 }
+                        fputs("PointerTrial \(width) \(scale) \(overlay.browsesResults) \(delta) \(right) \(valid) \(status.width) \(first.width) \(long.width) \(x1) \(x2) \(y1) \(y2)\n", stderr)
+                        if !valid { failed = true }
+                        overlay.hide()
+                    }
+                }
+                Darwin.exit(failed ? 4 : 0)
+            }
             let replaceTitle = compareTitles && CommandLine.arguments.contains("--overlay-replace-title-probe")
             if replaceTitle {
                 // Start like a manual lookup, with room for the card to grow below its header.

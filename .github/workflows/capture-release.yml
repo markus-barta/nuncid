@@ -64,6 +64,28 @@ jobs:
           binary = Path(".build/debug/Nuncid").resolve()
           output = Path.cwd() / "settings-previews"
           output.mkdir()
+          # Isolated fractional pointer diagnostics, preview branch only.
+          import re
+          failures = 0
+          for width, zoom in (("standard", "100"), ("wide", "110")):
+              for browse in (False, True):
+                  with tempfile.TemporaryDirectory() as home:
+                      isolated = {"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"}
+                      flags = ["-popup.browseResults", "YES"] if browse else []
+                      args = [binary, *flags, "-presentation.width", width, "--overlay-probe",
+                              "--overlay-zoom-probe", zoom, "--overlay-compare-titles-probe",
+                              "--overlay-fractional-origin-probe"]
+                      app = subprocess.run(args, env=isolated, capture_output=True, timeout=15)
+                      records = [row for row in app.stderr.decode("utf-8", "ignore").splitlines()
+                                 if re.fullmatch(r"PointerTrial(?: (?:true|false|-?[0-9.]+)){13}", row)]
+                      print("PointerExit", app.returncode, len(records))
+                      for row in records:
+                          print(row)
+                      if app.returncode or len(records) != 8:
+                          failures += 1
+          if failures:
+              raise SystemExit("Synthetic fractional origin check failed")
+
           def preview(name, *args, browse=None):
               # Exercise the original navigation and motion fixtures in Browse.
               # New single-ticket fixtures use the real fresh-install default.
