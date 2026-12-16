@@ -63,7 +63,13 @@ jobs:
           binary = Path(".build/debug/Nuncid").resolve()
           output = Path.cwd() / "settings-previews"
           output.mkdir()
-          def preview(name, *args):
+          def preview(name, *args, browse=None):
+              # Exercise the original navigation and motion fixtures in Browse.
+              # New single-ticket fixtures use the real fresh-install default.
+              if browse is None:
+                  browse = "--overlay-probe" in args or "--overlay-layout-probe" in args
+              if browse:
+                  args = ("-popup.browseResults", "YES", *args)
               target = output / f"{name}.png"
               home = tempfile.mkdtemp(prefix="preview-home-")
               isolated = {"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"}
@@ -98,6 +104,8 @@ jobs:
                   if mode == "dark":
                       args.append("--settings-dark-probe")
                   preview(f"{pane}-{mode}", *args, "--settings-capture-probe")
+                  if pane in ("pinned", "appearance", "detection"):
+                      preview(f"{pane}-browse-{mode}", *args, "--settings-capture-probe", browse=True)
                   if pane == "updates":
                       preview(f"updates-rejected-{mode}", *args, "--settings-rejected-update-probe", "--settings-capture-probe")
                   if pane == "detection":
@@ -142,9 +150,9 @@ jobs:
           for zoom in ("30", "100"):
               preview(f"tracker-change-{zoom}", "--overlay-probe", "--overlay-tracker-choice-probe",
                       "--overlay-changed-owner-probe", "--overlay-zoom-probe", zoom, "--overlay-capture-probe")
-          def layout(name, zoom, *args):
+          def layout(name, zoom, *args, browse=True):
               preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-minimum-stress-probe",
-                      "--overlay-zoom-probe", zoom, *args, "--overlay-capture-probe")
+                      "--overlay-zoom-probe", zoom, *args, "--overlay-capture-probe", browse=browse)
               frames = json.loads((output / f"{name}.json").read_text())
               print(f"Card frames {name} {frames}")
               if "resultKey" in frames:
@@ -212,6 +220,14 @@ jobs:
               check_status("empty", empty, zoom)
               for mode in ("light", "dark"):
                   flags = ["--overlay-layout-dark-probe"] if mode == "dark" else []
+                  name = f"single-ticket-{mode}-{zoom}"
+                  card = layout(name, zoom, *flags, browse=False)
+                  if not {"primary", "resultKey", "resultState", "source", "navigation", "pin", "zoom"} <= card.keys():
+                      raise SystemExit(f"Missing primary ticket or controls in {name}")
+                  if any(k in ("PREVIOUS", "NEXT") or k.startswith("neighbor") for k in card):
+                      raise SystemExit(f"Neighbor leaked into {name}")
+                  if card["navigation"][2] >= empty["navigation"][2]:
+                      raise SystemExit(f"Result buttons remained in {name}")
                   name = f"manual-lookup-{mode}-{zoom}"
                   preview(name, "--overlay-layout-probe", "--overlay-minimum-stress-probe",
                           "--overlay-zoom-probe", zoom, *flags, "--manual-lookup-capture-probe")

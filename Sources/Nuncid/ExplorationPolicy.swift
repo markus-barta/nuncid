@@ -261,12 +261,16 @@ enum ExplorationPolicy {
         return "No verified match for \(target)"
     }
 
-    static func missStatus(literal: String, specs: [CandidateSpec]) -> String {
+    static func missTarget(literal: String, specs: [CandidateSpec]) -> String {
         let target: String
         if specs.count == 1, case let .issue(tracker, key) = specs.first {
             target = "\(key) on \(tracker.rawValue)"
         } else { target = literal }
-        return "No match for \(target) · Option + scroll to retry"
+        return target
+    }
+
+    static func missStatus(literal: String, specs: [CandidateSpec]) -> String {
+        "No match for \(missTarget(literal: literal, specs: specs)) · Option + scroll to retry"
     }
 
     static func sameOccurrence(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
