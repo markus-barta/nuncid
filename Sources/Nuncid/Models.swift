@@ -540,6 +540,11 @@ struct ProjectDescriptor: Hashable, Identifiable, Codable, Sendable {
 }
 
 enum ProjectMatcher {
+    static func compactKey(_ literal: String?) -> String? {
+        guard let literal, literal.utf8.contains(UInt8(ascii: " ")) else { return literal }
+        return literal.filter { $0 != " " }
+    }
+
     static func cycle(_ direction: Int, projects: [ProjectDescriptor], current: String, tracker: Tracker?) -> ProjectDescriptor? {
         // Search aliases are irrelevant to arrows. Prefer the visible
         // tracker, then the first owner of the key, then the first project.
@@ -641,13 +646,22 @@ enum ProjectMatcher {
                 let fallback = projects.first(where: { $0.key == current }) ?? projects.first
                 return fallback.map { Suggestion(project: $0, canApplyAutomatically: false) }
             }
-            let exactIndex = literal.flatMap { key in projects.firstIndex { $0.key == key } }
+            // Spaces are legal while typing names. A trailing or inserted
+            // space must not let a digit-stripped key outrank the real key.
+            let compact = ProjectMatcher.compactKey(literal)
+            let exactIndex = compact.flatMap { key in projects.firstIndex { $0.key == key } }
             guard let winner = ranked(query, current: current) else { return nil }
             // Normalization drops digits and accents. A name, alias or TEST2
             // can otherwise outrank the literal key TEST. Show the key, but
             // wait for Return before moving a number to a different project.
-            if let exactIndex, projects[exactIndex].key != projects[winner.index].key {
-                return Suggestion(project: projects[exactIndex], canApplyAutomatically: false)
+            if let exactIndex, let literal, projects[exactIndex].key != projects[winner.index].key {
+                let ranked = projects[winner.index]
+                let words = literal.split(separator: " ")
+                // An actual multiword name or alias is still a search term.
+                let named = words.count > 1 && ([ranked.name] + ranked.aliases).contains {
+                    $0.containsOnlyASCII && $0.uppercased().split(separator: " ") == words
+                }
+                if !named { return Suggestion(project: projects[exactIndex], canApplyAutomatically: false) }
             }
             // Even after the current key disappears it is still an exact
             // reference to the card. Do not send its number to a look-alike.
@@ -669,7 +683,7 @@ enum ProjectMatcher {
         return index.bestMatch(for: rawQuery, current: current)
     }
 
-    private static func normalize(_ value: String, locale: Locale) -> String {
+    static func normalize(_ value: String, locale: Locale) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
             .filter(\.isLetter)
             .lowercased()

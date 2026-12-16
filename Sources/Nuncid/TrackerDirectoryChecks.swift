@@ -116,6 +116,22 @@ enum TrackerDirectoryChecks {
                 }
             }
         }
+        let spaced = ProjectMatcher.Index([second, first])
+        for query in ["test ", "te st", "t e s t", "te  st "] {
+            let alternative = spaced.suggestion(for: query, current: "TEST2")
+            let same = terms.suggestion(for: query, current: "TEST")
+            check(alternative?.project == first && alternative?.canApplyAutomatically == false &&
+                  same?.project == first && same?.canApplyAutomatically == true,
+                  "spacing changed a literal project or its confirmation")
+        }
+        let namedWords = ProjectDescriptor(key: "WORDS", name: "Te St", aliases: ["T Est"], tracker: .pma)
+        let phrases = ProjectMatcher.Index([namedWords, first])
+        for query in ["te st", "T Est", "TE  ST "] {
+            let exact = phrases.suggestion(for: query)
+            check(exact?.project == namedWords && exact?.canApplyAutomatically == true,
+                  "a real multiword name or alias lost its normal pause")
+        }
+        print("Spaced keys kept their confirmation and multiword names kept their normal pause")
         let historicalIndex = ProjectMatcher.Index(ProjectDescriptor.selectable(from: [current]))
         check(historicalIndex.suggestion(for: "glint", current: "GLINT")?.canApplyAutomatically == true,
               "an intentional project rename lost its matching shortcut")
