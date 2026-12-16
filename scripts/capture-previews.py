@@ -206,6 +206,7 @@ def cards(zoom):
 
             half = single("default", "50")
             minimum = single("default", "30")
+            short = single("short", "70", "--overlay-short-title-probe")
             for plain in (minimum, half):
                 _, top, _, h = plain["summaryTitle"]
                 _, y, _, height = plain["primary"]
@@ -219,6 +220,14 @@ def cards(zoom):
                 edge = min(shown[banner][1], shown["summary"][1] + shown["summary"][3] - 34)
                 if h < 14 or top + h > edge + 0.5:
                     raise SystemExit(f"{banner} overlaps Single ticket in {mode}: {shown}")
+                # A short title with no description leaves just enough room
+                # for the original line. Never trade that line for extra padding.
+                snug = single(f"short-{banner}", "70", "--overlay-short-title-probe", flag)
+                compare(short, snug, ("source", "resultKey", "resultState", "pin", "zoom", "summaryTitle"))
+                _, top, _, h = snug["summaryTitle"]
+                edge = min(snug[banner][1], snug["summary"][1] + snug["summary"][3] - 34)
+                if h < 14 or not -0.5 <= edge - top - h <= 1.5:
+                    raise SystemExit(f"One-line title failed at the {banner} edge in {mode}: {snug}")
                 tight = single(banner, "30", flag)
                 compare(minimum, tight, ("source", "resultKey", "resultState", "pin", "zoom"))
                 edge = min(tight[banner][1], tight["summary"][1] + tight["summary"][3] - 34)
@@ -565,7 +574,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 125, "cards-100": 179}
+    counts = {"settings": 100, "cards-30": 131, "cards-100": 179}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:
