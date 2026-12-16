@@ -1377,6 +1377,15 @@ enum LookupSourceLifecyclePolicy {
                 return ["another project won a literal key or started an automatic read"]
             }
             coordinator.handleInput(.escape)
+            coordinator.handleInput(.letters("sa"))
+            coordinator.handleInput(.text(" "))
+            coordinator.handleInput(.letters("nd"))
+            coordinator.commitEditing(automatic: true)
+            guard coordinator.previewedProject?.key == "SAND", coordinator.editTask == nil,
+                  overlay.debugKeyHint == .pausedProject, await reads.sent.isEmpty else {
+                return ["a space bypassed the exact project prompt"]
+            }
+            coordinator.handleInput(.escape)
             refresh([sand, rival])
             coordinator.handleInput(.letters("sand"))
             guard let timer = coordinator.editTask, overlay.debugKeyHint == nil else {
@@ -3097,7 +3106,8 @@ enum LookupSourceLifecyclePolicy {
                 var prompt: LiteralKeyHint?
                 if !match.canApplyAutomatically {
                     let literal = match.query.containsOnlyASCII ? match.query.uppercased() : nil
-                    prompt = literal == match.key || literal == match.current ? .pausedProject : .reviewProject
+                    let compact = ProjectMatcher.compactKey(literal)
+                    prompt = compact == match.key || literal == match.current ? .pausedProject : .reviewProject
                 }
                 overlay.setInput(editState.projectQuery, projectPreview: match.key,
                                  keyHint: prompt, gitHub: inGitHubContext)
