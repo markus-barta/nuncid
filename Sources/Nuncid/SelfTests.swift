@@ -889,6 +889,21 @@ private actor ResolverConcurrencyProbe {
             exit(1)
         }
 
+        // Key and hash matches take precedence over overlapping versions.
+        // Tied orders, repeated text and UTF-16 offsets identify distinct hits.
+        let repeated = OCRContextFragment(text: "🙂 UX-12.4.5 #1.2.3 UX-12 #1", lineIndex: 2, order: 0)
+        let parsed = TokenParser.parse(.init(fragments: [repeated, repeated]))
+        let offsets = [3, 13, 20, 26]
+        let kinds: [NearbyToken.Kind] = [.issueKey(project: "UX", number: 12), .hashNumber(1)]
+        guard parsed.map(\.characterOffset) == offsets.flatMap({ [$0, $0] }),
+              parsed.map(\.fragmentIndex) == [0, 1, 0, 1, 0, 1, 0, 1],
+              parsed.map(\.kind) == (kinds + kinds).flatMap({ [$0, $0] }),
+              parsed.map(\.raw) == ["UX-12", "#1", "UX-12", "#1"].flatMap({ [$0, $0] }) else {
+            fputs("self-test failed: token overlap and repeated positions\n", stderr)
+            exit(1)
+        }
+        print("Token passes preserved repeated IDs, overlapping versions and UTF-16 positions")
+
         let emittedHoverStates = [
             (false, false),
             (false, true),
