@@ -463,6 +463,19 @@ enum ScreenReferenceChecks {
         let far = fragment("--repo example/project", 1, 0.7, 0.66, 0.25)
         check(ScreenReferenceClassifier.classify(.init(fragments: [target, near])).compactMap(\.spec) == [.pullRequest(number: 42, repo: "example/project")], "same-block adjacent scope")
         check(ScreenReferenceClassifier.classify(.init(fragments: [target, far])).compactMap(\.spec).isEmpty, "no context across gutter")
+        // A bare repository flag at the boundary still needs host confirmation.
+        let rowHeight = 0.125
+        let limit = 2.2 * rowHeight
+        for distance in [limit.nextDown, limit, limit.nextUp] {
+            let label = OCRContextFragment(text: "PR42", lineIndex: 0, order: 0,
+                region: .init(x: 0.1, y: 0, width: 0.1, height: rowHeight))
+            let scope = OCRContextFragment(text: "--repo example/project", lineIndex: 1, order: 1,
+                region: .init(x: 0.1, y: distance, width: 0.3, height: rowHeight))
+            let refs = ScreenReferenceClassifier.classify(.init(fragments: [label, scope]))
+            let expected: [CandidateSpec] = distance <= limit ? [.pullRequest(number: 42, repo: "example/project")] : []
+            check(refs.compactMap(\.gitHubConfirmation) == expected && refs.flatMap(\.lookupSpecs).isEmpty,
+                  "repository context respects the last eligible row and host confirmation")
+        }
         let otherWindow = fragment("--repo example/project", 1, 0.1, 0.66, 0.3, group: 2)
         check(ScreenReferenceClassifier.classify(.init(fragments: [target, otherWindow])).compactMap(\.spec).isEmpty, "no context across windows")
         let split = [fragment("PR", 0, 0.1, 0.6, 0.025), fragment("42", 1, 0.13, 0.6, 0.025), fragment("--repo example/project", 2, 0.16, 0.6, 0.3)]
