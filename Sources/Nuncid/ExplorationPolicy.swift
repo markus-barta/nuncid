@@ -166,9 +166,8 @@ struct GitHubMention {
     private let window: Int
     private let category: ScreenReferenceCategory
     private let number: Int
-    private let hasFlag: Bool
     private enum Evidence {
-        case missing, incompleteCommand, ambiguous
+        case missing, partial(CandidateSpec?), ambiguous
         case project(CandidateSpec), repository(CandidateSpec, needsHost: Bool), review(CandidateSpec)
     }
     private var evidence: Evidence
@@ -182,8 +181,8 @@ struct GitHubMention {
         }
         window = group
         category = reference.category
-        hasFlag = reference.hasRepositoryFlag
-        if reference.scopeWithheld { evidence = hasFlag ? .incompleteCommand : .ambiguous }
+        if reference.withheldScope == .conflict { evidence = .ambiguous }
+        else if reference.withheldScope == .partial { evidence = .partial(nil) }
         else if let spec = reference.spec {
             evidence = reference.projectInferred ? .project(spec) : .repository(spec, needsHost: reference.gitHubConfirmation != nil)
         } else { evidence = .missing }
@@ -200,13 +199,21 @@ struct GitHubMention {
         guard old.category == category, category != .unknown else { return .ordinary }
         switch (old.evidence, evidence) {
         case (.ambiguous, _): return .keep
-        case (.missing, .incompleteCommand): return .ordinary
-        case (.incompleteCommand, .repository) where hasFlag: return .ordinary
-        case (.incompleteCommand, _): return .keep
-        case (.repository, .incompleteCommand) where old.hasFlag: return .keep
-        case (_, .incompleteCommand), (_, .ambiguous):
+        case (_, .ambiguous): return .withhold
+        // A clip contradicts nothing. A full reread can still resolve it,
+        // but a hint alone must never reactivate a withheld destination.
+        case (.repository, .partial), (.review, .partial), (.partial, .partial): return .keep
+        case let (.project(hint), .partial), let (.partial(nil), .project(hint)):
+            evidence = .partial(hint)
+            return .withhold
+        case let (.partial(prior?), .project(hint)):
+            if prior == hint { return .keep }
             evidence = .ambiguous
             return .withhold
+        case (.missing, .partial): return .withhold
+        case let (.partial(hint?), .repository(repo, _)) where hint != repo:
+            evidence = .review(repo)
+            return .review(repo)
         case let (.review(target), .repository(next, _)) where target != next:
             evidence = .ambiguous
             return .withhold

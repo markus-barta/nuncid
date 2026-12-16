@@ -1638,10 +1638,19 @@ private final class ExplorationMarkerView: NSView {
                 rows.append(OCRContextFragment(text: "https://github.com/\(repo)/\(path)/722",
                                                lineIndex: 6, order: 2, contextGroup: 1))
             }
-            // Only the label belongs at this anchor. The link has its own marker elsewhere.
-            let refs = ScreenReferenceClassifier.classify(.init(fragments: rows)).filter { $0.token.fragmentIndex == 0 }
-            let fragments = [RecognizedTextFragment(text: label, confidence: Float(confidence), normalizedBounds: .zero,
-                                                    screenBounds: bounds, spans: [])]
+            publishRows(rows)
+        }
+        func publishRows(_ rows: [OCRContextFragment]) {
+            // Only the label belongs at this anchor. A URL may have its own number elsewhere.
+            let refs = ScreenReferenceClassifier.classify(.init(fragments: rows)).filter {
+                $0.token.fragmentIndex == 0 && !$0.hasExplicitURL
+            }
+            let label = rows[0].text
+            let literal = label.contains("#722") ? "#722" : "722"
+            let span = RecognizedTextSpan(literal: literal, utf16Range: (label as NSString).range(of: literal),
+                                          normalizedBounds: .zero, screenBounds: bounds)
+            let fragments = [RecognizedTextFragment(text: label, confidence: Float(rows[0].confidence ?? 1),
+                                                    normalizedBounds: .zero, screenBounds: bounds, spans: [span])]
             session.publish(refs, phase: .complete, observation: nil, fragments: fragments, tile: tile,
                             windows: [], captureBounds: frame, contextReads: &reads)
         }
@@ -1678,6 +1687,105 @@ private final class ExplorationMarkerView: NSView {
                 }
             }
         }
+        // A missing piece of a URL is not a second repository. A readable
+        // destination, or a request to check it, must survive the next crop.
+        func row(_ value: String, _ line: Int = 0, start: Bool = false, end: Bool = false, score: Double = 1) -> OCRContextFragment {
+            OCRContextFragment(text: value, lineIndex: line, order: line, confidence: score, contextGroup: 1,
+                               startClipped: start, endClipped: end)
+        }
+        func clear() {
+            session.jobs.removeAll()
+            session.occurrences.removeAll()
+            session.selected = nil
+            session.promoted = nil
+        }
+        func current() -> ExplorationJob? { session.occurrences.first.flatMap { session.jobs[$0.jobID] } }
+        let label = row("PR #722")
+        let command = row("gh pr view 722")
+        let url = row("https://github.com/example/app/pull/722", 6)
+        let long = row(String(repeating: " ", count: 2049) + "notes", 8)
+        let partials = [[row("PR #722 https://github.com/example/ap", end: true)],
+                        [label, row("hub.com/example/app", 1, start: true)],
+                        [command, row("--repo example/ap", 1, end: true)],
+                        [row("gh pr view 722", end: true)], [command, url, long], [label, long]]
+        for (index, partial) in partials.enumerated() {
+            let complete = [partial[0].text.hasPrefix("gh") ? command : label, url]
+            clear()
+            publishRows(partial)
+            guard current()?.specs.isEmpty == true else { return ["partial scope \(index) launched a read"] }
+            publishRows(complete)
+            guard current()?.specs == [linked] else { return ["partial scope \(index) blocked a full read"] }
+            for verified in [false, true] {
+                clear()
+                publishRows(complete)
+                if verified { session.jobs[linked.cacheKey]?.outcome = .matched }
+                publishRows(partial)
+                guard current()?.specs == [linked] else { return ["partial scope \(index) displaced a repository"] }
+            }
+            clear()
+            publish()
+            publishRows(partial)
+            guard current()?.specs.isEmpty == true else { return ["partial scope \(index) retained a hint"] }
+            publishRows(complete)
+            publishRows(partial)
+            guard current()?.confirmation?.spec == linked, current()?.specs.isEmpty == true else {
+                return ["partial scope \(index) lost a repository choice"]
+            }
+        }
+
+        // A public link belongs to its own anchor. It must not lend its
+        // host to an overlapping command that names another server.
+        let commands = ["gh pr view 722 --web", "gh pr checks 722 --web", "gh pr diff 722 --web",
+                        "gh pr merge 722 --squash", "gh run view 722 --web"]
+        let flags = [" --repo github.example/team/private", " --repo=example.invalid/example/app",
+                     " -R internal/team/private"]
+        for command in commands {
+            let path = command.hasPrefix("gh run") ? "actions/runs" : "pull"
+            let link = row("https://github.com/example/app/\(path)/722", 6)
+            for flag in flags {
+                for reverse in [false, true] {
+                    for verified in [false, true] {
+                        for score in [0.8, 0.9, 1.0] {
+                            clear()
+                            let narrow = row(command, end: true, score: reverse ? score : 0.9)
+                            let full = row(command + flag, score: reverse ? 0.9 : score)
+                            publishRows([reverse ? full : narrow, link])
+                            guard let prior = current(), prior.specs.isEmpty == reverse else {
+                                return ["unexpected initial repository for pictured command"]
+                            }
+                            session.selected = prior.id
+                            session.selectedBounds = bounds
+                            if verified, !reverse { session.jobs[prior.id]?.outcome = .matched }
+                            publishRows([reverse ? narrow : full, link])
+                            publishRows([narrow, link])
+                            session.automaticEnabled = true
+                            session.pump()
+                            session.automaticEnabled = false
+                            guard let blocked = current(), blocked.specs.isEmpty, blocked.confirmation == nil,
+                                  session.selected == blocked.id, session.jobs.count == 1, session.workers.isEmpty else {
+                                return ["other host allowed a public lookup"]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A match completed before the other host was legible. Retire
+        // the visible result and reject its old actions as well.
+        clear()
+        publishRows([row(commands[0], end: true), url])
+        let old = TicketLine(key: "PR #722", state: "open", title: "Synthetic", source: "gh")
+        session.jobs[linked.cacheKey]?.lines = [old]
+        session.jobs[linked.cacheKey]?.outcome = .matched
+        guard let completed = current(), completed.lines == [old] else { return ["missing prior public result"] }
+        session.select(completed.id, retry: false, near: center)
+        guard overlay.selectedLine?.key == old.key else { return ["missing public card"] }
+        publishRows([row(commands[0] + flags[0]), url])
+        guard overlay.selectedLine == nil, !session.acceptsAction(for: completed), session.jobs[completed.id] == nil,
+              session.workers.isEmpty, await fixture.calls == 0 else { return ["other host retained a public result"] }
+        session.presentationHeld = true
+        print("Other hosts blocked 180 overlapping command lookups and retired a completed result")
+
         // The same lookup may also back an independent occurrence.
         session.jobs.removeAll()
         session.occurrences.removeAll()

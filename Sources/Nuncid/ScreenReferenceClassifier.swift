@@ -32,7 +32,9 @@ struct ClassifiedScreenReference: Hashable, Sendable {
     var projectInferred = false
     /// Cropped, invalid, conflicting or incomplete scope. Another label
     /// cannot safely supply a repository for this occurrence.
-    var scopeWithheld = false
+    enum WithheldScope { case partial, conflict }
+    var withheldScope: WithheldScope? = nil
+    var scopeWithheld: Bool { withheldScope != nil }
     var contextGroup: Int? = nil
     /// The pictured command supplies its own repository.
     var hasRepositoryFlag = false
@@ -150,6 +152,7 @@ enum ScreenReferenceClassifier {
         let scope: [String]
         let explicitHost: Bool
         let invalidScope: Bool
+        let foreignHost: Bool
         let span: NSRange
     }
 
@@ -312,7 +315,7 @@ enum ScreenReferenceClassifier {
                     confidence: fragment.confidence, region: fragment.region)
             }
             func append(_ range: NSRange, kind: NearbyToken.Kind, category: ScreenReferenceCategory,
-                        decision: ScreenReferenceDecision, reason: String, hasExplicitURL: Bool = false, projectInferred: Bool = false, scopeWithheld: Bool = false) {
+                        decision: ScreenReferenceDecision, reason: String, hasExplicitURL: Bool = false, projectInferred: Bool = false, withheldScope: ClassifiedScreenReference.WithheldScope? = nil) {
                 guard !covered.contains(where: { NSIntersectionRange($0, range).length > 0 }),
                       let found = token(range, kind: kind) else { return }
                 covered.append(range)
@@ -322,7 +325,7 @@ enum ScreenReferenceClassifier {
                     guard visibleCount < maximumReferences else { return }
                     visibleCount += 1
                 }
-                result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason, hasExplicitURL: hasExplicitURL, projectInferred: projectInferred, scopeWithheld: scopeWithheld, contextGroup: fragment.contextGroup))
+                result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason, hasExplicitURL: hasExplicitURL, projectInferred: projectInferred, withheldScope: withheldScope, contextGroup: fragment.contextGroup))
             }
             func remember(_ category: ScreenReferenceCategory, _ number: Int, _ repo: String, explicitHost: Bool) {
                 guard let group = fragment.contextGroup, number > 0 else { return }
@@ -353,7 +356,7 @@ enum ScreenReferenceClassifier {
                        decision: decision,
                        reason: spec == nil ? (invalid || unique.count > 1 ? "Conflicting or invalid scope" : "\(category == .issue ? "Project" : "Repository") needed") : reason,
                        hasExplicitURL: hasExplicitURL, projectInferred: spec != nil && projectInferred,
-                       scopeWithheld: spec == nil && (invalid || unique.count > 1) && (category == .pullRequest || category == .workflowRun))
+                       withheldScope: category == .issue ? nil : unique.count > 1 ? .conflict : invalid ? .partial : nil)
             }
 
             for match in issueURL.matches(in: text, range: fullRange(text)) {
@@ -393,8 +396,11 @@ enum ScreenReferenceClassifier {
                         reason: "Explicit gh \(command.category == .workflowRun ? "run" : "pr") \(command.verb) command",
                         projectInferred: inherited && inferred.projectOnly,
                         explicitHost: inherited ? inferred.explicitHost : command.explicitHost)
-                if result.count > position, !command.scope.isEmpty || command.invalidScope {
-                    result[position].hasRepositoryFlag = true
+                if result.count > position {
+                    result[position].hasRepositoryFlag = !command.scope.isEmpty
+                    // A complete foreign host contradicts a public destination,
+                    // even if the command's tail disappeared in another tile.
+                    if command.foreignHost { result[position].withheldScope = .conflict }
                 }
             }
             // A known explicit issue key can contain a long number; numeric/hash
@@ -504,7 +510,7 @@ enum ScreenReferenceClassifier {
                 // Never promote a host confirmation or fall back to a nearby hint.
                 if !reference.hasExplicitURL, !reference.hasRepositoryFlag {
                     result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category,
-                        decision: .unresolved, reason: "Incomplete window context", scopeWithheld: true, contextGroup: group)
+                        decision: .unresolved, reason: "Incomplete window context", withheldScope: .partial, contextGroup: group)
                 }
                 continue
             }
@@ -512,7 +518,7 @@ enum ScreenReferenceClassifier {
             guard let repos = explicitRepos[key], !repos.isEmpty else { continue }
             if repos.count > 1 {
                 if let own = repository(of: reference.spec), repos.contains(own), !reference.projectInferred { continue }
-                result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .unresolved, reason: "Conflicting or invalid scope", scopeWithheld: true, contextGroup: group)
+                result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .unresolved, reason: "Conflicting or invalid scope", withheldScope: .conflict, contextGroup: group)
                 continue
             }
             guard let repo = repos.first else { continue }
@@ -553,6 +559,7 @@ enum ScreenReferenceClassifier {
             var repos: [String] = []
             var invalid = false
             var explicitHost = false
+            var foreignHost = false
             func takeRepo() -> Bool {
                 guard i < parts.count else { return false }
                 let word = normalizedFlag(parts[i].text)
@@ -564,10 +571,14 @@ enum ScreenReferenceClassifier {
                 else if word.hasPrefix("-R"), word.count > 2 { raw = String(word.dropFirst(2)) }
                 else { return false }
                 if i < parts.count, endClipped, NSMaxRange(parts[i].range) == ns.length { invalid = true }
-                if let raw, let flag = repositoryFlag(unquote(raw), pasted: strict) {
+                let value = raw.map(unquote)
+                if let value, let flag = repositoryFlag(value, pasted: strict) {
                     repos.append(flag.repo)
                     explicitHost = explicitHost || flag.explicitHost
-                } else { invalid = true }
+                } else {
+                    invalid = true
+                    if let value, namesForeignHost(value) { foreignHost = true }
+                }
                 i += 1
                 return true
             }
@@ -600,7 +611,7 @@ enum ScreenReferenceClassifier {
             if ids.count == 1, !unsupported {
                 if endClipped, NSMaxRange(ids[0].range) == ns.length { invalid = true }
                 result.append(Command(category: category, verb: verb, number: ids[0], scope: repos, explicitHost: explicitHost, invalidScope: invalid,
-                    span: NSRange(location: parts[start].range.location, length: end - parts[start].range.location)))
+                    foreignHost: foreignHost, span: NSRange(location: parts[start].range.location, length: end - parts[start].range.location)))
             }
         }
         return result
@@ -701,6 +712,17 @@ enum ScreenReferenceClassifier {
             }
         }
         return result
+    }
+
+    private static func namesForeignHost(_ value: String) -> Bool {
+        let start = value.range(of: "://")?.upperBound ?? value.startIndex
+        let path = value[start...]
+        guard let slash = path.firstIndex(of: "/") else { return false }
+        let host = path[..<slash]
+        guard !host.isEmpty, host != ".", host != "..", host.lowercased() != "github.com" else { return false }
+        // A two-part slug alone has no host. Dots cannot occur in an
+        // owner, and a third path component makes the host explicit.
+        return host.contains(".") || path[path.index(after: slash)...].contains("/")
     }
 
     private static func repositoryFlag(_ raw: String, pasted: Bool) -> (repo: String, explicitHost: Bool)? {
