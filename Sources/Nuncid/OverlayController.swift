@@ -2724,15 +2724,20 @@ private struct OverlayRootView: View {
         guard isSticky, let screen = panel.screen, debugOnProbeDisplay,
               windowDefaults !== UserDefaults.standard, presentationPreferences.width == .wide else { return false }
         let scale = screen.backingScaleFactor
+        func validFrame() -> Bool {
+            panel.isVisible && debugOnProbeDisplay && !panel.frame.isEmpty && screen.frame.contains(panel.frame)
+                && zoom.percent == 110 && panel.frame.width == 770
+        }
+        guard validFrame() else { return false }
         let expected = panel.frame.maxY - 16
         panel.setFrameOrigin(CGPoint(x: panel.frame.minX, y: panel.frame.minY - 16))
         panel.onHeaderDrag?()
         for _ in 0..<4 {
             hide()
             openPinned(status: "Look up a ticket")
-            guard abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
+            guard validFrame(), abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
             replacePinnedResults([line])
-            guard debugOnProbeDisplay, abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
+            guard validFrame(), abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
         }
         return true
     }
@@ -3753,12 +3758,13 @@ private struct OverlayRootView: View {
         let hasResult = preset && selectedLine != nil && !isChoosingTracker && viewState.guidance == nil
         let size = requiresPermissionGuide
             ? InspectionZoom.bounded(CGSize(width: 580, height: 500), visible: visible)
-            : zoom.windowSize(baseline: layout.window, visible: visible, fitHeightToWidth: !browsesResults && hasResult)
+            : zoom.windowSize(baseline: layout.window, visible: visible, preset: preset,
+                              fitHeightToWidth: !browsesResults && hasResult)
         var origin = panel.frame.origin
         let anchorTopRight = anchorNextFrameToTopRight && panel.isVisible
         // A wrapped title can change the height even at 100%. Keep the header
         // still through both result and status changes, without saving a move.
-        let keepHeader = preset && panel.isVisible && InspectionZoom.sameWidth(size.width, panel.frame.width)
+        let keepHeader = preset && panel.isVisible && size.width == panel.frame.width
         if useSavedPosition {
             pinnedPlacement = PinnedPlacement(defaults: windowDefaults, display: screenID(targetScreen),
                                                scale: targetScreen.backingScaleFactor, anchorTop: preset)
