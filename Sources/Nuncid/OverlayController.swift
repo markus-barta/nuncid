@@ -153,14 +153,18 @@ enum OverlayMetrics {
         } ?? 0
     }
 
+    static func primaryHeaderHeight(_ preferences: PresentationPreferences) -> CGFloat {
+        let font = NSFont.monospacedSystemFont(ofSize: 15 * preferences.textSize.scale, weight: .bold)
+        return max(22, lineHeight(for: font))
+    }
+
     static func primarySlots(line: TicketLine, preferences: PresentationPreferences, width: CGFloat) -> Slots {
         let cardPadding = preferences.density.verticalPadding
         let textWidth = max(160, width - outerPadding * 2 - cardPadding * 2)
         let scale = preferences.textSize.scale
-        let keyFont = NSFont.monospacedSystemFont(ofSize: 15 * scale, weight: .bold)
         let detailFont = NSFont.systemFont(ofSize: 13 * scale)
         let metadataFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        let header = max(22, lineHeight(for: keyFont))
+        let header = primaryHeaderHeight(preferences)
         let title = primaryTitleHeight(line: line, preferences: preferences, width: width)
 
         var childHeights = [header, title]
@@ -615,6 +619,10 @@ private struct CardLayoutProbe: NSViewRepresentable {
             view.subviews.forEach(visit)
         }
         visit(root)
+        if CommandLine.arguments.contains("--overlay-compare-titles-probe"), let window = root.window {
+            let frame = window.frame
+            result["panel"] = [frame.minX, frame.maxY, frame.width, frame.height]
+        }
         return result
     }
 }
@@ -640,12 +648,23 @@ struct PrimaryResultCard: View {
     let keyNamespace: Namespace.ID
     let fixedHeight: CGFloat
     let bodyScale: CGFloat
+    let rowScale: CGFloat?
     let titleSlotHeight: CGFloat
     let primaryTitleSettled: Bool
     let showsPin: Bool
     let isPinned: Bool
     let onTogglePin: () -> Void
     var body: some View {
+        // In Single ticket, a custom card reflows its body for each title.
+        // Keep the action row on the window's scale instead of the title's.
+        let ratio = (rowScale ?? bodyScale) / bodyScale
+        let header = rowScale.map { _ in OverlayMetrics.primaryHeaderHeight(preferences) }
+        let inset = OverlayMetrics.outerPadding + preferences.density.verticalPadding
+        let extraInset = inset * (ratio - 1)
+        let halfHeight = (header ?? 0) / 2
+        let center = OverlayMetrics.outerPadding + 5 + halfHeight
+        let rise = rowScale == nil ? 0 : center * ratio - (inset + halfHeight)
+        let linkScale = bodyScale / max(1, rowScale ?? 1)
         VStack(alignment: .leading, spacing: preferences.density == .compact ? 6 : 10) {
             HStack(spacing: 8) {
                 TicketKeyLabel(line: line, role: .primary, preferences: preferences, namespace: keyNamespace)
@@ -654,10 +673,13 @@ struct PrimaryResultCard: View {
                 StatusPill(state: line.state).lineLimit(1)
                     .measureForCardProbe("resultState")
                 Spacer(minLength: 8)
-                SourceDestinationLink(line: line, bodyScale: bodyScale).lineLimit(1)
+                SourceDestinationLink(line: line, bodyScale: linkScale).lineLimit(1)
                     .layoutPriority(1)
                 if showsPin { PinToggleButton(isPinned: isPinned, action: onTogglePin) }
             }
+            .frame(height: header)
+            .padding(.horizontal, extraInset)
+            .offset(y: rise)
             TicketTitleLabel(
                 line: line,
                 role: .primary,
@@ -1402,9 +1424,23 @@ private struct OverlayContent: View {
         .clipped()
     }
 
+    // Estimate the magnification from the saved frame, independent of title
+    // length. Account for the native header and both display limits.
+    private var customRowScale: CGFloat? {
+        guard !browseResults, preferences.width == .custom, !liveResize else { return nil }
+        let header = InspectionZoom.headerHeight
+        return InspectionZoom.contentScale(
+            natural: CGSize(width: max(360, preferences.customWidth), height: max(1, preferences.customHeight - header)),
+            available: CGSize(width: constrainedSize.width, height: constrainedSize.height - header)
+        )
+    }
+
     private func fittedBody(_ line: TicketLine) -> some View {
-        let natural = CGSize(width: max(1, contentSize.width), height: max(1, contentSize.height - InspectionZoom.headerHeight))
         let available = CGSize(width: max(1, constrainedSize.width), height: max(1, constrainedSize.height - InspectionZoom.headerHeight))
+        // With height-limited zoom, extend the card to the trailing edge so
+        // the source stays there even if the body needs a smaller font.
+        let width = customRowScale == nil ? max(1, contentSize.width) : available.width / bodyScale
+        let natural = CGSize(width: width, height: max(1, contentSize.height - InspectionZoom.headerHeight))
         let scaled = CGSize(width: natural.width * bodyScale, height: natural.height * bodyScale)
         return VStack(alignment: .leading, spacing: 8) {
             resultBody(line)
@@ -1527,6 +1563,7 @@ private struct OverlayContent: View {
                 keyNamespace: ticketKeyNamespace,
                 fixedHeight: slots.height,
                 bodyScale: bodyScale,
+                rowScale: customRowScale,
                 titleSlotHeight: slots.title,
                 primaryTitleSettled: TicketTitleSettlePolicy.isSettled(
                     navigationGeneration: navigationGeneration,
@@ -3600,10 +3637,9 @@ private struct OverlayRootView: View {
             : zoom.windowSize(baseline: layout.window, visible: visible, fitHeightToWidth: fitResult)
         var origin = panel.frame.origin
         let anchorTopRight = anchorNextFrameToTopRight && panel.isVisible
-        // Keep the header still in both directions between a status and a fitted result.
-        // Only a user zoom command may save the resulting position.
+        // A wrapped title can change the height even at 100%. Keep the header
+        // still through both result and status changes, without saving a move.
         let keepHeader = singlePreset && panel.isVisible && size.width == panel.frame.width
-            && zoom.widthIsCapped(size.width, baseline: layout.window)
         if useSavedPosition { origin = savedOrigin(for: targetScreen, size: size) }
         else if anchorTopRight || keepHeader {
             origin = PanelPlacement.topRightAnchored(current: panel.frame, newSize: size, visibleFrame: visible)

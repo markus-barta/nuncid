@@ -139,6 +139,14 @@ enum InspectionChecks {
             current = CGRect(origin: origin, size: size)
             check(current.maxY == headerTop, "refresh moved the header at high zoom")
         }
+        var standard = CGRect(x: narrow.minX + 70, y: 180, width: 590, height: 210)
+        let top = standard.maxY
+        for height: CGFloat in [230, 210, 264, 230] {
+            let frame = CGSize(width: standard.width, height: height)
+            let origin = PanelPlacement.topRightAnchored(current: standard, newSize: frame, visibleFrame: narrow)
+            standard = CGRect(origin: origin, size: frame)
+            check(standard.maxY == top, "wrapped title or status moved the standard header")
+        }
         check(!zoomed.widthIsCapped(1770, baseline: preset) && !zoomed.widthIsCapped(580, baseline: preset),
               "unconstrained or undersized window counted as a zoom cap")
         let tinyZoom = InspectionZoom(30)
