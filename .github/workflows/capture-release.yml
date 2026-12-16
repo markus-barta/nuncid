@@ -53,7 +53,7 @@ jobs:
           sdk=$(./scripts/select-swift-sdk.sh)
           if [[ -n "$sdk" ]]; then export SDKROOT="$sdk"; fi
           swift build -Xswiftc -warnings-as-errors
-          python3 - <<'PY'
+          python3 -u - <<'PY'
           from pathlib import Path
           import json
           import struct
