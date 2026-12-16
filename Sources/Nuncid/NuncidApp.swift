@@ -807,6 +807,14 @@ struct SettingsConfirmation {
 #endif
         if CommandLine.arguments.contains("--self-test") { SelfTests.runAndExit() }
 #if DEBUG
+        if let index = CommandLine.arguments.firstIndex(of: "--banner-grid-capture-probe"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            do {
+                try BannerGridProbe.run(URL(fileURLWithPath: CommandLine.arguments[index + 1]),
+                                        dark: CommandLine.arguments.contains("--privacy-dark-probe"))
+                Darwin.exit(0)
+            } catch { Darwin.exit(2) }
+        }
         // The release preview is synthetic. No tracker access, update checks or hotkeys.
         if let index = CommandLine.arguments.firstIndex(of: "--lookup-highlight-capture-probe"),
            CommandLine.arguments.indices.contains(index + 1) {
