@@ -2119,7 +2119,7 @@ private struct OverlayRootView: View {
         }
     }
     // A screen choice can outlive its picker (Escape, guidance, refresh).
-    // Only a visible result or a fresh card can restore implicit pin use.
+    // A visible result, accepted project or fresh card restores pin use.
     private(set) var awaitingScreenTracker = false
     private var displayedLines: [TicketLine] = [] {
         didSet { if !displayedLines.isEmpty { awaitingScreenTracker = false } }
@@ -3210,6 +3210,7 @@ private struct OverlayRootView: View {
             guard isVisible, viewState.trackerChoice == nil, viewState.guidance == nil,
                   !viewState.entry.draft.active else { return }
             if index == selectedIndex, status == statusText, visible == displayedLines, gitHub == hasGitHubEntry,
+               !unresolvedTracker || awaitingScreenTracker,
                viewState.retry?.confirmation == confirmation, onPresented == nil || hasExplorationAction { return }
         }
         resetResultInteraction()
@@ -3252,6 +3253,14 @@ private struct OverlayRootView: View {
         cancelTrackerChoice()
         viewState.guidance = .project
         return true
+    }
+
+    // A new standalone project replaces both the implicit pin and the
+    // obsolete screen prompt, even if the user leaves to copy a number.
+    func didAcceptManualProject() {
+        guard awaitingScreenTracker else { return }
+        awaitingScreenTracker = false
+        showPinnedStatus("Ready for a ticket number")
     }
 
     func offerTrackerSelection(_ key: String, reopen: @escaping () -> Void) {

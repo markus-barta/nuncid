@@ -1178,6 +1178,17 @@ struct SettingsConfirmation {
                     source: "gh", metadata: "example/demo", identity: "pr:example/demo:42")])
                 overlay.showGuidance(.gitHub)
             }
+            if CommandLine.arguments.contains("--overlay-unresolved-tracker-probe") {
+                overlay.showExploration([], status: "Choose a tracker for SHARED-2", near: point,
+                                        unresolvedTracker: true) {
+                    overlay.offerTrackerSelection("SHARED-2") {}
+                }
+                guard overlay.guideScreenTracker() else { Darwin.exit(3) }
+                if CommandLine.arguments.contains("--overlay-applied-project-probe") {
+                    overlay.didAcceptManualProject()
+                    overlay.setInput("SHARED")
+                }
+            }
             if CommandLine.arguments.contains("--overlay-header-context-probe") {
                 overlay.setInput("HAUSVERW", projectPreview: "HAUSVERW")
             }

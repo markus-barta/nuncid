@@ -3546,7 +3546,10 @@ enum LookupSourceLifecyclePolicy {
                 // A project chosen without a ticket number is useful on its own.
                 // Over GitHub this is only a local prefix. Keep the saved
                 // ticket until a complete Paimos lookup succeeds.
-                if !inGitHubContext { PinnedTicketContext(project: match.key, number: nil).persist(defaults: entryDefaults) }
+                if !inGitHubContext {
+                    PinnedTicketContext(project: match.key, number: nil).persist(defaults: entryDefaults)
+                    overlay.didAcceptManualProject()
+                }
                 overlay.setInput(match.key, gitHub: inGitHubContext)
                 activity.selected(overlay.selectedLine)
             }
