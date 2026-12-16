@@ -267,7 +267,7 @@ jobs:
                           last = layout(f"last-tracker-{mode}-{zoom}", zoom, *args, "--overlay-choice-highlight-probe")
                           compare(sample, last, ("choiceKey", "choiceCancel", "choiceList", "close", "navigation", "pin"))
                           check_tracker_name(f"last-tracker-{mode}-{zoom}", last, 2, zoom)
-                  for state in ("ready", "reading", "checking", "miss", "link-miss", "context", "typing", "guidance", "retry", "retry-wrap", "retry-long", "retrying", "missing-paimos", "missing-gh", "timed-out", "oversized", "confirm-host", "confirm-wrap", "confirm-long"):
+                  for state in ("ready", "reading", "checking", "miss", "link-miss", "link-missing-paimos", "context", "typing", "guidance", "retry", "retry-wrap", "retry-long", "retrying", "missing-paimos", "missing-gh", "timed-out", "oversized", "confirm-host", "confirm-wrap", "confirm-long"):
                       name = f"status-{state}-{mode}-{zoom}"
                       flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]
                       if mode == "dark":
