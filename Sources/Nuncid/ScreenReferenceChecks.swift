@@ -118,8 +118,45 @@ enum ScreenReferenceChecks {
         return []
     }
 
-    static func run() -> [String] {
+    private static func checkIncompleteWindows() -> [String] {
         var failures: [String] = []
+        func row(_ text: String, _ index: Int, group: Int = 1) -> OCRContextFragment {
+            OCRContextFragment(text: text, lineIndex: index * 2, order: index, contextGroup: group)
+        }
+        let url = row("https://github.com/example/project/pull/42", 1)
+        let second = "https://github.com/example/other/pull/42"
+        let target = CandidateSpec.pullRequest(number: 42, repo: "example/project")
+        let start = [row("gh pr view 42", 0), url]
+        func check(_ input: [OCRContextFragment], inherits: Bool, _ name: String) {
+            let hits = ScreenReferenceClassifier.classify(.init(fragments: input)).filter(\.isVisibleCandidate)
+            guard hits.count >= 2, hits.count <= 512,
+                  hits[0].token.fragmentIndex == 0, hits[0].decision == (inherits ? .lookup(target) : .unresolved),
+                  hits[1].hasExplicitURL, hits[1].lookupSpecs == [target] else { failures.append(name); return }
+        }
+        let full = start + (2..<256).map { row("notes", $0, group: 2) }
+        check(full, inherits: true, "lost complete 256th row")
+        check(full + [row(second, 256)], inherits: false, "inherited past the fragment limit")
+        check(full + [row(second, 256, group: 2)], inherits: true, "another window truncated this one")
+        let dense = start + (2..<172).map { row("NUNCID-1 NUNCID-2 NUNCID-3", $0, group: 2) }
+        check(dense, inherits: true, "lost complete 512th reference")
+        check(dense + [row(second, 172)], inherits: false, "inherited past the reference limit")
+        check(dense + [row(second, 172, group: 2)], inherits: true, "another window exhausted this one")
+
+        let long = row(String(repeating: " ", count: 2048) + second, 4)
+        check(start + [long], inherits: false, "inherited despite an overlong row")
+        let run = "https://github.com/example/project/actions/runs/42"
+        let runTarget = CandidateSpec.workflowRun(id: 42, repo: "example/project")
+        let commands = [row("gh run view 42", 0), row(run, 1),
+                        row("gh run view 42 --repo example/project", 2), long]
+        let hits = ScreenReferenceClassifier.classify(.init(fragments: commands)).filter(\.isVisibleCandidate)
+        if hits.map(\.decision) != [.unresolved, .lookup(runTarget), .confirmGitHub(runTarget)] {
+            failures.append("a partial window changed a direct URL or confirmed a run host")
+        }
+        return failures
+    }
+
+    static func run() -> [String] {
+        var failures = checkIncompleteWindows()
         func check(_ condition: Bool, _ name: String) { if !condition { failures.append(name) } }
         func classify(_ text: String) -> [ClassifiedScreenReference] {
             ScreenReferenceClassifier.classify(OCRContextInput(lines: [text]))
