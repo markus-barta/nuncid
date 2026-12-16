@@ -1540,6 +1540,8 @@ private struct OverlayContent: View {
                             .frame(minWidth: 62, alignment: .trailing).layoutPriority(1)
                     }
                     .frame(height: 20)
+                    // Keep the title below the input banner edge at minimum zoom.
+                    .padding(.top, 2)
                 }
                 Text(line.title).font(.system(size: 12, weight: .semibold))
                     .lineLimit(height < 105 ? 1 : 2)
