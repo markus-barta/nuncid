@@ -259,6 +259,14 @@ def cards(zoom):
                     lines = {"confirm-host": 1, "confirm-wrap": 2, "confirm-long": 3}[state] if inline else 1
                     if h < lines * 13 or x < 10 or x + w > (290 if zoom == "30" else 410):
                         raise SystemExit(f"GitHub address clipped in {name}: {sample}")
+                    if state in ("confirm-host", "confirm-long"):
+                        # Check inferred PR and run suggestions in Single ticket
+                        # against the same addresses in the manual Browse controls.
+                        inferred = f"screen-{state}-{mode}-{zoom}"
+                        choice = layout(inferred, zoom, *flags, "--inferred-repository-probe", browse=False)
+                        check_status(inferred, choice, zoom)
+                        address = "inlineAddress" if inline else "reviewAddress"
+                        compare(sample, choice, ("retry", "retryTarget", address))
                     if state == "confirm-host":
                         host_button = sample["retry"]
                     elif abs(top - host_button[1]) > 0.5 or abs(left + width/2 - host_button[0] - host_button[2]/2) > 0.5:
@@ -507,7 +515,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 99, "cards-100": 165}
+    counts = {"settings": 100, "cards-30": 103, "cards-100": 169}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:
