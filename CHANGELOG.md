@@ -6,7 +6,7 @@
 
 - Focus on one ticket with its key, source, status and title. Single ticket hides neighboring IDs and scores and turns off wheel navigation. Choose Browse in Settings → Pinned Card to bring them back. Upgrades keep Browse if you customized your wheel modifier or neighbor count (NUNCID-313).
 - Point anywhere on a long ticket key, even at the last digit. Text under the pointer takes priority over the margin of a nearby result (NUNCID-314).
-- Keep exact project keys ahead of longer matches. Check the workspace before looking up a saved ticket when its old project name now points elsewhere (NUNCID-306, NUNCID-307).
+- Keep exact project keys ahead of longer matches. If a project disappears, adding a space to its key still requires Return before switching projects. Check the workspace before looking up a saved ticket when its old project name now points elsewhere (NUNCID-306, NUNCID-307, NUNCID-317).
 - Skip repeated marker updates when nothing has moved and find exact matches faster in large project lists (NUNCID-297, NUNCID-308).
 - Drag a small card by its header without catching a control (NUNCID-296).
 - If saved tracker settings are unreadable, keep those trackers off until you repair the settings. Improve test diagnostics for a saved ticket after a missed lookup (NUNCID-301, NUNCID-305).
