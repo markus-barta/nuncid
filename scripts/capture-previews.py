@@ -217,6 +217,9 @@ def cards(zoom):
                 plain = compact("plain")
                 guide = compact("guidance", "--overlay-invalid-entry-probe")
                 pending = compact("retry", "--overlay-pending-retry-probe")
+                for sample in (plain, guide, pending):
+                    if ("increasedStatus" in sample) != (contrast == "high"):
+                        raise SystemExit(f"Status pill did not receive {contrast} contrast in {mode}")
                 for shown in (guide, pending):
                     compare(plain, shown, ("source", "resultKey", "resultState", "navigation", "close", "pin", "zoom"))
                     if "bannerDivider" in shown:

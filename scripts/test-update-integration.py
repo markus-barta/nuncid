@@ -183,6 +183,10 @@ if "--build-release" in sys.argv[1:]:
         status = build.wait()
         if status:
             raise subprocess.CalledProcessError(status, command)
+    binary = (ROOT / ".build/release/Nuncid").read_bytes()
+    if b"_colorSchemeContrast" in binary or b"--overlay-contrast-probe" in binary:
+        raise AssertionError("Debug contrast override reached the release executable")
+    print("Release executable excludes the preview contrast override")
 else:
     exercise_updates()
 print("Real Sparkle signature rejection, staging, user-triggered install, relaunch and preference preservation passed")

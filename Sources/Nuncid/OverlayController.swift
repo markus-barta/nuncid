@@ -499,6 +499,13 @@ struct StatusPill: View {
             Image(systemName: symbol).font(.system(size: 10)).foregroundStyle(ink)
                 .fixedSize().help(name).accessibilityLabel(name)
         }
+#if DEBUG
+        .background {
+            if CardLayoutProbe.enabled && contrast == .increased {
+                CardLayoutProbe(name: "increasedStatus").allowsHitTesting(false)
+            }
+        }
+#endif
     }
 }
 
@@ -666,6 +673,8 @@ private struct TicketTitleLabel: View {
 #if DEBUG
 private struct CardLayoutProbe: NSViewRepresentable {
     static let enabled = CommandLine.arguments.contains("--overlay-layout-probe")
+    static let increasedContrast = enabled && CommandLine.arguments.contains("--overlay-capture-probe")
+        && CommandLine.arguments.contains("--overlay-contrast-probe")
     let name: String
 
     final class Marker: NSView {
@@ -2107,6 +2116,13 @@ private struct OverlayRootView: View {
             )
             .environment(\.referenceCopy, state.visibleStatus == nil && state.guidance == nil && state.retry == nil
                 ? state.referenceCopy : nil)
+#if DEBUG
+            // Setting the AppKit appearance alone does not change SwiftUI's
+            // read-only contrast environment on a hosted Mac.
+            .transformEnvironment(\._colorSchemeContrast) { value in
+                if CardLayoutProbe.increasedContrast { value = .increased }
+            }
+#endif
             }
         }
     }
