@@ -573,6 +573,35 @@ def cards(zoom):
             raise SystemExit(f"Unexpected standard zoom layout at {zoom}%: {frames}")
 
 
+def chooser_timings(zoom):
+    import re
+    failures = 0
+    for series in range(6):
+        for count, timing in ((2, "early"), (3, "early"), (3, "delayed"), (17, "early"), (200, "early")):
+            for layout in (("old", "new") if series % 2 == 0 else ("new", "old")):
+                args = ["-popup.browseResults", "YES", "--overlay-probe", "--overlay-minimum-stress-probe",
+                        "--overlay-zoom-probe", zoom, "--chooser-bench", str(count)]
+                if layout == "old":
+                    args.append("--chooser-control")
+                if timing == "delayed":
+                    args.append("--chooser-delayed")
+                with tempfile.TemporaryDirectory(prefix="chooser-home-") as home:
+                    result = subprocess.run([binary, *args], capture_output=True, timeout=8,
+                                            env={"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"})
+                rows = re.findall(rb"^Chooser trial (\d+) (-?\d+) ([01]) ([01]) (-?\d+) (-?\d+)\r?$", result.stdout, re.M)
+                if result.returncode or len(rows) != 1:
+                    print("Chooser invalid", zoom, series, count, timing, layout, result.returncode)
+                    failures += 1
+                    continue
+                onset, up, held, manual, reveal, down = map(int, rows[0])
+                print("Chooser measured", zoom, series, count, timing, layout, onset, up, held, manual, reveal, down)
+                if layout == "new" and not (0 <= up <= 250000 and held and 0 <= down <= 250000 and
+                        ((count < 17 and not manual and reveal == -2) or (manual and 0 <= reveal <= 250000))):
+                    failures += 1
+    if failures:
+        raise SystemExit(f"Chooser timing or safety failures: {failures}")
+
+
 def main(suite):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use the manual Capture release visuals workflow on a hosted Mac.")
@@ -589,6 +618,8 @@ def main(suite):
     if found != expected:
         raise SystemExit(f"{suite}: expected {expected} previews, found {found}")
     print(f"{suite}: verified {found} previews")
+    if suite in ("cards-30", "cards-100"):
+        chooser_timings(suite.split("-")[1])
 
 
 if __name__ == "__main__":

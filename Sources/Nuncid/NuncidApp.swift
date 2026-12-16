@@ -1242,6 +1242,13 @@ struct SettingsConfirmation {
                 overlay.chooseTracker(for: "LONGPROJECT1-123456789", options: [.pma], verified: true,
                                       replacingProject: "SAMPLE") { _ in }
             }
+            if let i = CommandLine.arguments.firstIndex(of: "--chooser-bench"),
+               CommandLine.arguments.indices.contains(i + 1), let count = Int(CommandLine.arguments[i + 1]),
+               [2, 3, 17, 200].contains(count), minimumStress {
+                probeOverlay = overlay
+                overlay.timeChooser(count, delayed: CommandLine.arguments.contains("--chooser-delayed"))
+                return
+            }
             if CommandLine.arguments.contains("--overlay-tracker-choice-probe") {
                 if CommandLine.arguments.contains("--overlay-choice-light-probe") {
                     NSApp.appearance = NSAppearance(named: .aqua)
