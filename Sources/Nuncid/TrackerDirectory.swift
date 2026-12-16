@@ -569,7 +569,7 @@ actor TrackerDiscovery {
     private func performRefresh(config: Configuration) async -> String {
         guard directory.configuration == config else { return interruptedRefresh(config) }
         let connections = config.connections
-        var projects = directory.projects
+        let previous = directory.projects
         var failures: [String] = []
         let read = self.read
         let directory = self.directory
@@ -599,17 +599,23 @@ actor TrackerDiscovery {
             for await (tracker, result) in group { found[tracker] = result }
             return found
         }
-        // Replace only complete profiles, in configuration order.
+        // A failed profile keeps its place. Moving it to the front changes
+        // tied suggestions and project arrows even when every row is identical.
+        var projects: [ProjectDescriptor] = []
+        var included = Set<Tracker>()
+        lazy var cached = Dictionary(grouping: previous, by: \.tracker)
         for connection in connections {
+            let first = included.insert(connection.tracker).inserted
             switch foundByTracker[connection.tracker] ?? .unavailable {
             case .projects(let found):
-                projects.removeAll { $0.tracker == connection.tracker }
-                projects.append(contentsOf: found)
+                if first { projects.append(contentsOf: found) }
+                continue
             case .unavailable: failures.append("Could not read \(connection.id). Check your local paimos sign-in.")
             case .oversized: failures.append("Project list from \(connection.id) is too large (over \(TicketResolver.projectByteLimit / 1_048_576) MiB).")
             case .malformed: failures.append("Invalid project list from \(connection.id).")
             case .unsupported: failures.append("No supported project keys in \(connection.id).")
             }
+            if first { projects.append(contentsOf: cached[connection.tracker] ?? []) }
         }
         // A settings edit during a read must not resurrect removed instances.
         guard directory.commit(projects: projects, ifConnections: connections, revision: config.revision) else {

@@ -665,6 +665,70 @@ enum TrackerDiscoveryChecks {
         return []
     }
 
+    private static func checkPartialOrder() async -> [String] {
+        // Each profile supplies an equal prefix match and a shared key.
+        // Exercise every nonempty proper subset of failures in each order.
+        let trackers: [Tracker] = [.ppm, .pma, Tracker(rawValue: "extra")!]
+        let keys = ["ATLAS", "BRAVO", "CHARM"]
+        let replies = Dictionary(uniqueKeysWithValues: zip(trackers, keys).map { tracker, key in
+            (tracker, Data(#"[{"key":"SHARED"},{"key":"\#(key)","name":"Studio"}]"#.utf8))
+        })
+        let orders = [[0, 1], [1, 0], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+        var checks = 0
+        for order in orders {
+            let peers = order.map { trackers[$0] }
+            let profiles = peers.map { TrackerConnection(tracker: $0, endpoints: []) }
+            let directory = TrackerDirectory(connections: profiles, projects: [], persists: false)
+            let initial = TrackerDiscovery(directory: directory) { replies[$0] }
+            _ = await initial.refresh(force: true)
+            let rows = directory.projects
+            guard let preview = directory.preview(for: "stu", current: "DISTINCT"),
+                  preview.key == keys[order[0]], preview.owners == [peers[0]], preview.canApplyAutomatically else {
+                return ["missing initial tied suggestion"]
+            }
+            for mask in 1..<((1 << peers.count) - 1) {
+                let failed = Set(peers.indices.filter { mask & (1 << $0) != 0 }.map { peers[$0] })
+                for failure in 0..<4 {
+                    let partial = TrackerDiscovery(directory: directory) { tracker in
+                        guard failed.contains(tracker) else { return replies[tracker] }
+                        switch failure {
+                        case 0: return nil
+                        case 1: return Data(#"[{"name":"incomplete"}]"#.utf8)
+                        case 2: return Data(#"[{"key":"unsupported-key"}]"#.utf8)
+                        default: throw TicketResolver.ReadFailure.oversized
+                        }
+                    }
+                    let summary = await partial.refresh(force: true)
+                    let after = directory.projects
+                    guard summary.contains("\(peers.count - failed.count) of \(peers.count) profiles refreshed"),
+                          after == rows, directory.routes(for: "SHARED") == peers,
+                          directory.preview(for: preview.query, current: preview.current) == preview else {
+                        return ["partial refresh changed order or suggestion at case \(checks)"]
+                    }
+                    for (index, row) in rows.enumerated() {
+                        for step in [-1, 1] {
+                            guard ProjectMatcher.cycle(step, projects: after, current: row.key, tracker: row.tracker)
+                                == rows[(index + step + rows.count) % rows.count] else {
+                                return ["partial refresh moved a project arrow at case \(checks)"]
+                            }
+                        }
+                    }
+                    checks += 1
+                }
+            }
+            let clearing = TrackerDiscovery(directory: directory) { $0 == peers[0] ? Data("[]".utf8) : replies[$0] }
+            _ = await clearing.refresh(force: true)
+            let old = TrackerDirectory.IssueAccess(.manual, directory: directory, preview: preview)
+            guard !preview.isCurrent(in: directory), directory.routes(for: preview.key).isEmpty,
+                  !old.permits(.issue(tracker: peers[0], key: "\(preview.key)-53")) else {
+                return ["a real project removal retained the previous suggestion"]
+            }
+        }
+        guard checks == 160 else { return ["missing partial refresh cases"] }
+        print("Partial refresh kept tied suggestions and arrows in profile order across 160 cases")
+        return []
+    }
+
     private static func checkCatalogRecovery() async -> [String] {
         let domain = "nuncid.catalog-checks.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: domain)!
@@ -783,6 +847,7 @@ enum TrackerDiscoveryChecks {
     static func run() async -> [String] {
         var failures = await checkReadBudget()
         failures += await checkCatalogRecovery()
+        failures += await checkPartialOrder()
         failures += checkQueuedReads()
         failures += await checkFreshness()
         let connection = TrackerConnection.defaults[0]
