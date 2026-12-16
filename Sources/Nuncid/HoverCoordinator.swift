@@ -820,6 +820,7 @@ enum LookupSourceLifecyclePolicy {
             flow.record(preflightGranted: access != .missing, access: access)
             if access == .unconfirmed { flow.settingsOpened() } // restart required
             let overlay = coordinator.overlay
+            overlay.debugSetBrowsing(true)
             overlay.configurePermissionGuide(flow)
             var pasteReads = 0, pinWrites = 0
             overlay.debugSetPasteReader { pasteReads += 1; return "SHARED-99" }

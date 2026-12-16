@@ -186,6 +186,12 @@ private final class ExplorationMarkerView: NSView {
          screen: ScreenSession = .shared) {
         self.screen = screen
         self.ocr = ocr; self.resolver = resolver; self.planner = planner; self.overlay = overlay
+        overlay.onBrowsingChange = { [weak self] in
+            guard let self else { return }
+            // Invalidate any move still waiting for its animation to begin.
+            presentationGeneration += 1
+            refreshSelection()
+        }
     }
 
     private func mayContinue(_ read: ScreenSession.Read) -> Bool {
@@ -385,6 +391,7 @@ private final class ExplorationMarkerView: NSView {
     /// retain its existing behavior. Unknown outcomes are normal-wheel entries.
     func navigate(_ direction: Int, includeMisses: Bool) -> Bool {
         guard isActive else { return false }
+        guard overlay.browsesResults else { return true }
         guard let next = nextResult(direction, includeMisses: includeMisses) else { return true }
         let generation = sessionGeneration
         let presentation = presentationGeneration
@@ -497,32 +504,95 @@ private final class ExplorationMarkerView: NSView {
         present(current, near: focus, refreshing: true)
     }
 
+    // Only the current screen reference owns these actions. Reuse an already
+    // resolved line, and recheck the route before making it the selected pin.
+    private func acceptsAction(for job: ExplorationJob) -> Bool {
+        guard isActive, !presentationHeld, selected == job.id, let live = jobs[job.id],
+              live.specs == job.specs, live.revision == job.revision, live.outcome == job.outcome,
+              live.lines == job.lines, screen.available else { return false }
+        guard job.category == .issue else { return true }
+        let access = TrackerDirectory.IssueAccess(job.explicitIssue ? .explicit : .screen, revision: job.revision)
+        return job.specs.allSatisfy(access.permits)
+    }
+
+    private func presentChoice(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool) {
+        let options = job.lines.compactMap { Tracker(rawValue: $0.source) }
+        guard let first = job.lines.first, options.count == job.lines.count, Set(options).count == options.count else {
+            overlay.showExploration([], status: "Paste a complete ticket link", near: point, refreshing: refreshing)
+            return
+        }
+        let status = "Choose a tracker for " + first.key
+        overlay.showExploration([], status: status, near: point, refreshing: refreshing) { [weak self] in
+            guard let self else { return }
+            overlay.chooseTracker(for: first.key, options: options, verified: true) { [weak self] choice in
+                guard let self, let choice else { return }
+                guard acceptsAction(for: job), let line = job.lines.first(where: { $0.source == choice.rawValue }) else {
+                    overlay.showPinnedStatus("Tracker changed · Point at the ticket again")
+                    return
+                }
+                selectedLineID = line.id
+                present(job, near: point, refreshing: true)
+            }
+        }
+        onStateChange?(true, false, status)
+    }
+
     private func present(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool = false) {
         let status: String?
         switch job.outcome {
         case .queued, .resolving:
             status = job.specs.isEmpty ? "\(job.literal) · \(job.contextReason). Add context or paste a complete reference." : "Checking \(job.literal)…"
-        case .missed: status = ExplorationPolicy.missStatus(literal: job.literal, specs: job.specs)
+        case .missed:
+            if !overlay.browsesResults, !job.specs.isEmpty, job.confirmation == nil {
+                let target = ExplorationPolicy.missTarget(literal: job.literal, specs: job.specs)
+                let message = "No match for " + target
+                overlay.showExploration([], status: message, near: point, refreshing: refreshing,
+                                        gitHub: job.category == .pullRequest || job.category == .workflowRun) { [weak self] in
+                    self?.overlay.offerRetry(target) { [weak self] in
+                        guard let self else { return }
+                        guard acceptsAction(for: job) else {
+                            overlay.showPinnedStatus("Reference changed · Point again to retry")
+                            return
+                        }
+                        select(job.id, retry: true, near: focus)
+                    }
+                }
+                onStateChange?(true, false, message)
+                return
+            }
+            status = overlay.browsesResults ? ExplorationPolicy.missStatus(literal: job.literal, specs: job.specs)
+                : "No match for " + job.literal
         case .matched: status = nil
+        }
+        if !overlay.browsesResults, selectedLineID == nil, !job.lines.isEmpty,
+           job.lines.count > 1 || (job.category == .issue && job.specs.count > 1) {
+            presentChoice(job, near: point, refreshing: refreshing)
+            return
         }
         let current = job.lines.first { selectedLineID == nil || $0.id == selectedLineID }
         if current == nil, !job.lines.isEmpty {
             // The chosen owner disappeared on refresh. Do not silently
             // open, copy or remember a different owner's ticket.
-            let unavailable = "Match unavailable · Scroll to browse other results"
+            let unavailable = overlay.browsesResults ? "Match unavailable · Scroll to browse other results"
+                : "Match unavailable · Point at another ticket"
             overlay.showExploration([], status: unavailable, near: point, refreshing: refreshing)
             onStateChange?(true, false, unavailable)
             return
         }
         var lines = job.lines
-        if let current {
+        if let current, !overlay.browsesResults {
+            // No neighbor collection, deduplication, or ranking explanation.
+            lines = [current]
+        } else if let current {
             // The candidate cap applies to jobs, not their combined matches.
             var groups = navigationIDs().compactMap { jobs[$0]?.lines }
             groups.append(job.lines)
             var matches = HoverResultPolicy.visible(from: groups, limit: .max)
             if let index = matches.firstIndex(where: { $0.id == current.id }) {
                 // A linked occurrence can still hold an older copy of this ticket.
-                matches[index] = current
+                matches[index] = TicketLine(key: current.key, state: current.state, title: current.title,
+                    source: current.source, metadata: [current.metadata, "Matched: \(job.contextReason)"].filter { !$0.isEmpty }.joined(separator: " · "),
+                    detail: current.detail, destination: current.destination, identity: current.id)
                 let count = HoverResultPolicy.maximumResults
                 lines = matches.count <= count ? matches : (0..<count).map {
                     matches[(index - count / 2 + $0 + matches.count) % matches.count]
@@ -584,12 +654,7 @@ private final class ExplorationMarkerView: NSView {
                     retireChangedRoute(job)
                     return
                 }
-                let lines = results.map { result in
-                    let line = result.line
-                    return TicketLine(key: line.key, state: line.state, title: line.title,
-                        source: line.source, metadata: [line.metadata, "Matched: \(job.contextReason)"].filter { !$0.isEmpty }.joined(separator: " · "),
-                        detail: line.detail, destination: line.destination, identity: line.id)
-                }
+                let lines = results.map(\.line)
                 jobs[id]?.lines = lines
                 // A temporary failure on one verified route must not remove it
                 // from future revisits. A full miss allows explicit retry of all.
@@ -1377,7 +1442,12 @@ private final class ExplorationMarkerView: NSView {
                     guard before != session.presentationGeneration else { return false }
                     return overlay.selectedLine?.source == index.map { owners[$0].rawValue }
                 }
-                guard let original = session.jobs["shared"]?.lines, overlay.selectedLine == original.first,
+                // The resolver keeps unannotated lines. Check the exact
+                // explanation shown for the selected ticket in Browse.
+                let displayed = owners.map {
+                    TicketLine(key: "SHARED-2", state: "open", title: "Test", source: $0.rawValue, metadata: "Matched: Fixture")
+                }
+                guard let original = session.jobs["shared"]?.lines, overlay.selectedLine == displayed.first,
                       await move(1, to: 1), await move(-1, to: 0), await move(-1, to: 4), await move(1, to: 0)
                 else { return ["navigation skipped a verified owner or lost selection on refresh"] }
 
@@ -1389,7 +1459,7 @@ private final class ExplorationMarkerView: NSView {
                 guard await move(1, to: 1) else { return ["a duplicate link blocked the next owner"] }
                 session.jobs["shared"]?.lines = Array(original.dropFirst())
                 session.refreshSelection()
-                guard overlay.selectedLine == original[1] else { return ["changing owner order moved selection"] }
+                guard overlay.selectedLine == displayed[1] else { return ["changing owner order moved selection"] }
                 session.jobs["shared"]?.lines = Array(original.dropFirst(2))
                 session.refreshSelection()
                 guard overlay.selectedLine == nil, await move(1, to: 2), await probe.started.count == specs.count,
@@ -1409,7 +1479,7 @@ private final class ExplorationMarkerView: NSView {
                 let now = Date()
                 session.updateHover(at: point, now: now, delay: 0.1)
                 session.updateHover(at: point, now: now.addingTimeInterval(0.2), delay: 0.1)
-                guard session.selectedBounds == anchor.bounds, overlay.selectedLine == original[1],
+                guard session.selectedBounds == anchor.bounds, overlay.selectedLine == displayed[1],
                       await probe.started.count == specs.count else { return ["stationary rescan lost the chosen tracker"] }
 
                 // Revisit B past expiry, missing all owners, then retry. In
@@ -1429,7 +1499,7 @@ private final class ExplorationMarkerView: NSView {
                     await worker.value
                     guard session.selectedLineID == original[1].id,
                           session.jobs["shared"]?.outcome == (retry ? .matched : .missed),
-                          overlay.selectedLine == (retry ? original[1] : nil) else {
+                          overlay.selectedLine == (retry ? displayed[1] : nil) else {
                         return ["expiry or retry silently selected a different tracker"]
                     }
                 }
@@ -1629,12 +1699,117 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    private static func checkSingleTicket() async -> [String] {
+        let directory = TrackerDirectory.shared
+        let connections = directory.connections, projects = directory.projects
+        defer { directory.replace(connections: connections, projects: projects, persist: false) }
+        let owners: [Tracker] = [.ppm, .pma]
+        let catalog = owners.map { ProjectDescriptor(key: "SHARED", name: "Shared", aliases: [], tracker: $0) }
+        directory.replace(connections: owners.map {
+            TrackerConnection(tracker: $0, endpoints: ["https://\($0.rawValue).invalid"])
+        }, projects: catalog, persist: false)
+        let overlay = OverlayController(allowsCapture: true)
+        overlay.debugSetBrowsing(false)
+        let fixture = ExplorationLookupFixture()
+        let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
+        let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(),
+                                         overlay: overlay, screen: ScreenSession(probe: { true }))
+        defer { session.end(); overlay.hide() }
+        session.isActive = true
+        session.automaticEnabled = true
+        let frame = (NuncidWindowPlacement.probeScreen ?? NSScreen.main)?.visibleFrame ?? .zero
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        let original = owners.map {
+            TicketLine(key: "SHARED-2", state: "open", title: "Test", source: $0.rawValue,
+                       metadata: "Bug")
+        }
+        let routes = owners.map { CandidateSpec.issue(tracker: $0, key: "SHARED-2") }
+        var job = ExplorationJob(id: "shared", literal: "SHARED-2", specs: routes, contextReason: "Reference",
+                                 category: .issue, revision: directory.configuration.revision,
+                                 outcome: .matched, lines: original, matches: routes)
+        session.jobs[job.id] = job
+        var selections: [String] = []
+        overlay.onSelectionChange = { selections.append($0.id) }
+        session.select(job.id, retry: false, near: point)
+        guard overlay.debugOnProbeDisplay, overlay.selectedLine == nil, selections.isEmpty,
+              let choice = overlay.debugChoice, choice.options == owners, choice.highlighted == nil,
+              overlay.debugChoiceKey(36), overlay.debugChoice?.id == choice.id,
+              overlay.debugChoiceKey(125), overlay.debugChoiceKey(125),
+              overlay.debugChoice?.highlighted == 1 else { return ["single ticket selected an owner without asking"] }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !choice.selection.isVisible(1), ContinuousClock.now < deadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard overlay.debugChoiceKey(36), !overlay.isChoosingTracker,
+              overlay.selectedLine?.id == original[1].id, overlay.selectedLine?.metadata == "Bug",
+              overlay.debugCardLines.count == 1, selections == [original[1].id] else {
+            return ["single ticket did not honor keyboard choice"]
+        }
+        session.refreshSelection()
+        overlay.debugSetBrowsing(true)
+        guard overlay.debugCardLines.map(\.id) == original.map(\.id), overlay.selectedLine?.id == original[1].id,
+              overlay.selectedLine?.metadata == "Bug · Matched: Reference" else {
+            return ["Browse did not retain the chosen owner"]
+        }
+        overlay.debugSetBrowsing(false)
+        guard overlay.debugCardLines.count == 1, overlay.selectedLine?.id == original[1].id else {
+            return ["return to a single ticket changed the selected owner"]
+        }
+        session.selectedLineID = nil
+        job.lines = [original[0]]
+        session.jobs[job.id] = job
+        session.select(job.id, retry: false, near: point)
+        guard overlay.selectedLine == nil, let pending = overlay.debugChoice,
+              pending.options == [.ppm], pending.highlighted == nil else {
+            return ["a partial response silently chose one of two owners"]
+        }
+        directory.replace(connections: directory.connections, projects: [catalog[1]], persist: false)
+        pending.answer(pending.id, .ppm)
+        guard overlay.selectedLine == nil, selections == [original[1].id], await fixture.calls == 0 else {
+            return ["a stale tracker choice reached the card or launched a lookup"]
+        }
+        print("Single ticket required a keyboard choice for shared keys and rejected changed owners without a read")
+        var send: ((NSEvent) -> Void)?
+        session.displays = [ExplorationDisplay(id: 1, frame: .infinite, content: frame, quartzBounds: frame)]
+        session.observeInput = { handler in send = handler; return { send = nil } }
+        session.installInputMonitor()
+        let generation = session.geometryGeneration
+        guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                  wheel1: 12, wheel2: 0, wheel3: 0), let event = NSEvent(cgEvent: wheel) else {
+            return ["single ticket source event missing"]
+        }
+        send?(event)
+        guard session.geometryGeneration == generation + 1, session.selected == job.id else {
+            return ["single ticket lost source refresh or selected another result"]
+        }
+        session.suspend()
+        let miss = ExplorationJob(id: "miss", literal: "SHARED-2", specs: [routes[1]], contextReason: "Fixture",
+                                  category: .issue, revision: directory.configuration.revision, outcome: .missed)
+        session.jobs[miss.id] = miss
+        session.select(miss.id, retry: false, near: point)
+        guard let retry = overlay.debugRetry, overlay.debugVisibleStatus?.contains("scroll") != true else {
+            return ["single ticket did not offer explicit retry"]
+        }
+        retry()
+        retry()
+        guard let reset = session.workers[miss.id] else { return ["explicit retry did not begin"] }
+        await reset.value
+        await session.workers[miss.id]?.value
+        guard await fixture.calls == 1, session.jobs[miss.id]?.matches == [routes[1]] else {
+            return ["single ticket retry changed route or ran twice"]
+        }
+        print("Single ticket kept source refresh and retried the same missed target once")
+        return []
+    }
+
     /// Real queue/lifetime paths with synthetic jobs and an in-process resolver.
     /// No OCR, subprocess or network work is performed by this probe.
     static func checkInspectionLifetimes() async -> [String] {
         var failures = await checkInitialCatalog()
         failures += await checkRouteOrdering()
+        failures += await checkSingleTicket()
         let overlay = OverlayController(allowsCapture: true)
+        overlay.debugSetBrowsing(true)
         failures += await checkOwnerDispatch(overlay: overlay)
         failures += await checkLinkIsolation(overlay: overlay)
         failures += await checkGitHubHost(overlay: overlay)
@@ -2000,7 +2175,7 @@ private final class ExplorationMarkerView: NSView {
             guard let self, generation == inputGeneration, isActive, automaticEnabled || hasSourceAnchors else { return }
             // The popup's monitor owns navigation-before-invalidation when it
             // is visible. Handling the same scroll twice would erase its queue.
-            if event.type == .scrollWheel, overlay.isVisible { return }
+            if event.type == .scrollWheel, overlay.isVisible, overlay.browsesResults { return }
             // Carbon owns global Escape; the overlay owns local text entry.
             if event.type == .keyDown, event.keyCode == 53 { return }
             guard displays.contains(where: { $0.frame.contains(NSEvent.mouseLocation) }) else { return }
@@ -2056,7 +2231,7 @@ struct ExplorationReleaseProbe: View {
                 sample("NUNCID-65", .matched, "Matched", "Green · 10% fill")
             }
             Divider()
-            Text("Scroll through matches and pending IDs. Hold Option to include misses.").font(.headline)
+            Text("Point at a marked ticket to see its details. Pin the card to keep it in view.").font(.headline)
             Text("Detection stays ON until you turn it OFF. OFF preserves a pinned window; Close always closes it. Zoom content from 30–300%.").font(.body).foregroundStyle(.secondary)
             Spacer()
             HStack(spacing: 4) {

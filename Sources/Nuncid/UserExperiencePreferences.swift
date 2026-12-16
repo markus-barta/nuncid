@@ -74,18 +74,27 @@ struct PopupInteractionPreferences: Equatable {
     var scrollModifier: PopupScrollModifier
     var restorePinned: Bool
     var showAllDetectedIDsWhenPinned: Bool
+    var browseResults = false
 
     static func load(defaults: UserDefaults = .standard) -> PopupInteractionPreferences {
         let prefix = "popup."
+        let modifier = PopupScrollModifier(rawValue: defaults.string(forKey: prefix + "scrollModifier") ?? "option") ?? .option
+        // Previous releases persisted unrelated defaults together. Infer a
+        // preference only from custom navigation values, never key presence.
+        let browsing = prefix + "browseResults"
+        let custom = modifier != Self.defaults.scrollModifier
+            || PresentationPreferences.load(defaults: defaults).alternativePreviews != PresentationPreferences.defaults.alternativePreviews
         return PopupInteractionPreferences(
-            scrollModifier: PopupScrollModifier(rawValue: defaults.string(forKey: prefix + "scrollModifier") ?? "option") ?? .option,
+            scrollModifier: modifier,
             restorePinned: defaults.bool(forKey: prefix + "restorePinned"),
-            showAllDetectedIDsWhenPinned: defaults.bool(forKey: prefix + "showAllDetectedIDsWhenPinned")
+            showAllDetectedIDsWhenPinned: defaults.bool(forKey: prefix + "showAllDetectedIDsWhenPinned"),
+            browseResults: defaults.object(forKey: browsing) == nil ? custom : defaults.bool(forKey: browsing)
         )
     }
 
     func persist(defaults: UserDefaults = .standard) {
         let prefix = "popup."
+        defaults.set(browseResults, forKey: prefix + "browseResults")
         defaults.set(scrollModifier.rawValue, forKey: prefix + "scrollModifier")
         defaults.set(restorePinned, forKey: prefix + "restorePinned")
         defaults.set(showAllDetectedIDsWhenPinned, forKey: prefix + "showAllDetectedIDsWhenPinned")

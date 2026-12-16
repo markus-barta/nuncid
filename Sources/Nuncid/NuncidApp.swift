@@ -989,6 +989,10 @@ struct SettingsConfirmation {
                 TicketLine(key: "NUNCID-35", state: "done", title: "Open the source", source: "ppm")
             ] : single ? [
                 TicketLine(key: "NUNCID-36", state: "in-progress", title: "Navigate results spatially", source: "ppm")
+            ] : stress && !overlay.browsesResults ? [
+                TicketLine(key: "NUNCID-36", state: "in-progress", title: "Keep the ticket in view while you work",
+                           source: "ppm", metadata: "ticket · high priority",
+                           detail: "Pin the card for reference. Click its source to open the full conversation.")
             ] : stress ? [
                 TicketLine(key: "NUNCID-36", state: "in-progress", title: "Navigate results spatially from anywhere while the current ticket remains fixed and readable", source: "ppm", metadata: "ticket · high priority · release 0.5", detail: "Hold your chosen modifier and scroll from any app, or simply scroll inside the popup. Previous and next destinations move around a stable primary card so every step stays understandable."),
                 TicketLine(key: "NUNCID-35", state: "done", title: "Open the source and read every neighboring ID", source: "ppm"),
@@ -1702,7 +1706,11 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Label("To begin scanning, move outside Nuncid and pause over the window you want.", systemImage: "cursorarrow.motionlines")
-                Label("Scroll through results. Hold Option while scrolling to retry missed IDs.", systemImage: "computermouse")
+                if state.popupInteractionPreferences.browseResults {
+                    Label("Scroll through results. Hold Option while scrolling to retry missed IDs.", systemImage: "computermouse")
+                } else {
+                    Label("Point at a marked ticket to see its details.", systemImage: "viewfinder")
+                }
             }
             .font(.callout)
             .settingsInstruction()
@@ -1740,7 +1748,7 @@ struct SettingsView: View {
     }
 
     private var pinnedPage: some View {
-        SettingsPage(title: "Pinned Card", subtitle: "Keep a result on screen and navigate without leaving your work.") {
+        SettingsPage(title: "Pinned Card", subtitle: "Choose what the card shows and how to keep it on screen.") {
             SettingsCard(padding: 0) {
                 shortcutRow(icon: "pin.fill", title: "Pin inspection",
                             subtitle: "Pin, focus or unpin. With no card open, this starts detection or opens Screen Recording setup.",
@@ -1748,28 +1756,41 @@ struct SettingsView: View {
             }
             settingsFeedback
             SettingsCard {
-                SettingsCardHeader(icon: "computermouse", title: "Navigate in place", subtitle: "Scroll over the card to browse. Click the card before typing.")
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 12) {
-                    interactionHint("Scroll", "Browse matches and pending IDs")
-                    interactionHint("⌥ Scroll", "Include misses and retry")
-                    interactionHint("⇧ Scroll", "Change projects over the card")
-                    interactionHint("0–9", "Enter a ticket number")
-                    interactionHint("A–Z", "Fuzzy-match a project")
-                    interactionHint("Return", "Resolve your entry")
-                    interactionHint("Esc", "Clear input, otherwise detection off")
+                let browsing = state.popupInteractionPreferences.browseResults
+                settingsRow("Card view", detail: browsing
+                    ? "Show nearby tickets. Scroll over the card to browse."
+                    : "Show only the ticket you point to. Scrolling won’t switch tickets.") {
+                    Picker("Card view", selection: $state.popupInteractionPreferences.browseResults) {
+                        Text("Single ticket").tag(false)
+                        Text("Browse").tag(true)
+                    }
+                    .labelsHidden().pickerStyle(.segmented).frame(width: 192)
                 }
                 Divider()
-                let modifier = state.popupInteractionPreferences.scrollModifier
-                let action = modifier == .option ? "browse results and retry misses" : "browse results"
-                settingsRow("Scroll outside the card", detail: "Hold \(modifier.title) and scroll to \(action). The app under the pointer may scroll too.") {
-                    Picker("Global scroll modifier", selection: $state.popupInteractionPreferences.scrollModifier) {
-                        ForEach(PopupScrollModifier.allCases) { modifier in
-                            Text("\(modifier.symbol) \(modifier.title)").tag(modifier)
-                        }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 12) {
+                    interactionHint("0–9", "Enter a ticket number")
+                    interactionHint("A–Z", "Find a project")
+                    interactionHint("Return", "Look up your entry")
+                    interactionHint("Esc", "Clear input or stop detection")
+                    if browsing {
+                        interactionHint("⌥ Scroll", "Include misses and retry")
+                        interactionHint("⇧ Scroll", "Change projects over the card")
                     }
-                    .labelsHidden().pickerStyle(.menu).frame(width: 150)
                 }
-                Text("During exploration all visible IDs stay marked, with the selected source emphasized. Source scrolling refreshes their positions without discarding the card.").font(.caption).settingsInstruction()
+                if browsing {
+                    Divider()
+                    let modifier = state.popupInteractionPreferences.scrollModifier
+                    let action = modifier == .option ? "browse and retry misses" : "browse results"
+                    settingsRow("Scroll outside the card", detail: "Hold \(modifier.title) and scroll to \(action). The app under the pointer may scroll too.") {
+                        Picker("Global scroll modifier", selection: $state.popupInteractionPreferences.scrollModifier) {
+                            ForEach(PopupScrollModifier.allCases) { modifier in
+                                Text("\(modifier.symbol) \(modifier.title)").tag(modifier)
+                            }
+                        }
+                        .labelsHidden().pickerStyle(.menu).frame(width: 150)
+                    }
+                }
+                Text("Click the card to type. You can also paste a complete ticket link.").font(.caption).settingsInstruction()
             }
             HStack {
                 Text("Drag the detection label or the space beside it to move the card. Drag an edge to resize. Hover to reveal zoom controls.").font(.caption).settingsInstruction()
@@ -1799,7 +1820,8 @@ struct SettingsView: View {
             SettingsPage(title: "Card Appearance", subtitle: "Set the default card style. Zoom (30–300%) is saved separately.",
                          bottomPadding: 12) {
                 AppearanceCardPreview(preferences: state.presentationPreferences, shortcutLabel: previewPinLabel,
-                                      scrollModifier: state.popupInteractionPreferences.scrollModifier)
+                                      scrollModifier: state.popupInteractionPreferences.scrollModifier,
+                                      browseResults: state.popupInteractionPreferences.browseResults)
                     .frame(maxWidth: .infinity)
                 appearanceControls
             }
@@ -1829,13 +1851,15 @@ struct SettingsView: View {
 
     private var appearanceControls: some View {
         SettingsCard(padding: 12, spacing: 8) {
-            settingsRow("Visible neighbors", detail: "Previous and next results shown around the card.") {
-                HStack(spacing: 8) {
-                    Text("\(state.presentationPreferences.alternativePreviews)").font(.body.monospacedDigit()).frame(width: 20)
-                    Stepper("Visible neighbors", value: $state.presentationPreferences.alternativePreviews, in: 0...6).labelsHidden()
+            if state.popupInteractionPreferences.browseResults {
+                settingsRow("Visible neighbors", detail: "Previous and next results shown around the card.") {
+                    HStack(spacing: 8) {
+                        Text("\(state.presentationPreferences.alternativePreviews)").font(.body.monospacedDigit()).frame(width: 20)
+                        Stepper("Visible neighbors", value: $state.presentationPreferences.alternativePreviews, in: 0...6).labelsHidden()
+                    }
                 }
+                Divider()
             }
-            Divider()
             presetPicker("Text size", selection: $state.presentationPreferences.textSize, values: CardTextSize.allCases)
             Divider()
             VStack(alignment: .leading, spacing: 7) {

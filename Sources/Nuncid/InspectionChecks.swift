@@ -6,6 +6,35 @@ enum InspectionChecks {
     static func run() -> [String] {
         var failures: [String] = []
         func check(_ value: Bool, _ name: String) { if !value { failures.append(name) } }
+        do {
+            let suite = "NuncidSelfTests.CardView." + UUID().uuidString
+            guard let defaults = UserDefaults(suiteName: suite) else { return ["isolated card view settings"] }
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let browseKey = "popup.browseResults"
+            let neighbors = "presentation.alternativePreviews"
+            let modifier = "popup.scrollModifier"
+            func preferences() -> PopupInteractionPreferences { .load(defaults: defaults) }
+            check(!preferences().browseResults, "fresh install uses a single ticket")
+            defaults.set(2, forKey: neighbors)
+            defaults.set("option", forKey: modifier)
+            defaults.set(true, forKey: "popup.restorePinned")
+            check(!preferences().browseResults && preferences().restorePinned, "saved defaults do not opt into browsing")
+            defaults.set(4, forKey: neighbors)
+            check(preferences().browseResults, "custom neighbor count retained")
+            defaults.set(2, forKey: neighbors)
+            defaults.set("control", forKey: modifier)
+            check(preferences().browseResults && defaults.object(forKey: browseKey) == nil, "custom modifier retained without writes")
+            defaults.set(4, forKey: neighbors)
+            for enabled in [false, true, false] {
+                var next = preferences()
+                next.browseResults = enabled
+                next.persist(defaults: defaults)
+                check(preferences() == next && next.scrollModifier == .control && next.restorePinned
+                        && defaults.integer(forKey: neighbors) == 4, "card view lost a saved preference")
+            }
+            if failures.isEmpty { print("Single ticket default and Browse kept existing card preferences on upgrade") }
+        }
+
         var mode = DetectionMode()
         check(!mode.enabled && !mode.keepsWindow(pinned: false) && mode.keepsWindow(pinned: true), "launch off / restored pin")
         for _ in 0..<100 {
