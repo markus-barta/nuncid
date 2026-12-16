@@ -1555,6 +1555,23 @@ private actor ResolverConcurrencyProbe {
                                                          preferences: shortTemporaryPreferences)
         let normalLayout = OverlayMetrics.inspectionLayout(requested: CGSize(width: 590, height: 600),
                                                            lines: shortLines, preferences: .defaults)
+        var singleCard = shortTemporaryPreferences
+        singleCard.density = .detailed
+        singleCard.textSize = .extraLarge
+        let singleLines = [shortLines[0]]
+        let fitted = OverlayMetrics.sizing(lines: singleLines, preferences: singleCard, browseResults: false)
+        let content = fitted.content
+        let natural = CGSize(width: content.size.width, height: content.size.height - InspectionZoom.headerHeight)
+        let available = CGSize(width: requestedCard.width, height: requestedCard.height - InspectionZoom.headerHeight)
+        let scale = InspectionZoom.contentScale(natural: natural, available: available)
+        guard fitted.window == requestedCard, !content.compactNeighbors,
+              content.slots == OverlayMetrics.stableSlots(lines: singleLines, preferences: singleCard, width: content.size.width),
+              content.slots.height <= OverlayMetrics.pinnedBodyHeight(totalHeight: content.size.height),
+              abs(natural.width * scale - available.width) < 1 else {
+            fputs("self-test failed: single ticket wasted width or lost its saved size\n", stderr)
+            exit(1)
+        }
+        print("Single ticket used the full width of a short card without resizing the window")
         let bodyHeight = shortLayout.size.height - InspectionZoom.headerHeight
         let reserved = 2 * (OverlayMetrics.compactRowHeight(shortTemporaryPreferences) + OverlayMetrics.sectionSpacing)
         let measured = OverlayMetrics.stableSlots(lines: shortLines, preferences: shortTemporaryPreferences,
