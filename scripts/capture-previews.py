@@ -214,16 +214,17 @@ def cards(zoom):
         compare(manual, missing, ("close", "navigation", "pin", "zoom"))
         if "guidance" not in missing or "statusHint" in missing:
             raise SystemExit(f"Missing project prompt or duplicate hint in {name}")
-        for state in ("unresolved", "applied"):
+        for state in ("unresolved", "applied", "checking", "miss", "unrouted"):
             name = f"screen-project-{state}-{mode}-{zoom}"
-            args = ["--overlay-unresolved-tracker-probe"]
+            args = ([f"--overlay-screen-{state}-probe"] if state in ("checking", "miss", "unrouted")
+                    else ["--overlay-unresolved-tracker-probe"])
             if state == "applied":
                 args.append("--overlay-applied-project-probe")
             sample = layout(name, zoom, *flags, *args, browse=False)
-            check_status(name, sample, zoom)
-            if ("guidance" in sample) != (state == "unresolved") or "retry" in sample:
+            check_status(name, sample, zoom, state == "checking")
+            if ("guidance" in sample) != (state != "applied") or "retry" in sample:
                 raise SystemExit(f"Wrong project prompt in {name}")
-            if state == "unresolved" and "statusHint" in sample:
+            if state != "applied" and "statusHint" in sample:
                 raise SystemExit(f"Duplicate guidance in {name}")
         for action in ("confirm-project", "replaced-project", "tracker-choice", "changed-owner"):
             name = f"{action}-{mode}-{zoom}"
@@ -530,7 +531,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 107, "cards-100": 173}
+    counts = {"settings": 100, "cards-30": 113, "cards-100": 179}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:

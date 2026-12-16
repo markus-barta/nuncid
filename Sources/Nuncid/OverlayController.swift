@@ -2022,6 +2022,7 @@ private struct OverlayRootView: View {
     let onTogglePin: () -> Void
     let onCycleResult: (Int) -> Void
     let onCycleProject: (Int) -> Void
+    let onDismissGuidance: () -> Void
     let onZoom: (Int) -> Void
 
     var body: some View {
@@ -2049,7 +2050,7 @@ private struct OverlayRootView: View {
                 browseResults: state.browseResults,
                 guidance: state.guidance,
                 retry: state.retry,
-                onDismissGuidance: { state.guidance = nil },
+                onDismissGuidance: onDismissGuidance,
                 trackerChoice: state.trackerChoice,
                 liveResize: state.liveResize,
                 zoomPercent: state.zoomPercent,
@@ -2070,7 +2071,7 @@ private struct OverlayRootView: View {
     var manualEntryState: () -> (navigation: InspectionNavigation, project: String?) = { (.none, nil) }
     var onCycleProject: ((Int) -> Void)?
     var onExploreNavigation: ((Int, Bool) -> Bool)?
-    var onBrowsingChange: (() -> Void)?
+    var onRefreshSelection: (() -> Void)?
     var onClose: (() -> Void)?
     var onInput: ((PinnedInputEvent) -> Void)?
     var acceptsEntrySpace: () -> Bool = { false }
@@ -3103,6 +3104,7 @@ private struct OverlayRootView: View {
             onTogglePin: { [weak self] in self?.onTogglePin?() },
             onCycleResult: { [weak self] direction in self?.cycleResult(direction) },
             onCycleProject: { [weak self] direction in self?.cycleProject(direction) },
+            onDismissGuidance: { [weak self] in _ = self?.dismissGuidance(resumeSelection: true) },
             onZoom: { [weak self] steps in self?.changeZoom(steps) }
         ))
         content.onPointerInside = { [weak self] inside in self?.viewState.pointerInside = inside }
@@ -3221,7 +3223,9 @@ private struct OverlayRootView: View {
         let previousID = selectedLine?.id
         if !isVisible { anchorMouse = point }
         displayedLines = visible
-        if unresolvedTracker { awaitingScreenTracker = true }
+        // A fresh no-reference card may use the saved pin again. A late
+        // refresh cannot lift a block just by changing the status text.
+        if !refreshing || unresolvedTracker { awaitingScreenTracker = unresolvedTracker }
         selectedIndex = index
         statusText = status; hasGitHubEntry = gitHub; viewState.updateEntry()
         if previousID != selectedLine?.id { navigationGeneration = TicketTitleSettlePolicy.nextGeneration(after: navigationGeneration) }
@@ -3249,12 +3253,12 @@ private struct OverlayRootView: View {
     }
 
     // Keep the action alive under the hint. Escape dismisses the hint and
-    // restores Choose tracker without guessing or starting a new lookup.
+    // restores Choose tracker or Retry without starting a new lookup.
     func guideScreenTracker() -> Bool {
-        guard awaitingScreenTracker, hasExplorationAction,
-              isChoosingTracker || viewState.retry?.choosesTracker == true else { return false }
+        guard awaitingScreenTracker, missedIssue == nil, !hasGitHubEntry, !viewState.entry.draft.active,
+              hasExplorationAction || (!isChoosingTracker && viewState.retry == nil) else { return false }
         cancelTrackerChoice()
-        viewState.guidance = .project
+        viewState.guidance = viewState.retry?.choosesTracker == true ? .project : .screenIssue
         return true
     }
 
@@ -3448,9 +3452,14 @@ private struct OverlayRootView: View {
     }
 
     @discardableResult
-    func dismissGuidance() -> Bool {
-        guard viewState.guidance != nil else { return false }
+    func dismissGuidance(resumeSelection: Bool = false) -> Bool {
+        guard let hint = viewState.guidance else { return false }
         viewState.guidance = nil
+        // An in-flight screen read can finish under the hint. Present its
+        // latest result on dismissal without starting another read.
+        if resumeSelection, awaitingScreenTracker, hint == .screenIssue || hint == .project {
+            onRefreshSelection?()
+        }
         return true
     }
 
@@ -3814,7 +3823,7 @@ private struct OverlayRootView: View {
             scrollOpacityUntil = nil
             setScrollOpacity(1, animated: false)
             syncGlobalScroll()
-            onBrowsingChange?()
+            onRefreshSelection?()
         }
         if changed && isVisible { renderInspection() } else { syncViewState() }
     }

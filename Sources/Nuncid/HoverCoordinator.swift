@@ -2921,7 +2921,7 @@ enum LookupSourceLifecyclePolicy {
     func endExploration() { closePinned() }
 
     func escapeInspection() {
-        if overlay.cancelLookupReview() || overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
+        if overlay.cancelLookupReview() || overlay.cancelTrackerChoice() || overlay.dismissGuidance(resumeSelection: true) { return }
         let clearOnly = editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft
         // An erased draft can still retain a project for corrections.
         // Retire that destination even when the pin stays open, but keep a
@@ -3329,7 +3329,7 @@ enum LookupSourceLifecyclePolicy {
     private func handleInput(_ event: PinnedInputEvent) {
         // Check before claiming the presentation or clearing the action.
         // An explicit key or link can still replace the screen choice.
-        if overlay.awaitingScreenTracker, overlay.hasExplorationAction {
+        if overlay.awaitingScreenTracker, !editState.hasInput, editState.appliedProject == nil, previewedNumber == nil {
             switch event {
             case .digits:
                 if overlay.guideScreenTracker() { return }
@@ -3352,7 +3352,7 @@ enum LookupSourceLifecyclePolicy {
         }
         if !editState.hasInput {
             switch event {
-            case .backspace: overlay.dismissGuidance(); return
+            case .backspace: overlay.dismissGuidance(resumeSelection: true); return
             case .submit: return
             default: break
             }

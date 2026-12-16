@@ -310,6 +310,7 @@ enum EntryGuidance: String {
     case ambiguousLink = "Tracker unclear. Paste the ticket key."
     case pullRequest = "Paste the full GitHub pull request link."
     case project = "Include the project, like ABC-42."
+    case screenIssue = "Type a project or paste a ticket link."
     case workflow = "Paste the full GitHub workflow run link."
     case gitHub = "Type ABC-42 or paste a GitHub link."
     case number = "Enter a ticket number first."

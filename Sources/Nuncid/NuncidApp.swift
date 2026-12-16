@@ -1178,7 +1178,19 @@ struct SettingsConfirmation {
                     source: "gh", metadata: "example/demo", identity: "pr:example/demo:42")])
                 overlay.showGuidance(.gitHub)
             }
-            if CommandLine.arguments.contains("--overlay-unresolved-tracker-probe") {
+            if CommandLine.arguments.contains("--overlay-screen-unrouted-probe") {
+                overlay.showExploration([], status: "No tracker yet for VISIBLE-2", near: point, unresolvedTracker: true)
+                guard overlay.guideScreenTracker() else { Darwin.exit(3) }
+            } else if CommandLine.arguments.contains("--overlay-screen-miss-probe") {
+                overlay.showExploration([], status: "No match for VISIBLE-2", near: point,
+                                        unresolvedTracker: true) {
+                    overlay.offerRetry("VISIBLE-2") {}
+                }
+                guard overlay.guideScreenTracker() else { Darwin.exit(3) }
+            } else if CommandLine.arguments.contains("--overlay-screen-checking-probe") {
+                overlay.showExploration([], status: "Checking VISIBLE-2…", near: point, unresolvedTracker: true)
+                guard overlay.guideScreenTracker() else { Darwin.exit(3) }
+            } else if CommandLine.arguments.contains("--overlay-unresolved-tracker-probe") {
                 overlay.showExploration([], status: "Choose a tracker for SHARED-2", near: point,
                                         unresolvedTracker: true) {
                     overlay.offerTrackerSelection("SHARED-2") {}
