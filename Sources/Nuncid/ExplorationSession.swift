@@ -1743,33 +1743,93 @@ private final class ExplorationMarkerView: NSView {
         // host to an overlapping command that names another server.
         let commands = ["gh pr view 722 --web", "gh pr checks 722 --web", "gh pr diff 722 --web",
                         "gh pr merge 722 --squash", "gh run view 722 --web"]
-        let flags = [" --repo github.example/team/private", " --repo=example.invalid/example/app",
-                     " -R internal/team/private"]
+        let flags = [("--repo ", "github.example/team/private"), ("--repo=", "example.invalid/example/app"),
+                     ("-R ", "internal/team/private")]
+        func section(_ text: String, _ index: Int, x: Double, y: Double, score: Double = 1) -> OCRContextFragment {
+            OCRContextFragment(text: text, lineIndex: index, order: index, confidence: score,
+                               region: OCRNormalizedRegion(x: x, y: y, width: 0.36, height: 0.05), contextGroup: 1)
+        }
+        func checkHost(_ narrow: [OCRContextFragment], _ wide: [OCRContextFragment], reverse: Bool, verified: Bool) -> Bool {
+            clear()
+            publishRows(reverse ? wide : narrow)
+            guard let prior = current(), prior.specs.isEmpty == reverse else { return false }
+            session.selected = prior.id
+            session.selectedBounds = bounds
+            if verified, !reverse { session.jobs[prior.id]?.outcome = .matched }
+            publishRows(reverse ? narrow : wide)
+            publishRows(narrow)
+            session.automaticEnabled = true
+            session.pump()
+            session.automaticEnabled = false
+            guard let blocked = current() else { return false }
+            return blocked.specs.isEmpty && blocked.confirmation == nil && session.selected == blocked.id
+                && session.jobs.count == 1 && session.workers.isEmpty
+        }
+        var hostChecks = 0, quoteChecks = 0
         for command in commands {
             let path = command.hasPrefix("gh run") ? "actions/runs" : "pull"
             let link = row("https://github.com/example/app/\(path)/722", 6)
-            for flag in flags {
+            for (prefix, value) in flags {
+                let option = prefix.trimmingCharacters(in: .whitespaces)
+                let tail = prefix + value
+                let flag = " " + tail
                 for reverse in [false, true] {
-                    for verified in [false, true] {
-                        for score in [0.8, 0.9, 1.0] {
-                            clear()
-                            let narrow = row(command, end: true, score: reverse ? score : 0.9)
-                            let full = row(command + flag, score: reverse ? 0.9 : score)
-                            publishRows([reverse ? full : narrow, link])
-                            guard let prior = current(), prior.specs.isEmpty == reverse else {
-                                return ["unexpected initial repository for pictured command"]
+                    for score in [0.8, 0.9, 1.0] {
+                        let narrow = [row(command, end: true, score: reverse ? score : 0.9), link]
+                        let confidence = reverse ? 0.9 : score
+                        let head = row(command, score: confidence)
+                        let left = section(command, 0, x: 0.1, y: 0.5, score: confidence)
+                        let small = OCRContextFragment(text: tail, lineIndex: 1, order: 1,
+                            region: OCRNormalizedRegion(x: 0.47, y: 0.516, width: 0.36, height: 0.022), contextGroup: 1)
+                        let layouts = [[row(command + flag, score: confidence), link],
+                                       [head, row(tail, 1), link],
+                                       [left, section(tail, 1, x: 0.47, y: 0.5), link],
+                                       [left, section(tail, 1, x: 0.1, y: 0.43), link],
+                                       [left, small, link],
+                                       [head, row("--web " + tail, 1), link],
+                                       [row(command + "\n" + tail, score: confidence), link],
+                                       [row(command + " " + option, score: confidence), row(value, 1), link]]
+                        for (layout, wide) in layouts.enumerated() {
+                            for verified in [false, true] {
+                                guard checkHost(narrow, wide, reverse: reverse, verified: verified) else {
+                                    return ["other host allowed a public lookup at layout \(layout), reverse \(reverse), verified \(verified)"]
+                                }
+                                hostChecks += 1
                             }
-                            session.selected = prior.id
-                            session.selectedBounds = bounds
-                            if verified, !reverse { session.jobs[prior.id]?.outcome = .matched }
-                            publishRows([reverse ? narrow : full, link])
-                            publishRows([narrow, link])
-                            session.automaticEnabled = true
-                            session.pump()
-                            session.automaticEnabled = false
-                            guard let blocked = current(), blocked.specs.isEmpty, blocked.confirmation == nil,
-                                  session.selected == blocked.id, session.jobs.count == 1, session.workers.isEmpty else {
-                                return ["other host allowed a public lookup"]
+                        }
+                    }
+                }
+                // A flag belonging to another command is not a continuation.
+                clear()
+                publishRows([row(command), row("gh pr view 54" + flag, 1), link])
+                publishRows([row(command), link])
+                guard current()?.specs.isEmpty == false else { return ["independent command vetoed a public link"] }
+            }
+            for quote in ["\"", "'"] {
+                for separator in [" --repo ", " --repo="] {
+                    let prefix = command + separator + quote + "github.com/example/"
+                    let expected: CandidateSpec = command.hasPrefix("gh run") ? .workflowRun(id: 722, repo: different) : linked
+                    for reverse in [false, true] {
+                        for score in [0.8, 0.9, 1.0] {
+                            let crop = [row(prefix + "ap", end: true, score: reverse ? score : 0.9)]
+                            let full = [row(prefix + "app" + quote, score: reverse ? 0.9 : score)]
+                            for verified in [false, true] {
+                                clear()
+                                publishRows(reverse ? full : crop)
+                                guard let first = current(), first.specs == (reverse ? [expected] : []) else {
+                                    return ["unexpected initial repository for quoted crop"]
+                                }
+                                if reverse, verified { session.jobs[first.id]?.outcome = .matched }
+                                publishRows(reverse ? crop : full)
+                                guard let resolved = current(), resolved.specs == [expected] else {
+                                    return ["quoted crop prevented public lookup"]
+                                }
+                                if verified { session.jobs[resolved.id]?.outcome = .matched }
+                                publishRows(crop)
+                                guard current()?.id == resolved.id, current()?.specs == [expected] else {
+                                    return ["quoted crop displaced public result"]
+                                }
+                                quoteChecks += 1
                             }
                         }
                     }
@@ -1786,11 +1846,12 @@ private final class ExplorationMarkerView: NSView {
         guard let completed = current(), completed.lines == [old] else { return ["missing prior public result"] }
         session.select(completed.id, retry: false, near: center)
         guard overlay.selectedLine?.key == old.key else { return ["missing public card"] }
-        publishRows([row(commands[0] + flags[0]), url])
+        publishRows([row(commands[0] + " " + flags[0].0 + flags[0].1), url])
         guard overlay.selectedLine == nil, !session.acceptsAction(for: completed), session.jobs[completed.id] == nil,
               session.workers.isEmpty, await fixture.calls == 0 else { return ["other host retained a public result"] }
         session.presentationHeld = true
-        print("Other hosts blocked 180 overlapping command lookups and retired a completed result")
+        print("Other hosts blocked \(hostChecks) overlapping command lookups and retired a completed result")
+        print("Quoted public flags survived \(quoteChecks) cropped command comparisons")
 
         // The same lookup may also back an independent occurrence.
         session.jobs.removeAll()
