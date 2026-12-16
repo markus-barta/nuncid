@@ -193,7 +193,8 @@ private func overview(size: NSSize) -> NSImage {
         NSGraphicsContext.restoreGraphicsState()
 
         let iconSize: CGFloat = compact ? 60 : 78
-        let top = frame.minY + (compact ? 12 : 28)
+        // The text column stays put whether the captured card has one result or a list.
+        let top: CGFloat = compact ? 76 : 163
         roundedImage(icon, in: NSRect(x: margin, y: top, width: iconSize, height: iconSize), radius: iconSize / 4)
         text("Nuncid for macOS", in: NSRect(x: margin + iconSize + 18, y: top + iconSize / 4, width: 400, height: 54),
              size: compact ? 28 : 34, weight: .semibold)
@@ -202,7 +203,7 @@ private func overview(size: NSSize) -> NSImage {
         text("Point at a ticket key to see its title and status without switching apps.",
              in: NSRect(x: margin, y: size.height * 0.59, width: copyWidth - 30, height: 130),
              size: compact ? 28 : 34, color: Palette.muted, lineHeight: compact ? 36 : 45)
-        eyebrow("Local OCR  ·  Read-only lookups", at: NSPoint(x: margin, y: frame.maxY - (compact ? 42 : 62)))
+        eyebrow("Local OCR  ·  Read-only lookups", at: NSPoint(x: margin, y: compact ? 534 : 703))
 
         let radius = width * 14 / card.size.width
         panel(frame, radius: radius)
