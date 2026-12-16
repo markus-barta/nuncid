@@ -1051,7 +1051,7 @@ struct SettingsConfirmation {
                 // Start like a manual lookup, with room for the card to grow below its header.
                 overlay.openPinned(status: "Look up a ticket")
                 overlay.replacePinnedResults([pair[1]])
-                if reopen && !overlay.checkReopenedLookup(pair[1]) { Darwin.exit(2) }
+                if reopen && !overlay.checkReopenedLookup(pair[1]) { Darwin.exit(3) }
             } else {
                 overlay.show(pair, near: point)
                 if !CommandLine.arguments.contains("--overlay-temporary-probe") {
