@@ -524,11 +524,13 @@ private final class ExplorationMarkerView: NSView {
     private func presentChoice(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool) {
         let options = job.lines.compactMap { Tracker(rawValue: $0.source) }
         guard let first = job.lines.first, options.count == job.lines.count, Set(options).count == options.count else {
-            overlay.showExploration([], status: "Paste a complete ticket link", near: point, refreshing: refreshing)
+            overlay.showExploration([], status: "Paste a complete ticket link", near: point,
+                                    refreshing: refreshing, unresolvedTracker: true)
             return
         }
         let status = "Choose a tracker for " + first.key
-        overlay.showExploration([], status: status, near: point, refreshing: refreshing) { [weak self] in
+        overlay.showExploration([], status: status, near: point,
+                                refreshing: refreshing, unresolvedTracker: true) { [weak self] in
             guard let self else { return }
             overlay.chooseTracker(for: first.key, options: options, verified: true) { [weak self] choice in
                 guard let self else { return }
@@ -594,7 +596,8 @@ private final class ExplorationMarkerView: NSView {
             // open, copy or remember a different owner's ticket.
             let unavailable = overlay.browsesResults ? "Match unavailable · Scroll to browse other results"
                 : "Match unavailable · Point at another ticket"
-            overlay.showExploration([], status: unavailable, near: point, refreshing: refreshing)
+            overlay.showExploration([], status: unavailable, near: point,
+                                    refreshing: refreshing, unresolvedTracker: true)
             onStateChange?(true, false, unavailable)
             return
         }
@@ -2287,9 +2290,10 @@ private final class ExplorationMarkerView: NSView {
         defer { directory.replace(connections: connections, projects: projects, persist: false) }
         let owners: [Tracker] = [.ppm, .pma]
         let catalog = owners.map { ProjectDescriptor(key: "SHARED", name: "Shared", aliases: [], tracker: $0) }
+        let hidden = ProjectDescriptor(key: "SAMPLE", name: "Previous", aliases: [], tracker: .ppm)
         directory.replace(connections: owners.map {
             TrackerConnection(tracker: $0, endpoints: ["https://\($0.rawValue).invalid"])
-        }, projects: catalog, persist: false)
+        }, projects: catalog + [hidden], persist: false)
         let suite = "NuncidSelfTests.Single.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { return ["single ticket test settings unavailable"] }
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -2317,6 +2321,62 @@ private final class ExplorationMarkerView: NSView {
         session.jobs[job.id] = job
         var selections: [String] = []
         overlay.onSelectionChange = { selections.append($0.id) }
+
+        let saved = PinnedTicketContext(project: hidden.key, number: 36)
+        saved.persist(defaults: defaults, verifiedBy: .ppm)
+        // Browse normally has a visible owner. Exercise the ambiguous state
+        // after that owner disappears, without silently selecting the other.
+        for browse in [false, true] {
+            for step in ["paste", "digits", "arrow"] {
+                overlay.debugSetBrowsing(false)
+                session.selectedLineID = nil
+                session.select(job.id, retry: false, near: point)
+                guard let stale = overlay.debugChoice else { return ["missing shared screen choice"] }
+                if step != "paste" { coordinator.escapeInspection() }
+                if browse {
+                    session.selectedLineID = "missing:SHARED-2"
+                    overlay.debugSetBrowsing(true)
+                    guard overlay.selectedLine == nil, !overlay.isChoosingTracker else {
+                        return ["a missing Browse owner was silently replaced"]
+                    }
+                }
+                switch step {
+                case "paste": coordinator.debugInput(.paste("45"))
+                case "digits": coordinator.debugInput(.digits("4")); coordinator.debugInput(.digits("5"))
+                default: overlay.debugProjectArrow()
+                }
+                guard overlay.debugGuidance == .project, !coordinator.debugEntryPending,
+                      overlay.selectedLine == nil, !overlay.isChoosingTracker, await fixture.calls == 0 else {
+                    return ["unresolved tracker accepted \(step) before a project was chosen"]
+                }
+                let reopen = overlay.debugReopenChoice
+                reopen?() // A queued click cannot bypass the visible guidance.
+                stale.answer(stale.id, .ppm)
+                session.refreshSelection()
+                coordinator.debugInput(.paste("46"))
+                guard overlay.debugGuidance == .project, !coordinator.debugEntryPending,
+                      overlay.selectedLine == nil, !overlay.isChoosingTracker, selections.isEmpty,
+                      PinnedTicketContext.load(defaults: defaults) == saved,
+                      saved.verifiedTracker(defaults: defaults) == .ppm, await fixture.calls == 0 else {
+                    return ["hidden pin used for \(step) in \(browse ? "Browse" : "Single ticket")"]
+                }
+                coordinator.escapeInspection()
+                if !browse {
+                    reopen?()
+                    guard let next = overlay.debugChoice, next.key == "SHARED-2", next.highlighted == nil,
+                          next.id != stale.id else { return ["guidance lost the tracker choice"] }
+                }
+            }
+        }
+        // A complete key remains actionable and must get its own choice.
+        coordinator.debugInput(.paste("SHARED-46"))
+        guard overlay.debugChoice?.key == "SHARED-46", !coordinator.debugEntryPending,
+              await fixture.calls == 0 else { return ["full key did not replace the ambiguous target safely"] }
+        coordinator.escapeInspection()
+        overlay.debugSetBrowsing(false)
+        session.selectedLineID = nil
+        print("Unresolved screen owners kept paste, digits and project arrows off a hidden pin in both views")
+
         func survivesPin(_ stillOffered: () -> Bool) -> Bool {
             overlay.onTogglePin?()
             guard overlay.isSticky, stillOffered(), coordinator.toggleMenuTargetSelection(), stillOffered() else { return false }
@@ -2349,7 +2409,8 @@ private final class ExplorationMarkerView: NSView {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         guard overlay.debugChoiceKey(36), !overlay.isChoosingTracker,
-              overlay.selectedLine?.id == original[1].id, overlay.selectedLine?.metadata == "Bug",
+              !overlay.awaitingScreenTracker, overlay.selectedLine?.id == original[1].id,
+              overlay.selectedLine?.metadata == "Bug",
               overlay.debugCardLines.count == 1, selections == [original[1].id] else {
             return ["single ticket did not honor keyboard choice"]
         }
