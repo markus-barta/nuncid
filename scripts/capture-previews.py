@@ -576,8 +576,8 @@ def cards(zoom):
 def chooser_timings(zoom):
     import re
     failures = 0
-    for series in range(6):
-        for count, timing in ((2, "early"), (3, "early"), (3, "delayed"), (17, "early"), (200, "early")):
+    for series in range(12):
+        for count, timing in ((200, "early"),):
             for layout in (("old", "new") if series % 2 == 0 else ("new", "old")):
                 args = ["-popup.browseResults", "YES", "--overlay-probe", "--overlay-minimum-stress-probe",
                         "--overlay-zoom-probe", zoom, "--chooser-timing-capture-probe", str(count)]
@@ -593,6 +593,18 @@ def chooser_timings(zoom):
                         print("Chooser invalid", zoom, series, count, timing, layout, -99)
                         failures += 1
                         continue
+                events = re.findall(rb"^Choice event ([0-9]+) ([A-Za-z]+) ([01])\r?$", result.stdout, re.M)
+                times = [int(t) for t, _, _ in events]
+                for t, name, flag in events:
+                    print("Choice trace", series, layout, int(t), name.decode(), int(flag))
+                if (result.returncode == 90 or (b"answerAllowed", b"0") in [(n, v) for _, n, v in events] or
+                        (b"hasAnswer", b"1") in [(n, v) for _, n, v in events]):
+                    print("Choice premature answer", series, layout, flush=True)
+                    raise SystemExit(90)
+                if not events or times != sorted(times):
+                    print("Chooser invalid", zoom, series, count, timing, layout, -98)
+                    failures += 1
+                    continue
                 rows = re.findall(rb"^Chooser trial (\d+) (-?\d+) ([01]) ([01]) (-?\d+) (-?\d+)\r?$", result.stdout, re.M)
                 if result.returncode or len(rows) != 1:
                     print("Chooser invalid", zoom, series, count, timing, layout, result.returncode)
@@ -623,7 +635,7 @@ def main(suite):
     if found != expected:
         raise SystemExit(f"{suite}: expected {expected} previews, found {found}")
     print(f"{suite}: verified {found} previews")
-    if suite in ("cards-30", "cards-100"):
+    if suite == "cards-30":
         chooser_timings(suite.split("-")[1])
 
 

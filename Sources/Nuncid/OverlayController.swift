@@ -3178,9 +3178,18 @@ private struct OverlayRootView: View {
                 [Tracker(rawValue: prefix + "A")!]
         }
         var replies: [Tracker] = []
+        var freshVisibleReturn = false
+        let epoch = DispatchTime.now().uptimeNanoseconds
+        func trace(_ event: String, _ flag: Bool) {
+            print("Choice event", DispatchTime.now().uptimeNanoseconds - epoch, event, flag ? 1 : 0)
+        }
         func present() -> Bool {
             chooseTracker(for: "LONGPROJECT1-\(Int.max)", options: options, verified: false) {
-                if let tracker = $0 { replies.append(tracker) }
+                if let tracker = $0 {
+                    trace("answerAllowed", freshVisibleReturn)
+                    guard freshVisibleReturn else { Darwin.exit(90) }
+                    replies.append(tracker)
+                }
             }
         }
         let start = DispatchTime.now().uptimeNanoseconds
@@ -3209,17 +3218,34 @@ private struct OverlayRootView: View {
                 let current = now()
                 if current < end { try? await Task.sleep(nanoseconds: end - current) }
                 let held = ready(first, target)
+                trace("withinBudget", up >= 0)
+                trace("held", held)
                 var manual = 0
                 var reveal = -2
                 if held, count >= 17, let scroll = first.selection.visibleRow(at: target)?.enclosingScrollView {
+                    trace("beforeScroll", first.selection.isVisible(target))
                     scroll.contentView.scroll(to: .zero)
                     scroll.reflectScrolledClipView(scroll.contentView)
+                    trace("afterScroll", first.selection.isVisible(target))
                     try? await Task.sleep(for: .milliseconds(50))
+                    let visible = first.selection.isVisible(target)
+                    trace("beforeReturn", visible)
+                    guard !visible else { Darwin.exit(70) }
                     let submitted = now()
-                    guard !first.selection.isVisible(target), debugReturn(), replies.isEmpty,
-                          debugChoice?.id == first.id, debugChoice?.highlighted == target else { Darwin.exit(7) }
+                    let handled = debugReturn()
+                    trace("handled", handled)
+                    trace("afterReturn", first.selection.isVisible(target))
+                    trace("hasAnswer", !replies.isEmpty)
+                    trace("same", debugChoice?.id == first.id)
+                    trace("highlighted", debugChoice?.highlighted == target)
+                    guard handled else { Darwin.exit(71) }
+                    guard replies.isEmpty else { Darwin.exit(90) }
+                    guard debugChoice?.id == first.id else { Darwin.exit(73) }
+                    guard debugChoice?.highlighted == target else { Darwin.exit(74) }
                     reveal = await observe(first, target, submitted)
+                    trace("revealed", reveal >= 0)
                     guard debugReturn(release: true), replies.isEmpty else { Darwin.exit(8) }
+                    trace("released", replies.isEmpty)
                     manual = 1
                 }
                 guard cancelTrackerChoice(), present(), let replacement = debugChoice,
@@ -3230,7 +3256,11 @@ private struct OverlayRootView: View {
                 first.answer(first.id, options[target])
                 guard replies.isEmpty, debugChoice?.id == replacement.id else { Darwin.exit(11) }
                 if down >= 0 {
-                    guard ready(replacement, 0), debugReturn(), replies == [options[0]], debugChoice == nil else { Darwin.exit(12) }
+                    guard ready(replacement, 0) else { Darwin.exit(12) }
+                    trace("freshVisible", true)
+                    freshVisibleReturn = true
+                    guard debugReturn(), replies == [options[0]], debugChoice == nil else { Darwin.exit(12) }
+                    freshVisibleReturn = false
                 }
                 print("Chooser trial", (arrowTime - start) / 1000, up, held ? 1 : 0, manual, reveal, down)
                 Darwin.exit(0)
