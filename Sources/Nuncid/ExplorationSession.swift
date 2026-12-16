@@ -191,7 +191,7 @@ private final class ExplorationMarkerView: NSView {
          screen: ScreenSession = .shared) {
         self.screen = screen
         self.ocr = ocr; self.resolver = resolver; self.planner = planner; self.overlay = overlay
-        overlay.onBrowsingChange = { [weak self] in
+        overlay.onRefreshSelection = { [weak self] in
             guard let self else { return }
             // Invalidate any move still waiting for its animation to begin.
             presentationGeneration += 1
@@ -518,7 +518,13 @@ private final class ExplorationMarkerView: NSView {
               live.lines == job.lines, screen.available else { return false }
         guard job.category == .issue else { return true }
         let access = TrackerDirectory.IssueAccess(job.explicitIssue ? .explicit : .screen, revision: job.revision)
-        return job.specs.allSatisfy(access.permits)
+        guard job.specs.allSatisfy(access.permits) else {
+            // A rejected picker or retry must not return on a later
+            // refresh, including dismissal of a number-entry hint.
+            retireChangedRoute(job)
+            return false
+        }
+        return true
     }
 
     private func presentChoice(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool) {
@@ -557,13 +563,18 @@ private final class ExplorationMarkerView: NSView {
     }
 
     private func present(_ job: ExplorationJob, near point: CGPoint, refreshing: Bool = false) {
-        // A shared key is still unresolved when a refresh temporarily or
-        // permanently loses every owner, in either card view.
-        let unresolved = job.category == .issue && job.specs.count > 1 && job.lines.isEmpty
+        // A named issue being checked or showing a miss is not the saved
+        // ticket, even before discovery finds a route for it.
+        let unresolved = job.category == .issue && job.lines.isEmpty
         let status: String?
         switch job.outcome {
         case .queued, .resolving:
-            status = job.specs.isEmpty ? "\(job.literal) · \(job.contextReason). Add context or paste a complete reference." : "Checking \(job.literal)…"
+            if job.specs.isEmpty {
+                status = job.category == .issue && job.literal.contains("-") ? "No tracker yet for \(job.literal)"
+                    : "\(job.literal) · \(job.contextReason). Add context or paste a complete reference."
+            } else {
+                status = "Checking \(job.literal)…"
+            }
         case .missed:
             if !overlay.browsesResults, !job.specs.isEmpty, job.confirmation == nil {
                 let target = ExplorationPolicy.missTarget(literal: job.literal, specs: job.specs)
@@ -713,8 +724,7 @@ private final class ExplorationMarkerView: NSView {
             if job.explicitIssue, case let .issue(tracker, _) = job.specs.first {
                 status = "Tracker \(tracker.rawValue) is no longer available."
             } else { status = "Trackers changed · Point at the ticket again." }
-            overlay.showExploration([], status: status, near: focus, refreshing: true,
-                                    unresolvedTracker: job.category == .issue)
+            overlay.retireScreenIssue(status, near: focus)
             onStateChange?(true, false, status)
         }
         renderMarkers(); pump()
@@ -2290,6 +2300,129 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    private static func checkNamedScreenEntry(_ coordinator: HoverCoordinator, fixture: ExplorationLookupFixture,
+                                              defaults: UserDefaults, near point: CGPoint) async -> [String] {
+        let session = coordinator.debugExploration, overlay = coordinator.debugOverlay
+        let saved = PinnedTicketContext(project: "SAMPLE", number: 36)
+        let issue = CandidateSpec.issue(tracker: .ppm, key: "VISIBLE-2")
+        let jobID = "named"
+        defer { session.jobs[jobID] = nil; overlay.debugSetBrowsing(false) }
+        for browse in [false, true] {
+            overlay.debugSetBrowsing(browse)
+            for outcome in [ExplorationOutcome.queued, .resolving, .missed] {
+                let unrouted = outcome == .queued
+                for step in ["paste", "digits", "arrow"] {
+                    session.jobs[jobID] = ExplorationJob(id: jobID, literal: "VISIBLE-2", specs: unrouted ? [] : [issue],
+                        contextReason: unrouted ? "Project routing needed" : "Reference", category: .issue, revision: TrackerDirectory.shared.configuration.revision,
+                        outcome: outcome)
+                    session.select(jobID, retry: false, near: point)
+                    let retry = !browse && outcome == .missed
+                    guard overlay.selectedLine == nil, (overlay.debugRetry != nil) == retry else {
+                        return ["wrong action before a named screen correction"]
+                    }
+                    switch step {
+                    case "paste": coordinator.debugInput(.paste("45"))
+                    case "digits": coordinator.debugInput(.digits("4")); coordinator.debugInput(.digits("5"))
+                    default: overlay.debugProjectArrow()
+                    }
+                    guard !coordinator.debugEntryPending, overlay.debugGuidance == .screenIssue,
+                          !overlay.isChoosingTracker, overlay.selectedLine == nil,
+                          PinnedTicketContext.load(defaults: defaults) == saved,
+                          saved.verifiedTracker(defaults: defaults) == .ppm, await fixture.calls == 0 else {
+                        return ["a named \(outcome) used a hidden pin for \(step) in \(browse ? "Browse" : "Single")"]
+                    }
+                    overlay.debugRetry?() // A hidden action cannot fire through the hint.
+                    if outcome == .resolving {
+                        session.jobs[jobID]?.outcome = .missed
+                        session.refreshSelection()
+                        guard overlay.debugGuidance == .screenIssue else { return ["refresh erased the project hint"] }
+                    }
+                    coordinator.escapeInspection()
+                    guard overlay.debugGuidance == nil, (overlay.debugRetry != nil) == (!browse && !unrouted),
+                          overlay.debugVisibleStatus?.contains(unrouted ? "No tracker yet" : "No match") == true,
+                          session.workers.isEmpty, await fixture.calls == 0 else {
+                        return ["a named screen hint lost the latest result or started a retry"]
+                    }
+                }
+            }
+            // Bare labels can have competing project evidence, not a missing tracker.
+            session.jobs[jobID] = ExplorationJob(id: jobID, literal: "42", specs: [],
+                contextReason: "Conflicting or invalid scope", category: .issue)
+            session.select(jobID, retry: false, near: point)
+            guard overlay.debugVisibleStatus?.contains("Conflicting or invalid scope") == true else {
+                return ["bare issue label lost its project context"]
+            }
+            // The chosen issue can also finish successfully under the hint.
+            // Dismissing it must reuse the result, regardless of the control.
+            let line = TicketLine(key: "VISIBLE-2", state: "open", title: "Test", source: Tracker.ppm.rawValue)
+            func startCheck() {
+                session.selectedLineID = nil
+                session.jobs[jobID] = ExplorationJob(id: jobID, literal: line.key, specs: [issue],
+                    contextReason: "Reference", category: .issue, revision: TrackerDirectory.shared.configuration.revision,
+                    outcome: .resolving)
+                session.select(jobID, retry: false, near: point)
+                coordinator.debugInput(.paste("45"))
+            }
+            func dismissHint(_ dismiss: String) {
+                switch dismiss {
+                case "escape": coordinator.escapeInspection()
+                case "backspace": coordinator.debugInput(.backspace)
+                default: overlay.dismissGuidance(resumeSelection: true)
+                }
+            }
+            for dismiss in ["escape", "backspace", "button"] {
+                startCheck()
+                guard let pending = session.jobs[jobID] else { return ["missing queued route"] }
+                session.retireChangedRoute(pending)
+                guard overlay.debugGuidance == .screenIssue else { return ["a route change erased the hint"] }
+                dismissHint(dismiss)
+                guard overlay.debugGuidance == nil, overlay.awaitingScreenTracker,
+                      overlay.debugVisibleStatus == "Trackers changed · Point at the ticket again.",
+                      !overlay.hasExplorationAction, overlay.selectedLine == nil,
+                      session.workers.isEmpty, !coordinator.debugEntryPending, await fixture.calls == 0 else {
+                    return ["a retired route stayed pending after \(dismiss)"]
+                }
+                startCheck()
+                session.jobs[jobID]?.outcome = .matched
+                session.jobs[jobID]?.lines = [line]
+                session.jobs[jobID]?.matches = [issue]
+                session.refreshSelection()
+                guard overlay.debugGuidance == .screenIssue, overlay.selectedLine == nil else {
+                    return ["a late match displaced the project hint"]
+                }
+                dismissHint(dismiss)
+                guard overlay.debugGuidance == nil, !overlay.awaitingScreenTracker,
+                      overlay.selectedLine?.id == line.id, session.workers.isEmpty,
+                      !coordinator.debugEntryPending, await fixture.calls == 0 else {
+                    return ["a late match was lost or read twice after \(dismiss)"]
+                }
+            }
+            if browse {
+                startCheck()
+                session.jobs[jobID]?.outcome = .missed
+                session.cachedVisibleIDs = [jobID]
+                session.refreshSelection()
+                overlay.debugResultArrow()
+                session.cachedVisibleIDs = nil
+                guard overlay.debugGuidance == nil, overlay.debugVisibleStatus?.hasPrefix("No match") == true,
+                      overlay.selectedLine == nil, session.workers.isEmpty, await fixture.calls == 0 else {
+                    return ["Browse arrow left a completed miss checking"]
+                }
+            }
+            overlay.showExploration([], status: "Detection on · No visible ticket IDs", near: point)
+            coordinator.debugInput(.digits("7"))
+            guard overlay.debugInput == "SAMPLE-7", coordinator.debugEntryPending else {
+                return ["no-reference screen lost the normal saved project"]
+            }
+            coordinator.escapeInspection()
+            guard !coordinator.debugEntryPending, await fixture.calls == 0 else {
+                return ["empty screen control sent a cancelled number"]
+            }
+        }
+        print("Named screen checks and misses rejected hidden pin input in both views without losing retry")
+        return []
+    }
+
     private static func checkSingleTicket() async -> [String] {
         let directory = TrackerDirectory.shared
         let connections = directory.connections, projects = directory.projects
@@ -2297,9 +2430,10 @@ private final class ExplorationMarkerView: NSView {
         let owners: [Tracker] = [.ppm, .pma]
         let catalog = owners.map { ProjectDescriptor(key: "SHARED", name: "Shared", aliases: [], tracker: $0) }
         let hidden = ProjectDescriptor(key: "SAMPLE", name: "Previous", aliases: [], tracker: .ppm)
+        let visible = ProjectDescriptor(key: "VISIBLE", name: "On screen", aliases: [], tracker: .ppm)
         directory.replace(connections: owners.map {
             TrackerConnection(tracker: $0, endpoints: ["https://\($0.rawValue).invalid"])
-        }, projects: catalog + [hidden], persist: false)
+        }, projects: catalog + [hidden, visible], persist: false)
         let suite = "NuncidSelfTests.Single.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { return ["single ticket test settings unavailable"] }
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -2330,6 +2464,13 @@ private final class ExplorationMarkerView: NSView {
 
         let saved = PinnedTicketContext(project: hidden.key, number: 36)
         saved.persist(defaults: defaults, verifiedBy: .ppm)
+        let named = await checkNamedScreenEntry(coordinator, fixture: fixture, defaults: defaults, near: point)
+        if !named.isEmpty { return named }
+        guard selections == Array(repeating: TicketLine(key: "VISIBLE-2", state: "open",
+                title: "Test", source: Tracker.ppm.rawValue).id, count: 6) else {
+            return ["late named matches did not appear exactly once per dismissal"]
+        }
+        selections.removeAll()
         // A visible owner must first clear any earlier block. Exercise
         // both partial and total loss of that selection in each view.
         enum ScreenState: String, CaseIterable { case picker, partial, checking, miss }
@@ -2366,7 +2507,8 @@ private final class ExplorationMarkerView: NSView {
                     case "digits": coordinator.debugInput(.digits("4")); coordinator.debugInput(.digits("5"))
                     default: overlay.debugProjectArrow()
                     }
-                    guard overlay.debugGuidance == .project, !coordinator.debugEntryPending,
+                    let expectedHint: EntryGuidance = state == .picker ? .project : .screenIssue
+                    guard overlay.debugGuidance == expectedHint, !coordinator.debugEntryPending,
                           overlay.selectedLine == nil, !overlay.isChoosingTracker, await fixture.calls == 0 else {
                         return ["unresolved tracker accepted \(label) before a project was chosen"]
                     }
@@ -2375,7 +2517,7 @@ private final class ExplorationMarkerView: NSView {
                     if let stale { stale.answer(stale.id, .ppm) }
                     session.refreshSelection()
                     coordinator.debugInput(.paste("46"))
-                    guard overlay.debugGuidance == .project, !coordinator.debugEntryPending,
+                    guard overlay.debugGuidance == expectedHint, !coordinator.debugEntryPending,
                           overlay.selectedLine == nil, !overlay.isChoosingTracker, selections.isEmpty,
                           PinnedTicketContext.load(defaults: defaults) == saved,
                           saved.verifiedTracker(defaults: defaults) == .ppm, await fixture.calls == 0 else {
@@ -2486,6 +2628,43 @@ private final class ExplorationMarkerView: NSView {
         guard overlay.selectedLine == nil, selections == before, await fixture.calls == 0 else {
             return ["a stale tracker choice reached the card or launched a lookup"]
         }
+        func staysRetired(_ reason: String) async -> Bool {
+            for dismiss in ["escape", "backspace", "button"] {
+                guard session.selected == nil, !overlay.hasExplorationAction,
+                      overlay.debugVisibleStatus == reason else { return false }
+                coordinator.debugInput(.digits("4"))
+                guard overlay.debugGuidance == .screenIssue else { return false }
+                switch dismiss {
+                case "escape": coordinator.escapeInspection()
+                case "backspace": coordinator.debugInput(.backspace)
+                default: overlay.dismissGuidance(resumeSelection: true)
+                }
+                guard overlay.debugVisibleStatus == reason, overlay.debugGuidance == nil,
+                      !overlay.hasExplorationAction, !overlay.isChoosingTracker,
+                      !coordinator.debugEntryPending, session.workers.isEmpty, await fixture.calls == 0 else {
+                    return false
+                }
+            }
+            return true
+        }
+        guard await staysRetired("Tracker changed · Point at the ticket again") else {
+            return ["a rejected tracker choice returned after guidance"]
+        }
+        let rejected = ExplorationJob(id: "old", literal: job.literal, specs: [routes[0]], contextReason: "Fixture",
+                                      category: .issue, revision: job.revision, outcome: .missed)
+        session.jobs[rejected.id] = rejected
+        session.select(rejected.id, retry: false, near: point)
+        guard let rejectedRetry = overlay.debugRetry else { return ["missing old tracker retry"] }
+        rejectedRetry()
+        guard await staysRetired("Reference changed · Point again to retry") else {
+            return ["a rejected retry returned after guidance"]
+        }
+        // Use the remaining owner for the independent source-scroll check.
+        job = ExplorationJob(id: job.id, literal: job.literal, specs: [routes[1]], contextReason: "Fixture",
+                             category: .issue, revision: directory.configuration.revision,
+                             outcome: .matched, lines: [original[1]], matches: [routes[1]])
+        session.jobs[job.id] = job
+        session.select(job.id, retry: false, near: point)
         print("Single ticket required a keyboard choice for shared keys and rejected changed owners without a read")
         var send: ((NSEvent) -> Void)?
         session.automaticEnabled = true

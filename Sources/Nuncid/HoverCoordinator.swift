@@ -2308,6 +2308,7 @@ enum LookupSourceLifecyclePolicy {
         let directory = TrackerDirectory(connections: TrackerConnection.defaults, projects: [], persists: false)
         let resolver = TicketResolver(lookupForTesting: { spec in
             guard case let .issue(tracker, key) = spec else { return nil }
+            if key == "OTHER-47" { return nil }
             if key == "NEXT-2" {
                 started.continuation.finish()
                 for await _ in finish.stream {}
@@ -2382,6 +2383,38 @@ enum LookupSourceLifecyclePolicy {
             coordinator.escapeInspection()
         }
         print("One Escape stopped detection after the final digit was erased and preserved the pin")
+        for github in [false, true] {
+            coordinator.detection.toggle()
+            card.showExploration([], status: "No match for VISIBLE-2", near: center, unresolvedTracker: true) {
+                card.offerRetry("VISIBLE-2") {}
+            }
+            guard coordinator.currentContext == nil else { return ["screen miss exposed the pin"] }
+            if github {
+                coordinator.handleInput(.paste("https://github.com/example/demo/pull/42"))
+            } else {
+                coordinator.resolveDirect(project: "OTHER", number: 47, explicitTracker: .pma, directory: directory)
+            }
+            guard let task = coordinator.editTask else { return ["missing manual replacement"] }
+            await task.value
+            guard card.debugRetry != nil, !card.hasExplorationAction,
+                  (github ? card.hasGitHubEntry : card.missedIssue?.project == "OTHER") else {
+                return ["manual replacement never missed"]
+            }
+            coordinator.escapeInspection()
+            guard !card.awaitingScreenTracker, card.selectedLine == nil, coordinator.currentContext == pin,
+                  !card.hasGitHubEntry, card.debugRetry == nil else { return ["empty card did not recover its pin"] }
+            // Observe the project arrow before dispatch, without a real request.
+            let previous = card.onCycleProject
+            var arrow: PinnedTicketContext?
+            card.onCycleProject = { _ in arrow = coordinator.currentContext }
+            card.debugProjectArrow()
+            card.onCycleProject = previous
+            coordinator.handleInput(.digits("7"))
+            guard arrow == pin, card.debugInput == "VIEW-7", card.debugGuidance == nil,
+                  coordinator.editTask != nil else { return ["dismissed manual miss blocked the saved project"] }
+            coordinator.escapeInspection()
+        }
+        card.replacePinnedResults([first])
         for number in [1, 2] {
             coordinator.detection.toggle()
             coordinator.resolveDirect(project: "NEXT", number: number, explicitTracker: .pma, directory: directory)
@@ -2921,7 +2954,7 @@ enum LookupSourceLifecyclePolicy {
     func endExploration() { closePinned() }
 
     func escapeInspection() {
-        if overlay.cancelLookupReview() || overlay.cancelTrackerChoice() || overlay.dismissGuidance() { return }
+        if overlay.cancelLookupReview() || overlay.cancelTrackerChoice() || overlay.dismissGuidance(resumeSelection: true) { return }
         let clearOnly = editState.hasInput || overlay.retryPending || overlay.hasGitHubDraft
         // An erased draft can still retain a project for corrections.
         // Retire that destination even when the pin stays open, but keep a
@@ -3329,7 +3362,7 @@ enum LookupSourceLifecyclePolicy {
     private func handleInput(_ event: PinnedInputEvent) {
         // Check before claiming the presentation or clearing the action.
         // An explicit key or link can still replace the screen choice.
-        if overlay.awaitingScreenTracker, overlay.hasExplorationAction {
+        if overlay.awaitingScreenTracker, !editState.hasInput, editState.appliedProject == nil, previewedNumber == nil {
             switch event {
             case .digits:
                 if overlay.guideScreenTracker() { return }
@@ -3352,7 +3385,7 @@ enum LookupSourceLifecyclePolicy {
         }
         if !editState.hasInput {
             switch event {
-            case .backspace: overlay.dismissGuidance(); return
+            case .backspace: overlay.dismissGuidance(resumeSelection: true); return
             case .submit: return
             default: break
             }
