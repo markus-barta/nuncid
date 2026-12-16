@@ -32,7 +32,7 @@ struct ClassifiedScreenReference: Hashable, Sendable {
     var projectInferred = false
     /// Cropped, invalid, conflicting or incomplete scope. Another label
     /// cannot safely supply a repository for this occurrence.
-    enum WithheldScope { case partial, conflict }
+    enum WithheldScope { case partial, missingFlagValue, conflict }
     var withheldScope: WithheldScope? = nil
     var scopeWithheld: Bool { withheldScope != nil }
     var contextGroup: Int? = nil
@@ -105,6 +105,10 @@ enum ScreenReferenceClassifier {
     private static let inheritedLabel = regex(#"(?i)(?:\bgh\s+pr\s+(?:view|checks|diff|merge)|\bgh\s+run\s+view|\bPR|\bpull[ -]+request|\bticket|\bissue)\s*[:#]?\s*$"#)
     private static let pullRequestCommands: Set<String> = ["view", "checks", "diff", "merge"]
     private static let runCommands: Set<String> = ["view"]
+    private static let switches: Set<String> = [
+        "--web", "-w", "--comments", "-c", "--log", "--log-failed", "--verbose", "--exit-status",
+        "--squash", "--rebase", "--merge", "--auto", "--admin", "--delete-branch"
+    ]
     private static let startsNumber = regex(#"^\s*#?[0-9]+\b"#)
     private static let repoFlag = regex(#"(?<!\S)(?:(?:--|[—–−]-?)repo(?:=|\s+)|-R\s*)([^\s;&|]+)"#)
     // Detect a hint even when truncation hides the entire repository or
@@ -388,11 +392,12 @@ enum ScreenReferenceClassifier {
             for command in commandValues {
                 guard let number = Int(command.number.text) else { continue }
                 let inherited = command.scope.isEmpty && !command.invalidScope
-                // Only the last command can extend into the next OCR box.
-                // A separated value is veto evidence only, never a new destination.
+                // A row below may be command output. Only a value next
+                // to the flag on the same row can complete a bare --repo.
+                // This can veto a host, never supply a destination.
                 var foreignHost = command.foreignHost
                 if command.scope.isEmpty, NSMaxRange(command.span) == ns.length, let next = context.next {
-                    if command.awaitingRepository,
+                    if command.awaitingRepository, context.sameRow, !fragment.endClipped, !neighbors[next].startClipped,
                        let value = neighbors[next].text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first {
                         foreignHost = foreignHost || namesForeignHost(unquote(String(value)))
                     }
@@ -413,6 +418,9 @@ enum ScreenReferenceClassifier {
                     // A complete foreign host contradicts a public destination,
                     // even if the command's tail disappeared in another tile.
                     if foreignHost { result[position].withheldScope = .conflict }
+                    else if command.awaitingRepository, result[position].withheldScope == .partial {
+                        result[position].withheldScope = .missingFlagValue
+                    }
                 }
             }
             // A known explicit issue key can contain a long number; numeric/hash
@@ -615,7 +623,7 @@ enum ScreenReferenceClassifier {
                     i += 2; continue
                 }
                 if word.hasPrefix("--json=") || word.hasPrefix("--jq=") || word.hasPrefix("--attempt=") { i += 1; continue }
-                if ["--web", "-w", "--comments", "-c", "--log", "--log-failed", "--verbose", "--exit-status", "--squash", "--rebase", "--merge", "--auto", "--admin", "--delete-branch"].contains(word) { i += 1; continue }
+                if switches.contains(word) { i += 1; continue }
                 if word.hasPrefix("-") { unsupported = true; i += 1; continue }
                 if !word.isEmpty, word.allSatisfy({ $0.isASCII && $0.isNumber }) { ids.append(parts[i]) }
                 else if strict { unsupported = true }
@@ -703,15 +711,12 @@ enum ScreenReferenceClassifier {
             }
             for match in repoFlag.matches(in: line, range: fullRange(line)) {
                 let raw = unquote(ns.substring(with: match.range(at: 1)))
-                // Only a trailing fragment starting with a flag can extend
-                // this command. A separate gh command owns its own flags.
-                if index == continuation, namesForeignHost(raw) {
-                    let prefix = ns.substring(to: match.range.location)
-                    let words = prefix.split(whereSeparator: \.isWhitespace)
-                    if words.isEmpty || (words.first?.hasPrefix("-") == true && !words.contains("gh")
-                                         && !prefix.contains(where: { ";&|".contains($0) })) {
-                        result.foreignContinuation = true
-                    }
+                // A wrapped flag must carry its own value. Only recognized
+                // switches may precede it, never a bullet, label or command.
+                if index == continuation, namesForeignHost(raw),
+                   ns.substring(to: match.range.location).split(whereSeparator: \.isWhitespace)
+                    .allSatisfy({ switches.contains(normalizedFlag(String($0))) }) {
+                    result.foreignContinuation = true
                 }
                 guard complete(match.range) else { result.invalid = true; continue }
                 if let flag = repositoryFlag(raw, pasted: false) {
@@ -879,7 +884,7 @@ enum ScreenReferenceClassifier {
         }
     }
 
-    private static func contextNeighbors(of index: Int, in fragments: [OCRContextFragment]) -> (lines: [OCRContextFragment], next: Int?) {
+    private static func contextNeighbors(of index: Int, in fragments: [OCRContextFragment]) -> (lines: [OCRContextFragment], next: Int?, sameRow: Bool) {
         let target = fragments[index]
         var sameRow: [OCRContextFragment] = []
         var preceding = 0
@@ -916,7 +921,7 @@ enum ScreenReferenceClassifier {
         sameRow.sort { ($0.region?.x ?? 0) < ($1.region?.x ?? 0) }
         let lines = sameRow + [above?.0, below?.0].compactMap { $0 }
         let right = preceding < sameRow.count ? preceding : nil
-        return (lines, right ?? (below == nil ? nil : lines.count - 1))
+        return (lines, right ?? (below == nil ? nil : lines.count - 1), right != nil)
     }
 
     private static func isBefore(_ other: OCRContextFragment, _ target: OCRContextFragment) -> Bool {
