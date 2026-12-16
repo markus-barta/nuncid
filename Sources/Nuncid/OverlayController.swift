@@ -3021,10 +3021,17 @@ private struct OverlayRootView: View {
             // A row that disappears before capture also fails the gate.
             if revealed { try? await Task.sleep(until: deadline, clock: .continuous) }
             DispatchQueue.main.async { [self] in
-                let result = revealed ? (ready() ? "visible" : "lost") : "timeout"
-                try? result.write(to: url.deletingPathExtension().appendingPathExtension("reveal"),
-                                  atomically: true, encoding: .utf8)
-                captureProbe(to: url)
+                // Snapshot the model on the same turn as the pixels. Layout
+                // during capture must never rescue a late or hidden row.
+                let choice = debugChoice
+                let visible = ready()
+                let result = revealed ? (visible ? "visible" : "lost") : "timeout"
+                guard let image = probeImage() else { return }
+                let same = id != nil && choice?.id == id
+                let trace = "\(result) \(choice?.highlighted ?? -1) \(same) \(visible) \(ready())"
+                try? trace.write(to: url.deletingPathExtension().appendingPathExtension("reveal"),
+                                 atomically: true, encoding: .utf8)
+                image.save(to: url)
             }
         }
     }

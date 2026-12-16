@@ -286,12 +286,17 @@ def cards(zoom):
                 check_tracker_name(name, sample, 0, zoom)
                 # Up from an empty selection reveals the last option.
                 last = layout(f"last-tracker-{mode}-{zoom}", zoom, *args, "--overlay-choice-highlight-probe")
-                reveal = (output / f"last-tracker-{mode}-{zoom}.reveal").read_text()
+                trace = (output / f"last-tracker-{mode}-{zoom}.reveal").read_text()
+                reveal, index, same, before, after = trace.split()
                 print(f"Tracker reveal {mode}-{zoom}: {reveal}")
+                print(f"Tracker state {mode}-{zoom} index={index} same={same} before={before} after={after} "
+                      f"row={last.get('option2')} list={last.get('choiceList')}")
                 compare(sample, last, ("choiceKey", "choiceCancel", "choiceList", "close", "navigation", "pin"))
-                check_tracker_name(f"last-tracker-{mode}-{zoom}", last, 2, zoom)
-                if reveal != "visible":
+                if reveal != "visible" or index != "2" or (same, before, after) != ("true", "true", "true"):
                     raise SystemExit(f"Last tracker was not fully visible within 250 ms in {mode}-{zoom}")
+                if "option2" not in last or "selectedTrackerName" not in last:
+                    raise SystemExit(f"Selected tracker missing at capture in {mode}-{zoom}")
+                check_tracker_name(f"last-tracker-{mode}-{zoom}", last, 2, zoom)
         for state in ("ready", "reading", "checking", "miss", "link-miss", "link-missing-paimos", "context", "typing", "guidance", "retry", "retry-wrap", "retry-long", "retrying", "missing-paimos", "missing-gh", "timed-out", "oversized", "confirm-host", "confirm-wrap", "confirm-long"):
             name = f"status-{state}-{mode}-{zoom}"
             flags = ["--overlay-status-probe", "miss" if state == "guidance" else state]
