@@ -564,7 +564,7 @@ private final class ExplorationMarkerView: NSView {
         switch job.outcome {
         case .queued, .resolving:
             if job.specs.isEmpty {
-                status = job.category == .issue ? "No tracker yet for \(job.literal)"
+                status = job.category == .issue && job.literal.contains("-") ? "No tracker yet for \(job.literal)"
                     : "\(job.literal) · \(job.contextReason). Add context or paste a complete reference."
             } else {
                 status = "Checking \(job.literal)…"
@@ -718,8 +718,7 @@ private final class ExplorationMarkerView: NSView {
             if job.explicitIssue, case let .issue(tracker, _) = job.specs.first {
                 status = "Tracker \(tracker.rawValue) is no longer available."
             } else { status = "Trackers changed · Point at the ticket again." }
-            overlay.showExploration([], status: status, near: focus, refreshing: true,
-                                    unresolvedTracker: job.category == .issue)
+            overlay.retireScreenIssue(status, near: focus)
             onStateChange?(true, false, status)
         }
         renderMarkers(); pump()
@@ -2340,16 +2339,44 @@ private final class ExplorationMarkerView: NSView {
                     }
                 }
             }
+            // Bare labels can have competing project evidence, not a missing tracker.
+            session.jobs[jobID] = ExplorationJob(id: jobID, literal: "42", specs: [],
+                contextReason: "Conflicting or invalid scope", category: .issue)
+            session.select(jobID, retry: false, near: point)
+            guard overlay.debugVisibleStatus?.contains("Conflicting or invalid scope") == true else {
+                return ["bare issue label lost its project context"]
+            }
             // The chosen issue can also finish successfully under the hint.
             // Dismissing it must reuse the result, regardless of the control.
             let line = TicketLine(key: "VISIBLE-2", state: "open", title: "Test", source: Tracker.ppm.rawValue)
-            for dismiss in ["escape", "backspace", "button"] {
+            func startCheck() {
                 session.selectedLineID = nil
                 session.jobs[jobID] = ExplorationJob(id: jobID, literal: line.key, specs: [issue],
                     contextReason: "Reference", category: .issue, revision: TrackerDirectory.shared.configuration.revision,
                     outcome: .resolving)
                 session.select(jobID, retry: false, near: point)
                 coordinator.debugInput(.paste("45"))
+            }
+            func dismissHint(_ dismiss: String) {
+                switch dismiss {
+                case "escape": coordinator.escapeInspection()
+                case "backspace": coordinator.debugInput(.backspace)
+                default: overlay.dismissGuidance(resumeSelection: true)
+                }
+            }
+            for dismiss in ["escape", "backspace", "button"] {
+                startCheck()
+                guard let pending = session.jobs[jobID] else { return ["missing queued route"] }
+                session.retireChangedRoute(pending)
+                guard overlay.debugGuidance == .screenIssue else { return ["a route change erased the hint"] }
+                dismissHint(dismiss)
+                guard overlay.debugGuidance == nil, overlay.awaitingScreenTracker,
+                      overlay.debugVisibleStatus == "Trackers changed · Point at the ticket again.",
+                      !overlay.hasExplorationAction, overlay.selectedLine == nil,
+                      session.workers.isEmpty, !coordinator.debugEntryPending, await fixture.calls == 0 else {
+                    return ["a retired route stayed pending after \(dismiss)"]
+                }
+                startCheck()
                 session.jobs[jobID]?.outcome = .matched
                 session.jobs[jobID]?.lines = [line]
                 session.jobs[jobID]?.matches = [issue]
@@ -2357,15 +2384,23 @@ private final class ExplorationMarkerView: NSView {
                 guard overlay.debugGuidance == .screenIssue, overlay.selectedLine == nil else {
                     return ["a late match displaced the project hint"]
                 }
-                switch dismiss {
-                case "escape": coordinator.escapeInspection()
-                case "backspace": coordinator.debugInput(.backspace)
-                default: overlay.dismissGuidance(resumeSelection: true)
-                }
+                dismissHint(dismiss)
                 guard overlay.debugGuidance == nil, !overlay.awaitingScreenTracker,
                       overlay.selectedLine?.id == line.id, session.workers.isEmpty,
                       !coordinator.debugEntryPending, await fixture.calls == 0 else {
                     return ["a late match was lost or read twice after \(dismiss)"]
+                }
+            }
+            if browse {
+                startCheck()
+                session.jobs[jobID]?.outcome = .missed
+                session.cachedVisibleIDs = [jobID]
+                session.refreshSelection()
+                overlay.debugResultArrow()
+                session.cachedVisibleIDs = nil
+                guard overlay.debugGuidance == nil, overlay.debugVisibleStatus?.hasPrefix("No match") == true,
+                      overlay.selectedLine == nil, session.workers.isEmpty, await fixture.calls == 0 else {
+                    return ["Browse arrow left a completed miss checking"]
                 }
             }
             overlay.showExploration([], status: "Detection on · No visible ticket IDs", near: point)

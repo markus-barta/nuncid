@@ -2202,6 +2202,7 @@ private struct OverlayRootView: View {
     func debugSetPasteReader(_ reader: @escaping () -> String) { readPaste = reader }
     var debugNavigation: InspectionNavigation { viewState.navigation }
     func debugProjectArrow() { cycleProject(1) }
+    func debugResultArrow() { cycleResult(1) }
     var debugCardLines: [TicketLine] { viewState.lines }
     func debugSetBrowsing(_ enabled: Bool) {
         var next = interactionPreferences
@@ -3252,6 +3253,20 @@ private struct OverlayRootView: View {
         if hasExplorationAction { manualMiss = false }
     }
 
+    // Retirement removes the selected job. There will be nothing to
+    // refresh on dismissal, so replace the outdated status under the hint.
+    func retireScreenIssue(_ status: String, near point: CGPoint) {
+        if awaitingScreenTracker, viewState.guidance == .screenIssue || viewState.guidance == .project {
+            clearRetry()
+            statusText = status
+            viewState.statusText = status
+            viewState.guidance = .screenIssue
+            return
+        }
+        if hasExplorationAction { discardTrackerChoice() }
+        showExploration([], status: status, near: point, refreshing: true, unresolvedTracker: true)
+    }
+
     // Keep the action alive under the hint. Escape dismisses the hint and
     // restores Choose tracker or Retry without starting a new lookup.
     func guideScreenTracker() -> Bool {
@@ -3867,7 +3882,7 @@ private struct OverlayRootView: View {
 
     private func cycleResult(_ direction: Int, includeMisses: Bool = false) {
         guard browsesResults, viewState.navigation.canCycleResults else { return }
-        dismissGuidance()
+        dismissGuidance(resumeSelection: true)
         if onExploreNavigation?(direction, includeMisses) == true { return }
         guard displayedLines.count > 1 else { return }
         queuedResultDirections.append(direction >= 0 ? 1 : -1)
