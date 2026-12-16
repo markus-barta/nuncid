@@ -2,7 +2,9 @@
 """Run real Sparkle rejection/install/relaunch only on an isolated CI Mac."""
 import base64
 import functools
+import hashlib
 import http.server
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -60,11 +62,49 @@ def verify_later_launch(installed, output, installed_at):
     print("Normal quit installed signed build 2 without a relaunch during observation, later launch preserved preferences")
 
 
+def verify_agent_loss(process, installed, identifier, output, started, old_hash):
+    # The helper was inside this randomized, signed CI bundle. A missing
+    # stage by itself would also pass on unrelated installer failures.
+    assert process.wait(timeout=15) == 0, "Interrupted fixture did not quit cleanly"
+    installer = (installed / "Contents/Frameworks/Sparkle.framework/Versions/Current/Autoupdate").resolve(strict=True)
+    assert installer.is_relative_to(installed.resolve(strict=True))
+    diagnostic = "Agent connection invalidated before installation began"
+    predicate = f"processImagePath == {json.dumps(str(installer))} AND eventMessage CONTAINS {json.dumps(diagnostic)}"
+    deadline = time.monotonic() + 15
+    while True:
+        evidence = subprocess.run(["/usr/bin/log", "show", "--style", "ndjson", "--start", started,
+                                   "--predicate", predicate], capture_output=True, timeout=15, check=True)
+        matches = []
+        for line in evidence.stdout.splitlines():
+            if not line.startswith(b"{"):
+                continue
+            row = json.loads(line)
+            if row.get("processImagePath") == str(installer) and diagnostic in (row.get("eventMessage") or ""):
+                matches.append(row.get("processID"))
+        if matches:
+            assert len(matches) == 1 and isinstance(matches[0], int)
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError("Missing Sparkle agent-loss diagnostic for this fixture")
+        time.sleep(0.25)
+
+    info = plistlib.loads((installed / "Contents/Info.plist").read_bytes())
+    assert info["CFBundleIdentifier"] == identifier and info["CFBundleVersion"] == "1"
+    executable = installed / "Contents/MacOS/Nuncid"
+    assert hashlib.sha256(executable.read_bytes()).digest() == old_hash
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(installed)], check=True)
+    assert output.read_text() == "interrupted-stage-cleared"
+    subprocess.run([str(executable), "--check-after-interruption-probe"], timeout=15, check=True)
+    assert output.read_text() == "interrupted-preferences-preserved"
+    print("Agent loss before installation cleared the fixture stage and preserved signed build 1 and preferences")
+
+
 def fixture(mode):
     name, expected = {
         "reject": ("rejection", "rejected;installed-app-preserved"),
         "restart": ("upgrade", "installed;preferences-preserved"),
         "quit": ("quit", "quitting-with-update"),
+        "interrupt": ("interrupt", "interrupted-stage-cleared"),
     }[mode]
     expect_failure = mode == "reject"
     # Keep test bundles out of Trash (AppCleaner may watch it). CI disposes of
@@ -87,6 +127,7 @@ def fixture(mode):
                     SURequireSignedFeed=True, SUVerifyUpdateBeforeExtraction=True,
                     NuncidProbeResultPath=str(output), NuncidProbeExpectsFailure=expect_failure,
                     NuncidProbeNormalQuit=mode == "quit",
+                    NuncidProbeInterruptStage=mode == "interrupt",
                     SUEnableAutomaticChecks=True, SUAutomaticallyUpdate=True, SUAllowsAutomaticUpdates=True)
         if build == "2":
             data.update(NuncidVersionScheme="inspr-calver-3", NuncidCanonicalVersion="991231235959.0.0", NuncidReleaseSequence=9999)
@@ -113,6 +154,9 @@ def fixture(mode):
     sign(feed)
     log_path = ROOT / ".build" / f"update-{name}.log"
     with log_path.open("w") as log:
+        if mode == "interrupt":
+            started = time.strftime("%Y-%m-%d %H:%M:%S")
+            old_hash = hashlib.sha256((installed / "Contents/MacOS/Nuncid").read_bytes()).digest()
         process = subprocess.Popen([str(installed / "Contents/MacOS/Nuncid")], stdout=log, stderr=log)
         try:
             observed = ""
@@ -125,6 +169,8 @@ def fixture(mode):
                         raise AssertionError(f"Sparkle integration: {observed}; inspect {log_path}")
                 time.sleep(1)
             assert observed == expected, f"Sparkle integration timed out: {observed}; inspect {log_path}"
+            if mode == "interrupt":
+                return verify_agent_loss(process, installed, identifier, output, started, old_hash)
             if mode == "quit":
                 return installed, output, wait_for_quit_install(process, installed, identifier)
             installed_build = plistlib.loads((installed / "Contents/Info.plist").read_bytes())["CFBundleVersion"]
@@ -167,6 +213,9 @@ def exercise_updates():
     quit_install = fixture("quit")
     fixture("reject")
     fixture("restart")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "Stage interruption requires a disposable runner"
+        fixture("interrupt")
     verify_later_launch(*quit_install)
 
 
@@ -187,6 +236,9 @@ if "--build-release" in sys.argv[1:]:
     if b"_colorSchemeContrast" in binary or b"--overlay-contrast-probe" in binary:
         raise AssertionError("Debug contrast override reached the release executable")
     print("Release executable excludes the preview contrast override")
+    if b"NuncidProbeInterruptStage" in binary or b"--check-after-interruption-probe" in binary:
+        raise AssertionError("Debug-only stage interruption fixture reached the release executable")
+    print("Release executable excludes the stage interruption fixture")
 else:
     exercise_updates()
 print("Real Sparkle signature rejection, staging, user-triggered install, relaunch and preference preservation passed")
