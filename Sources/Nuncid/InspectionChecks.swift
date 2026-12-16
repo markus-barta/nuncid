@@ -109,6 +109,15 @@ enum InspectionChecks {
         }
         // Zoom is a requested scale. A narrow display must not turn it
         // into a new baseline, even after the result refreshes.
+        for width in [CardWidth.compact, .standard, .wide] {
+            for percent in stride(from: 30, through: 300, by: 10) {
+                let size = InspectionZoom(percent).requestedSize(baseline: CGSize(width: width.points, height: 210))
+                let displayed = size.width.rounded()
+                check(InspectionZoom.sameWidth(size.width, displayed), "rounded preset lost its header anchor")
+                check(!InspectionZoom.sameWidth(displayed, displayed + 0.5)
+                      && !InspectionZoom.sameWidth(displayed, displayed - 0.5), "resize mistaken for rounding")
+            }
+        }
         let preset = CGSize(width: 590, height: 210)
         let narrow = CGRect(x: -1024, y: 0, width: 1024, height: 768)
         let wide = CGRect(x: 0, y: 0, width: 1920, height: 1080)

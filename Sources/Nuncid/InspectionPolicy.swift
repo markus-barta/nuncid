@@ -89,6 +89,12 @@ struct InspectionZoom: Equatable {
         CGSize(width: min(max(minimumWindow.width, size.width), max(1, visible.width - 16)),
                height: min(max(minimumWindow.height, size.height), max(1, visible.height - 16)))
     }
+    /// AppKit can return 770 pt for a 700 pt preset scaled to 110%.
+    /// Allow floating-point noise, but keep a real half-point resize distinct.
+    static func sameWidth(_ requested: CGFloat, _ displayed: CGFloat) -> Bool {
+        abs(requested - displayed) < 0.5
+    }
+
     func widthIsCapped(_ width: CGFloat, baseline: CGSize) -> Bool {
         baseline.width > 0 && width >= baseline.width && width < baseline.width * scale
     }

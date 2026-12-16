@@ -2720,6 +2720,23 @@ private struct OverlayRootView: View {
         return isVisible && viewState.lines == [first] ? [] : ["explicit selection should reopen a hidden panel"]
     }
 
+    func checkReopenedLookup(_ line: TicketLine) -> Bool {
+        guard isSticky, let screen = panel.screen, debugOnProbeDisplay,
+              windowDefaults !== UserDefaults.standard, presentationPreferences.width == .wide else { return false }
+        let scale = screen.backingScaleFactor
+        let expected = panel.frame.maxY - 16
+        panel.setFrameOrigin(CGPoint(x: panel.frame.minX, y: panel.frame.minY - 16))
+        panel.onHeaderDrag?()
+        for _ in 0..<4 {
+            hide()
+            openPinned(status: "Look up a ticket")
+            guard abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
+            replacePinnedResults([line])
+            guard debugOnProbeDisplay, abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
+        }
+        return true
+    }
+
     // Exercise the real unpin and re-pin path without touching saved positions.
     func checkRepinAfterMove() -> Bool {
         guard isSticky, let screen = panel.screen, debugOnProbeDisplay else { return false }
@@ -3741,7 +3758,7 @@ private struct OverlayRootView: View {
         let anchorTopRight = anchorNextFrameToTopRight && panel.isVisible
         // A wrapped title can change the height even at 100%. Keep the header
         // still through both result and status changes, without saving a move.
-        let keepHeader = preset && panel.isVisible && size.width == panel.frame.width
+        let keepHeader = preset && panel.isVisible && InspectionZoom.sameWidth(size.width, panel.frame.width)
         if useSavedPosition {
             pinnedPlacement = PinnedPlacement(defaults: windowDefaults, display: screenID(targetScreen),
                                                scale: targetScreen.backingScaleFactor, anchorTop: preset)
