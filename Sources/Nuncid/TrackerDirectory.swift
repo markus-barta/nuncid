@@ -249,20 +249,12 @@ final class TrackerDirectory: @unchecked Sendable {
         fileprivate let source: CatalogIdentity
         fileprivate let locale: Locale
 
-        // A search hint on a different project may compete with a real
-        // historical key. Require confirmation before reusing a number there.
-        var conflictingRename: String? {
-            guard query.containsOnlyASCII else { return nil }
-            let typed = query.uppercased()
-            guard renamedProjects[typed] != nil || renamedProjects.values.contains(typed),
-                  routingKey(for: typed) != key else { return nil }
-            return typed
-        }
+        let conflictingRename: String?
 
         // Reloading an equivalent list must not force another confirmation.
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.query == rhs.query && lhs.current == rhs.current && lhs.key == rhs.key &&
-                lhs.canApplyAutomatically == rhs.canApplyAutomatically &&
+                lhs.canApplyAutomatically == rhs.canApplyAutomatically && lhs.conflictingRename == rhs.conflictingRename &&
                 lhs.owners == rhs.owners && lhs.connections == rhs.connections
         }
 
@@ -280,10 +272,23 @@ final class TrackerDirectory: @unchecked Sendable {
         let snapshot = lock.withLock { catalog }
         let index = projectIndex(for: snapshot)
         guard let match = index.suggestion(for: query, current: current) else { return nil }
-        return ProjectPreview(query: query, current: current, key: match.project.key,
-                              canApplyAutomatically: match.canApplyAutomatically,
-                              owners: snapshot.routes[match.project.key] ?? [], connections: snapshot.connections,
-                              source: snapshot.identity, locale: index.locale)
+        let key = match.project.key
+        let conflict = Self.conflictingRename(query, winner: key, locale: index.locale)
+        return ProjectPreview(query: query, current: current, key: key,
+                              canApplyAutomatically: match.canApplyAutomatically && conflict == nil,
+                              owners: snapshot.routes[key] ?? [], connections: snapshot.connections,
+                              source: snapshot.identity, locale: index.locale, conflictingRename: conflict)
+    }
+
+    // Use the same search spelling as ranking, including spaces and accents.
+    // It may require Return, never authorize a destination. Keys with digits
+    // use literal matching instead of the normalized search index.
+    private static func conflictingRename(_ query: String, winner: String, locale: Locale) -> String? {
+        guard !query.contains(where: \.isNumber) else { return nil }
+        let typed = ProjectMatcher.normalize(query, locale: locale).uppercased()
+        guard renamedProjects[typed] != nil || renamedProjects.values.contains(typed),
+              routingKey(for: typed) != winner else { return nil }
+        return typed
     }
 
     func replace(connections: [TrackerConnection], projects: [ProjectDescriptor], persist: Bool = true) {

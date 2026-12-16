@@ -1783,10 +1783,23 @@ enum LookupSourceLifecyclePolicy {
         refresh([competing])
         guard let last = currentContext?.number else { return ["lost the canonical ticket"] }
         let prior = await history()
-        for query in ["glint", "nuncid"] {
-            handleInput(.letters(query))
+        func typeProject(_ query: String) {
+            for character in query {
+                if let event = PinnedInputEvent.typed(String(character)) { handleInput(event) }
+            }
+        }
+        for (query, expected) in [("glint", "GLINT"), ("glint ", "GLINT"), ("gl int", "GLINT"),
+                                  ("nuncid", "NUNCID"), ("nún cid", "NUNCID")] {
+            typeProject(query)
+            guard editTask == nil, overlay.debugKeyHint == .pausedProject else {
+                return ["competing rename lacked the Return hint"]
+            }
+            commitEditing(automatic: true)
+            guard editTask == nil, overlay.debugChoice == nil, await history() == prior else {
+                return ["a competing rename applied on the timer"]
+            }
             handleInput(.submit)
-            guard let choice = overlay.debugChoice, choice.replacingProject == query.uppercased(),
+            guard let choice = overlay.debugChoice, choice.replacingProject == expected,
                   choice.highlighted == nil, choice.key == "OTHER-\(last)", editTask == nil,
                   overlay.cancelTrackerChoice(), await history() == prior else {
                 return ["a competing search hint overrode a declared project name"]
@@ -1798,6 +1811,42 @@ enum LookupSourceLifecyclePolicy {
               await history() == prior + [.issue(tracker: .ppm, key: "GLINT-920")] else {
             return ["a historical link lost its explicit tracker"]
         }
+        for github in [false, true] {
+            closePinned()
+            for key in PinnedTicketContext.storedKeys { entryDefaults.removeObject(forKey: key) }
+            if github {
+                let run = TicketLine(key: "Run 73", state: "open", title: "Synthetic run", source: "gh")
+                overlay.showExploration([run], status: nil, near: center)
+            } else {
+                performManualLookup()
+            }
+            let before = await history()
+            typeProject("glint")
+            guard editTask == nil, overlay.debugKeyHint == .pausedProject else {
+                return ["a competing project armed a timer before the first number"]
+            }
+            commitEditing(automatic: true)
+            handleInput(.digits("42"))
+            guard editTask == nil, editState.appliedProject == nil, currentContext == nil,
+                  PinnedTicketContext.load(defaults: entryDefaults) == nil, await history() == before else {
+                return ["digits used an unconfirmed competing project"]
+            }
+            handleInput(.escape)
+            typeProject("gl int")
+            handleInput(.submit)
+            guard editState.appliedProject == "OTHER", editTask == nil, await history() == before else {
+                return ["Return did not explicitly choose the competing project"]
+            }
+            let digits = github ? "922" : "921"
+            handleInput(.digits(digits))
+            handleInput(.submit)
+            await editTask?.value
+            guard overlay.selectedLine?.key == "OTHER-\(digits)",
+                  await history() == before + [.issue(tracker: .pma, key: "OTHER-\(digits)")] else {
+                return ["missing confirmed project after the first number"]
+            }
+        }
+        print("Competing historical spellings waited for Return before and after the first number")
         print("Renamed projects required confirmation before changing trackers and preserved the original binding")
         return []
     }
@@ -3165,8 +3214,9 @@ enum LookupSourceLifecyclePolicy {
             let match = TrackerDirectory.shared.preview(for: editState.projectQuery, current: context?.project ?? "")
             previewedProject = match
             if let match {
+                let prompt: LiteralKeyHint = match.conflictingRename == nil ? .reviewProject : .pausedProject
                 overlay.setInput(editState.projectQuery, projectPreview: match.key,
-                                 keyHint: match.canApplyAutomatically ? nil : .reviewProject, gitHub: inGitHubContext)
+                                 keyHint: match.canApplyAutomatically ? nil : prompt, gitHub: inGitHubContext)
                 if match.canApplyAutomatically { scheduleResolve(after: 0.32) }
             } else {
                 overlay.setInput(editState.projectQuery, keyHint: .incomplete, gitHub: inGitHubContext)
