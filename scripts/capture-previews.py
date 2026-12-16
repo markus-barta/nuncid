@@ -229,7 +229,9 @@ def cards(zoom):
                 if (guide["guidance"] != [0, 96, 300, 34] or bottom <= 101
                         or guide["guidanceFill"] != [0, 102, 300, 28] or bottom > 102.5
                         or abs(pending["retry"][0] + pending["retry"][2] / 2 - 150) > 0.5
-                        or abs(pending["retry"][1] + pending["retry"][3] / 2 - 113) > 0.5):
+                        or abs(pending["retry"][1] - 103) > 0.5
+                        or abs(pending["retry"][3] - 26) > 0.5
+                        or pending["retry"][1] - bottom < 1):
                     raise SystemExit(f"Banner covers a heading or moved at {contrast} contrast in {mode}: {guide}")
 
             half = single("default", "50")
@@ -338,6 +340,10 @@ def cards(zoom):
                 if (width < 44 or height < 18 or y + h > top + 0.5 or
                         top + height > (130 if zoom == "30" else 260) or "statusHint" in sample):
                     raise SystemExit(f"Retry overlaps status or clips in {name}: {sample}")
+                if not state.startswith("confirm-"):
+                    window_height = 130 if zoom == "30" else 260
+                    if abs(window_height - top - height - 1) > 0.5 or abs(height - 26) > 0.5:
+                        raise SystemExit(f"Retry left its fixed slot in {name}")
                 if state != "retrying":
                     x, y, w, h = sample["retryTarget"]
                     if x < 0 or y < 57.5 or h < 12 or y + h > top or w < (155 if state in ("retry-wrap", "retry-long", "missing-gh", "confirm-host", "confirm-wrap", "confirm-long") else 235):

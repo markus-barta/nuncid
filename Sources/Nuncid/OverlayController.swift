@@ -1231,6 +1231,20 @@ private struct LookupAction {
     func review() { perform?(id, .review) }
 }
 
+private extension View {
+    // At minimum zoom the status capsule can reach six points into the
+    // footer. Use the same slot for Retry on every ticket, even while busy.
+    @ViewBuilder func lookupFooter(for kind: LookupAction.Kind) -> some View {
+        let button = measureForCardProbe("retry").frame(maxWidth: .infinity)
+        if case .retry = kind {
+            button.padding(.bottom, 1)
+                .frame(height: OverlayMetrics.bannerHeight, alignment: .bottom)
+        } else {
+            button.frame(height: OverlayMetrics.bannerHeight)
+        }
+    }
+}
+
 /// Lookup targets are ASCII. Break the literal address at character
 /// boundaries without inserting a hyphen or eliding part of the name.
 struct LookupAddress {
@@ -1422,7 +1436,7 @@ private struct OverlayContent: View {
 
     private func lookupChoice(_ action: LookupAction) -> some View {
         let scale = max(1, bodyScale)
-        let height = (constrainedSize.height - InspectionZoom.headerHeight - 34) / scale
+        let height = (constrainedSize.height - InspectionZoom.headerHeight - OverlayMetrics.bannerHeight) / scale
         let width = constrainedSize.width / scale - 24
         let address = LookupAddress(action.destination, width: width, preferCallout: action.confirmation == nil)
         let inline = action.choosesTracker || address.fits(height: height)
@@ -1458,9 +1472,7 @@ private struct OverlayContent: View {
             .id(action.id).id(inline)
             .help("\(label) · \(action.target)")
             .accessibilityLabel("\(label) · \(action.target)")
-            .measureForCardProbe("retry")
-            .frame(maxWidth: .infinity)
-            .frame(height: OverlayMetrics.bannerHeight)
+            .lookupFooter(for: action.kind)
             .overlay(alignment: .top) { Divider() }
         }
     }
@@ -1507,9 +1519,7 @@ private struct OverlayContent: View {
             .disabled(true)
             .help(retry.description)
             .accessibilityLabel(retry.description)
-            .measureForCardProbe("retry")
-            .frame(maxWidth: .infinity)
-            .frame(height: OverlayMetrics.bannerHeight)
+            .lookupFooter(for: retry.kind)
             .overlay(alignment: .top) { bannerDivider(inset: bannerInset) }
         }
     }
