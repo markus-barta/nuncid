@@ -1435,7 +1435,9 @@ private struct OverlayContent: View {
     @ViewBuilder private var guidanceBanner: some View {
         if let guidance {
             HStack(spacing: 8) {
-                Text(guidance.rawValue).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(guidance == .project && retry?.choosesTracker == true
+                     ? "Press Esc, then click Choose tracker." : guidance.rawValue)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: onDismissGuidance) {
                     Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
@@ -1979,6 +1981,7 @@ struct AppearanceCardPreview: View {
 
     private func status(for draft: OverlayEntry.Draft) -> String? {
         if let retry, retry.pending { return "Checking \(retry.target)…" }
+        if guidance == .project, let retry, retry.choosesTracker { return "\(retry.target) needs a tracker" }
         if let choice = retry?.confirmation { return choice.status }
         if draft.hint == .resolving, let key = draft.text { return "Checking \(key)…" }
         if draft.gitHub, let label = draft.text, label.hasPrefix("Checking ") { return label }
