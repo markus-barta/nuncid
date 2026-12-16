@@ -100,9 +100,12 @@ enum TrackerDirectoryChecks {
                 let target = ProjectDescriptor(key: "TEST", name: "Testing", aliases: [], tracker: reversed ? .pma : .ppm)
                 let rival = ProjectDescriptor(key: item.key, name: item.name, aliases: item.aliases, tracker: reversed ? .ppm : .pma)
                 let missing = ProjectMatcher.Index([rival])
-                check(missing.suggestion(for: "test", current: target.key)?.canApplyAutomatically == false &&
-                      missing.suggestion(for: "tes", current: target.key)?.canApplyAutomatically == true,
-                      "a missing current key started a timed lookup or disabled ordinary prefixes")
+                for query in ["test", "test ", "te st", "t e s t", "te  st "] {
+                    check(missing.suggestion(for: query, current: target.key)?.canApplyAutomatically == false,
+                          "a missing current key started a timed lookup")
+                }
+                check(missing.suggestion(for: "tes", current: target.key)?.canApplyAutomatically == true,
+                      "a missing current key disabled ordinary prefixes")
                 for rivalFirst in [false, true] {
                     let index = ProjectMatcher.Index(rivalFirst ? [rival, target] : [target, rival])
                     for selected in [target.key, rival.key, "SAND"] {

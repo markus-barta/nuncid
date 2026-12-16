@@ -200,7 +200,7 @@ private let workflow = withCanvas(size: NSSize(width: 1600, height: 920)) {
     NSGradient(colors: [NSColor(calibratedRed: 0.025, green: 0.045, blue: 0.08, alpha: 1), NSColor(calibratedRed: 0.055, green: 0.09, blue: 0.14, alpha: 1)])!.draw(in: NSRect(x: 0, y: 0, width: 1600, height: 920), angle: -25)
     eyebrow("One gesture, full context", at: NSPoint(x: 76, y: 63))
     text("Scan. Resolve. Keep moving.", in: NSRect(x: 74, y: 106, width: 760, height: 66), size: 52, weight: .bold, tracking: -2)
-    text("Invoke Nuncid at the pointer. The current ticket stays fixed while previous and next results move around it.", in: NSRect(x: 1000, y: 72, width: 510, height: 95), size: 20, color: Palette.muted, alignment: .right, lineHeight: 29)
+    text("Turn on detection and point to a ticket key. Read its status and title without switching apps.", in: NSRect(x: 1000, y: 72, width: 510, height: 95), size: 20, color: Palette.muted, alignment: .right, lineHeight: 29)
 
     let stage = NSRect(x: 74, y: 202, width: 1452, height: 648)
     panel(stage, radius: 30, fill: NSColor(calibratedRed: 0.035, green: 0.06, blue: 0.10, alpha: 1))
@@ -231,8 +231,8 @@ private let workflow = withCanvas(size: NSSize(width: 1600, height: 920)) {
     outerRipple.lineWidth = 12
     outerRipple.stroke()
 
-    text("Your place stays clear.", in: NSRect(x: 141, y: 677, width: 340, height: 34), size: 25, weight: .bold)
-    text("Pin directly, open the real source, and browse a spatial rail without losing the current ticket.", in: NSRect(x: 141, y: 718, width: 360, height: 90), size: 18, color: Palette.muted, lineHeight: 27)
+    text("Keep the ticket in view.", in: NSRect(x: 141, y: 677, width: 340, height: 34), size: 25, weight: .bold)
+    text("Pin the card for reference. Click the source to open the full ticket.", in: NSRect(x: 141, y: 718, width: 360, height: 90), size: 18, color: Palette.muted, lineHeight: 27)
 
     let result = NSRect(x: 669, y: 330, width: 780, height: 388)
     panel(result, radius: 24)
@@ -244,7 +244,7 @@ private let settingsShot = withCanvas(size: NSSize(width: 1600, height: 1040)) {
     NSGradient(colors: [NSColor(calibratedRed: 0.02, green: 0.035, blue: 0.065, alpha: 1), NSColor(calibratedRed: 0.06, green: 0.09, blue: 0.14, alpha: 1)])!.draw(in: NSRect(x: 0, y: 0, width: 1600, height: 1040), angle: -35)
     eyebrow("Made to fit your flow", at: NSPoint(x: 74, y: 61))
     text("Powerful, without becoming fussy.", in: NSRect(x: 72, y: 103, width: 900, height: 70), size: 52, weight: .bold, tracking: -2)
-    text("Choose how Nuncid activates, then resize the card or tune its spatial neighbors. Every change applies immediately.", in: NSRect(x: 1030, y: 66, width: 490, height: 100), size: 20, color: Palette.muted, alignment: .right, lineHeight: 29)
+    text("Set your shortcut and adjust the card size. Choose Browse in Pinned Card to see nearby tickets.", in: NSRect(x: 1030, y: 66, width: 490, height: 100), size: 20, color: Palette.muted, alignment: .right, lineHeight: 29)
 
     let left = NSRect(x: 72, y: 235, width: 710, height: 611)
     panel(left, radius: 25)

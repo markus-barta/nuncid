@@ -372,6 +372,12 @@ private actor ResolverConcurrencyProbe {
               extendedFrame.minX == previousFrame.minX, extendedFrame.width == previousFrame.width else {
             fputs("self-test failed: marker top headroom preserves bottom/source position\n", stderr); exit(1)
         }
+        let missed = MarkerVisualState.missed
+        guard missed.explanation(browseResults: false) == "No Paimos or GitHub match was verified.",
+              missed.explanation(browseResults: true) == "No Paimos or GitHub match was verified. Option + scroll can retry." else {
+            fputs("self-test failed: detection frames advertised an unavailable retry gesture\n", stderr); exit(1)
+        }
+        print("Detection Frames offered wheel retry only in Browse")
         guard MarkerVisualState.allCases.count == 3,
               original.unchecked.outlineColor == "#808080", original.unchecked.outlineOpacity == 0.7,
               !MarkerVisualState.unchecked.dash.isEmpty, original.unchecked.fillOpacity == 0,

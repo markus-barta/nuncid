@@ -1423,13 +1423,19 @@ enum LookupSourceLifecyclePolicy {
         for rival in [ProjectDescriptor(key: "OTHER2", name: "Second", aliases: [], tracker: .pma),
                       ProjectDescriptor(key: "DECOY", name: "Other", aliases: [], tracker: .pma)] {
             refresh([rival])
-            coordinator.handleInput(.letters("other"))
-            coordinator.commitEditing(automatic: true)
-            guard coordinator.previewedProject?.key == rival.key, coordinator.editTask == nil,
-                  overlay.debugKeyHint == .pausedProject, overlay.selectedLine == ticket,
-                  await reads.sent.isEmpty else { return ["a missing current key automatically reused its number"] }
-            coordinator.handleInput(.escape)
+            for query in ["other", "other ", "oth er"] {
+                for character in query {
+                    coordinator.handleInput(character == " " ? .text(" ") : .letters(String(character)))
+                }
+                guard coordinator.editTask == nil else { return ["a missing project scheduled a timed lookup"] }
+                coordinator.commitEditing(automatic: true)
+                guard coordinator.previewedProject?.key == rival.key, coordinator.editTask == nil,
+                      overlay.debugKeyHint == .pausedProject, overlay.selectedLine == ticket,
+                      await reads.sent.isEmpty else { return ["a missing current key automatically reused its number"] }
+                coordinator.handleInput(.escape)
+            }
         }
+        print("Spaces in a missing project key scheduled no lookup and kept the Return prompt")
         print("Missing current project keys kept their number until Return")
         print("Contested exact project keys waited for Return and kept the tracker choice unselected")
         for automatic in [false, true] {
@@ -3302,7 +3308,7 @@ enum LookupSourceLifecyclePolicy {
                 if !match.canApplyAutomatically {
                     let literal = match.query.containsOnlyASCII ? match.query.uppercased() : nil
                     let compact = ProjectMatcher.compactKey(literal)
-                    let needsReturn = match.conflictingRename != nil || compact == match.key || literal == match.current
+                    let needsReturn = match.conflictingRename != nil || compact == match.key || compact == match.current
                     prompt = needsReturn ? .pausedProject : .reviewProject
                 }
                 overlay.setInput(editState.projectQuery, projectPreview: match.key,

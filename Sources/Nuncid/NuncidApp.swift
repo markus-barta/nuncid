@@ -1758,7 +1758,8 @@ struct SettingsView: View {
     private var markersPage: some View {
         SettingsPage(title: "Detection Frames", subtitle: "Three quiet states. Colors, opacity, and diagonal strike-through are independent.") {
             SettingsCard {
-                MarkerAppearanceEditor(preferences: $state.markerAppearancePreferences)
+                MarkerAppearanceEditor(preferences: $state.markerAppearancePreferences,
+                                       browseResults: state.popupInteractionPreferences.browseResults)
             }
             Text("Changes apply immediately to visible markers without rescanning. The preview uses local sample text; it never contacts a tracker.")
                 .font(.caption).settingsInstruction()

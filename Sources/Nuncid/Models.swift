@@ -666,7 +666,7 @@ enum ProjectMatcher {
             // Even after the current key disappears it is still an exact
             // reference to the card. Do not send its number to a look-alike.
             // Retired names use their declared historical route.
-            if let literal, literal == current, exactIndex == nil, ProjectDescriptor.isSelectableKey(literal) {
+            if let compact, compact == current, exactIndex == nil, ProjectDescriptor.isSelectableKey(compact) {
                 return Suggestion(project: projects[winner.index], canApplyAutomatically: false)
             }
             let project = projects[winner.index]
