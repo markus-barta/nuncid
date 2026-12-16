@@ -200,6 +200,17 @@ enum OverlayMetrics {
         }
     }
 
+    // Summary text stays at its display size even when the heading scales.
+    // Leave room for taller fallback glyphs without measuring ticket text.
+    static let summaryTitleSize: CGFloat = 12
+    private static let summaryLineHeight = lineHeight(for: .systemFont(ofSize: summaryTitleSize, weight: .semibold))
+
+    static func summaryTitleLines(height: CGFloat, row: ActionRow?) -> Int {
+        guard height < 105 else { return 2 }
+        guard let row else { return 1 } // Browse and live resizing reserve their existing space.
+        return height - row.bottom >= 2 * summaryLineHeight + 6 ? 2 : 1
+    }
+
     static func primarySlots(line: TicketLine, preferences: PresentationPreferences, width: CGFloat) -> Slots {
         let cardPadding = preferences.density.verticalPadding
         let textWidth = max(160, width - outerPadding * 2 - cardPadding * 2)
@@ -1543,8 +1554,8 @@ private struct OverlayContent: View {
                     // Keep the title below the input banner edge at minimum zoom.
                     .padding(.top, 2)
                 }
-                Text(line.title).font(.system(size: 12, weight: .semibold))
-                    .lineLimit(height < 105 ? 1 : 2)
+                Text(line.title).font(.system(size: OverlayMetrics.summaryTitleSize, weight: .semibold))
+                    .lineLimit(OverlayMetrics.summaryTitleLines(height: height, row: row))
                     .measureForCardProbe("summaryTitle")
                     .accessibilityLabel(full)
                     .help(full)

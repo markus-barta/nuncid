@@ -1597,6 +1597,16 @@ private actor ResolverConcurrencyProbe {
             fputs("self-test failed: single ticket wasted width or lost its saved size\n", stderr)
             exit(1)
         }
+        let smallest = InspectionZoom.minimumWindow
+        let smallHeight = smallest.height - InspectionZoom.headerHeight
+        let smallRow = OverlayMetrics.ActionRow(preferences: singleCard, window: smallest, bodyScale: scale)
+        guard OverlayMetrics.summaryTitleLines(height: smallHeight, row: smallRow) == 2,
+              OverlayMetrics.summaryTitleLines(height: smallRow.bottom + 20, row: smallRow) == 1,
+              OverlayMetrics.summaryTitleLines(height: smallHeight, row: nil) == 1,
+              OverlayMetrics.summaryTitleLines(height: 105, row: nil) == 2 else {
+            fputs("self-test failed: compact title clipped or displaced a neighbor\n", stderr)
+            exit(1)
+        }
         print("Single ticket used the full width of a short card without resizing the window")
         let bodyHeight = shortLayout.size.height - InspectionZoom.headerHeight
         let reserved = 2 * (OverlayMetrics.compactRowHeight(shortTemporaryPreferences) + OverlayMetrics.sectionSpacing)

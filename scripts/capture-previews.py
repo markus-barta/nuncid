@@ -190,6 +190,12 @@ def cards(zoom):
             raise SystemExit(f"Neighbor leaked into {name}")
         if card["navigation"][2] >= empty["navigation"][2]:
             raise SystemExit(f"Result buttons remained in {name}")
+        if zoom == "30":
+            x, y, w, h = card["summaryTitle"]
+            px, py, pw, ph = card["primary"]
+            above = max(card[k][1] + card[k][3] for k in ("resultKey", "resultState", "source"))
+            if h < 29 or y < above - 0.5 or y + h > py + ph + 0.5 or x < px - 0.5 or x + w > px + pw + 0.5:
+                raise SystemExit(f"Two full title lines do not fit below the controls in {name}")
         if zoom == "100" and (card["primary"][2] < 380 or card["source"][2] < 44):
             raise SystemExit(f"Single ticket left spare width or shrank the source target in {name}")
         name = f"manual-lookup-{mode}-{zoom}"
