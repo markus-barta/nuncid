@@ -807,6 +807,13 @@ struct SettingsConfirmation {
 #endif
         if CommandLine.arguments.contains("--self-test") { SelfTests.runAndExit() }
 #if DEBUG
+        if let index = CommandLine.arguments.firstIndex(of: "--chooser-size-capture-probe") {
+            guard CommandLine.arguments.indices.contains(index + 1) else { Darwin.exit(2) }
+            do {
+                try ChooserGeometryProbe.run(URL(fileURLWithPath: CommandLine.arguments[index + 1]))
+                Darwin.exit(0)
+            } catch { Darwin.exit(2) }
+        }
         // The release preview is synthetic. No tracker access, update checks or hotkeys.
         if let index = CommandLine.arguments.firstIndex(of: "--lookup-highlight-capture-probe"),
            CommandLine.arguments.indices.contains(index + 1) {

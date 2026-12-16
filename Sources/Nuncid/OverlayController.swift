@@ -4101,3 +4101,82 @@ private struct OverlayRootView: View {
         pinnedPlacement = placement
     }
 }
+
+#if DEBUG
+/// Measurement branch only. Offscreen panels, synthetic names and a disposable home.
+@MainActor enum ChooserGeometryProbe {
+    private struct TypeReadback: View {
+        @Environment(\.dynamicTypeSize) private var size
+        var body: some View {
+            Color.clear.measureForCardProbe(size == .accessibility5 ? "maxType" : size == .large ? "largeType" : "otherType")
+        }
+    }
+
+    static func run(_ directory: URL) throws {
+        precondition(AutomatedWindowProbe.active && CardLayoutProbe.enabled)
+        NSApp.appearance = NSAppearance(named: .aqua)
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.appearance = NSApp.appearance
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        func name(_ length: Int, _ suffix: String) -> Tracker {
+            Tracker(rawValue: String(repeating: "W", count: length - 1) + suffix)!
+        }
+        let cases = [("mixed", [name(64, "A"), .pma, name(33, "Z")]),
+                     ("paired", [name(12, "A"), name(12, "Z")]),
+                     ("confirm", [name(24, "A")]), ("wrapped", [name(64, "Z")])]
+        let minimum = OverlaySizePolicy.minimum
+        let tall = CGSize(width: minimum.width, height: 400)
+        let windows = [("floor", minimum, 30), ("narrow", CGSize(width: 300, height: 400), 100),
+                       ("standard", tall, 100), ("zoom", tall, 300), ("short", minimum, 300)]
+        let screen = CGRect(x: 0, y: 0, width: 4096, height: 4096)
+        var reports = [String: [String: [CGFloat]]]()
+        for (window, base, zoom) in windows {
+            let size = InspectionZoom(zoom).windowSize(baseline: base, visible: screen, preset: true, fitHeightToWidth: true)
+            for card in CardTextSize.allCases {
+                let p = PresentationPreferences(alternativePreviews: 0, textSize: card, width: .custom,
+                    density: .detailed, surface: .solid, customWidth: base.width, customHeight: base.height)
+                let slots = OverlayMetrics.stableSlots(lines: [], preferences: p, width: base.width)
+                let layout = OverlayMetrics.InspectionLayout(size: base, slots: slots)
+                for (kind, options) in cases {
+                    for (type, request) in [("large", DynamicTypeSize.large), ("max", .accessibility5)] {
+                        try autoreleasepool {
+                            let name = "\(window)-\(card.rawValue)-\(kind)-\(type)"
+                            let choice = TrackerChoice(key: "SAMPLE-36", options: options, verified: true,
+                                                       highlighted: 0, answer: { _, _ in preconditionFailure() })
+                            let content = OverlayContent(lines: [], selectedIndex: 0, navigationGeneration: 0,
+                                navigationDirection: 1, sticky: true, shortcutLabel: nil, statusText: nil,
+                                entry: nil, preferences: p, constrainedSize: size, scrollModifier: .option,
+                                onClose: {}, onTogglePin: {}, onCycleResult: { _ in }, onCycleProject: { _ in },
+                                browseResults: false, trackerChoice: choice, zoomPercent: zoom,
+                                detectionEnabled: true, focused: true, baseline: layout)
+                                .background(TypeReadback())
+                                .environment(\.dynamicTypeSize, request)
+                            let host = NSHostingView(rootView: content)
+                            host.sizingOptions = []
+                            panel.contentView = nil
+                            panel.setContentSize(size)
+                            panel.contentView = host
+                            host.frame = CGRect(origin: .zero, size: size)
+                            host.layoutSubtreeIfNeeded()
+                            let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+                            host.cacheDisplay(in: host.bounds, to: bitmap)
+                            var frames = CardLayoutProbe.frames(in: host)
+                            frames["size"] = [host.bounds.width, host.bounds.height]
+                            reports[name] = frames
+                            if card == .extraLarge && type == "max" && (kind == "mixed" || window == "narrow") {
+                                let png = bitmap.representation(using: .png, properties: [:])!
+                                try png.write(to: directory.appendingPathComponent(name + ".png"), options: .withoutOverwriting)
+                            }
+                            panel.contentView = nil
+                        }
+                    }
+                }
+            }
+        }
+        let data = try JSONSerialization.data(withJSONObject: reports, options: .sortedKeys)
+        try data.write(to: directory.appendingPathComponent("sizes.json"), options: .withoutOverwriting)
+    }
+}
+#endif

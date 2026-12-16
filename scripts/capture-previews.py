@@ -603,17 +603,97 @@ def cards(zoom):
             raise SystemExit(f"Unexpected standard zoom layout at {zoom}%: {frames}")
 
 
+def check_geometry(records):
+    import itertools
+    windows = {"floor": [300, 130], "narrow": [300, 400], "standard": [420, 400],
+               "zoom": [1260, 1084], "short": [1260, 664]}
+    labels = {"mixed": [2, 1, 2], "paired": [1, 1], "confirm": [1], "wrapped": [2]}
+    cases = list(itertools.product(windows, ["small", "standard", "large", "extraLarge"], labels, ["large", "max"]))
+    if set(records) != {"-".join(case) for case in cases}:
+        raise SystemExit("Incomplete chooser measurements")
+    errors = []
+    summary = {}
+    for window, card, kind, requested in cases:
+        key = "-".join((window, card, kind, requested))
+        frames = records[key]
+        compact = window in ("floor", "narrow")
+        scale = 3 if window in ("zoom", "short") else 1
+        pair = compact and kind == "paired"
+        heights, text, gaps = summary.setdefault((window, requested), ([], [], []))
+        def check(value, field):
+            if not value:
+                errors.append(f"{key} {field}")
+        check(frames.get("size") == windows[window], "window")
+        check([n for n in frames if n.endswith("Type")] == [requested + "Type"], "text setting")
+        viewport = frames.get("choiceList")
+        rows = [frames.get(f"option{i}") for i in range(len(labels[kind]))]
+        if not viewport or not rows[0]:
+            errors.append(f"{key} missing viewport or first row")
+            continue
+        def inside(inner, outer):
+            return all(inner[i] >= outer[i] - 0.5 and inner[i]+inner[i+2] <= outer[i]+outer[i+2]+0.5
+                       for i in (0, 1))
+        if card == "extraLarge" and kind == "mixed":
+            print(f"Chooser frames {key} {viewport} {rows} {frames.get('selectedTrackerName')}")
+        for i, (row, lines) in enumerate(zip(rows, labels[kind])):
+            # The minimum viewport fits only the first row. Include every mounted row.
+            if row is None and window in ("floor", "short") and i > 0 and not pair:
+                continue
+            label = frames.get(f"trackerName{i}" if i else "selectedTrackerName")
+            if not row or not label:
+                errors.append(f"{key} missing row or text {i}")
+                continue
+            heights.append(row[3] / scale)
+            text.append(label[3] / scale)
+            check(abs(heights[-1] - (30 if compact else 34)) < 0.01, f"height {i}")
+            check(abs(text[-1] - lines * (14 if compact else 16)) < 0.01, f"text height {i}")
+            check(label[2] > 0 and inside(label, row), f"clipped label {i}")
+            if not i or pair or window not in ("floor", "short"):
+                check(inside(row, viewport), f"clipped row {i}")
+            if i and rows[i-1]:
+                axis = 0 if pair else 1
+                gap = (row[axis] - rows[i-1][axis] - rows[i-1][axis+2]) / scale
+                gaps.append(gap)
+                check(abs(gap - 4) <= 0.5 and (not pair or row[1] == rows[0][1]), f"gap {i}")
+    for (window, requested), (heights, text, gaps) in summary.items():
+        print(f"Chooser sizes {window} {requested} rows={len(heights)} heights={sorted(set(heights))} "
+              f"labels={sorted(set(text))} gaps={sorted(set(gaps))}")
+    if errors:
+        raise SystemExit(f"Chooser geometry: {len(errors)} failures, first 10 {errors[:10]}")
+    print(f"Chooser geometry verified {len(records)} cases {sum(len(s[0]) for s in summary.values())} rows")
+
+
+def chooser_geometry():
+    with tempfile.TemporaryDirectory(prefix="chooser-") as home:
+        root = Path(home)
+        process = subprocess.run([binary, "--overlay-layout-probe", "--chooser-size-capture-probe", root],
+                                 env={"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"},
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=100)
+        if process.returncode:
+            raise SystemExit(f"Chooser measurement returned {process.returncode}")
+        files = {f"{window}-extraLarge-mixed-max.png" for window in ("floor", "narrow", "standard", "zoom", "short")}
+        files.update(f"narrow-extraLarge-{kind}-max.png" for kind in ("paired", "confirm", "wrapped"))
+        if {p.name for p in root.glob("*.png")} != files:
+            raise SystemExit("Incomplete extra-large geometry images")
+        for file in sorted(files):
+            (output / ("chooser-geometry-" + file)).write_bytes((root / file).read_bytes())
+        check_geometry(json.loads((root / "sizes.json").read_bytes()))
+
+
 def main(suite):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use the manual Capture release visuals workflow on a hosted Mac.")
     output.mkdir()
     if suite in ("settings", "all"):
-        settings()
+        try:
+            settings()
+        finally:
+            chooser_geometry()
     if suite in ("cards-30", "all"):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 149, "cards-100": 179}
+    counts = {"settings": 108, "cards-30": 149, "cards-100": 179}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:
