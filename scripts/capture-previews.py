@@ -580,14 +580,19 @@ def chooser_timings(zoom):
         for count, timing in ((2, "early"), (3, "early"), (3, "delayed"), (17, "early"), (200, "early")):
             for layout in (("old", "new") if series % 2 == 0 else ("new", "old")):
                 args = ["-popup.browseResults", "YES", "--overlay-probe", "--overlay-minimum-stress-probe",
-                        "--overlay-zoom-probe", zoom, "--chooser-bench", str(count)]
+                        "--overlay-zoom-probe", zoom, "--chooser-timing-capture-probe", str(count)]
                 if layout == "old":
                     args.append("--chooser-control")
                 if timing == "delayed":
                     args.append("--chooser-delayed")
                 with tempfile.TemporaryDirectory(prefix="chooser-home-") as home:
-                    result = subprocess.run([binary, *args], capture_output=True, timeout=8,
-                                            env={"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"})
+                    try:
+                        result = subprocess.run([binary, *args], capture_output=True, timeout=8,
+                                                env={"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"})
+                    except subprocess.TimeoutExpired:
+                        print("Chooser invalid", zoom, series, count, timing, layout, -99)
+                        failures += 1
+                        continue
                 rows = re.findall(rb"^Chooser trial (\d+) (-?\d+) ([01]) ([01]) (-?\d+) (-?\d+)\r?$", result.stdout, re.M)
                 if result.returncode or len(rows) != 1:
                     print("Chooser invalid", zoom, series, count, timing, layout, result.returncode)
