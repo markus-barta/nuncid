@@ -2720,6 +2720,28 @@ private struct OverlayRootView: View {
         return isVisible && viewState.lines == [first] ? [] : ["explicit selection should reopen a hidden panel"]
     }
 
+    func checkReopenedLookup(_ line: TicketLine) -> Bool {
+        guard isSticky, let screen = panel.screen, debugOnProbeDisplay,
+              windowDefaults !== UserDefaults.standard, presentationPreferences.width == .wide else { return false }
+        let scale = screen.backingScaleFactor
+        func validFrame() -> Bool {
+            panel.isVisible && debugOnProbeDisplay && !panel.frame.isEmpty && screen.frame.contains(panel.frame)
+                && zoom.percent == 110 && panel.frame.width == 770
+        }
+        guard validFrame() else { return false }
+        let expected = panel.frame.maxY - 16
+        panel.setFrameOrigin(CGPoint(x: panel.frame.minX, y: panel.frame.minY - 16))
+        panel.onHeaderDrag?()
+        for _ in 0..<4 {
+            hide()
+            openPinned(status: "Look up a ticket")
+            guard validFrame(), abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
+            replacePinnedResults([line])
+            guard validFrame(), abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
+        }
+        return true
+    }
+
     // Exercise the real unpin and re-pin path without touching saved positions.
     func checkRepinAfterMove() -> Bool {
         guard isSticky, let screen = panel.screen, debugOnProbeDisplay else { return false }
@@ -3732,26 +3754,26 @@ private struct OverlayRootView: View {
         guard let targetScreen = probe ?? (panel.isVisible ? panel.screen : nil) ?? screen(containing: anchorMouse) else { return }
         let visible = targetScreen.visibleFrame
         let layout = sizing
-        let singlePreset = !browsesResults && presentationPreferences.width != .custom
-            && !requiresPermissionGuide && !viewState.liveResize
-        let fitResult = singlePreset && selectedLine != nil && !isChoosingTracker && viewState.guidance == nil
+        let preset = presentationPreferences.width != .custom && !requiresPermissionGuide && !viewState.liveResize
+        let hasResult = preset && selectedLine != nil && !isChoosingTracker && viewState.guidance == nil
         let size = requiresPermissionGuide
             ? InspectionZoom.bounded(CGSize(width: 580, height: 500), visible: visible)
-            : zoom.windowSize(baseline: layout.window, visible: visible, fitHeightToWidth: fitResult)
+            : zoom.windowSize(baseline: layout.window, visible: visible, preset: preset,
+                              fitHeightToWidth: !browsesResults && hasResult)
         var origin = panel.frame.origin
         let anchorTopRight = anchorNextFrameToTopRight && panel.isVisible
         // A wrapped title can change the height even at 100%. Keep the header
         // still through both result and status changes, without saving a move.
-        let keepHeader = singlePreset && panel.isVisible && size.width == panel.frame.width
+        let keepHeader = preset && panel.isVisible && size.width == panel.frame.width
         if useSavedPosition {
             pinnedPlacement = PinnedPlacement(defaults: windowDefaults, display: screenID(targetScreen),
-                                               scale: targetScreen.backingScaleFactor, anchorTop: singlePreset)
-            origin = pinnedPlacement?.origin(size: size, visible: visible, firstResult: fitResult)
+                                               scale: targetScreen.backingScaleFactor, anchorTop: preset)
+            origin = pinnedPlacement?.origin(size: size, visible: visible, firstResult: hasResult)
                 ?? CGPoint(x: visible.maxX - size.width - 20, y: visible.maxY - size.height - 20)
         } else if keepHeader, !anchorTopRight, isSticky,
                   pinnedPlacement?.display == screenID(targetScreen),
                   pinnedPlacement?.scale == targetScreen.backingScaleFactor,
-                  let restored = pinnedPlacement?.origin(size: size, visible: visible, firstResult: fitResult) {
+                  let restored = pinnedPlacement?.origin(size: size, visible: visible, firstResult: hasResult) {
             origin = restored
         } else if anchorTopRight || keepHeader {
             origin = PanelPlacement.topRightAnchored(current: panel.frame, newSize: size, visibleFrame: visible)
@@ -3809,7 +3831,7 @@ private struct OverlayRootView: View {
     private func savePinnedOrigin() {
         guard let screen = panel.screen else { return }
         let placement = PinnedPlacement(display: screenID(screen), scale: screen.backingScaleFactor,
-                                        frame: panel.frame, anchorTop: !browsesResults && presentationPreferences.width != .custom)
+                                        frame: panel.frame, anchorTop: presentationPreferences.width != .custom)
         placement.save(to: windowDefaults)
         pinnedPlacement = placement
     }

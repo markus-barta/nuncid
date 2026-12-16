@@ -109,6 +109,21 @@ enum InspectionChecks {
         }
         // Zoom is a requested scale. A narrow display must not turn it
         // into a new baseline, even after the result refreshes.
+        for width in [CardWidth.compact, .standard, .wide] {
+            for percent in stride(from: 30, through: 300, by: 10) {
+                let zoom = InspectionZoom(percent)
+                let card = CGSize(width: width.points, height: 210)
+                let display = CGRect(x: 0, y: 0, width: 2560, height: 1200)
+                let expected = max(300, Int(width.points) * percent / 100)
+                for fit in [true, false] {
+                    let frame = zoom.windowSize(baseline: card, visible: display, preset: true, fitHeightToWidth: fit)
+                    check(frame.width == CGFloat(expected) && !zoom.widthIsCapped(frame.width, baseline: card),
+                          "preset requested a fractional or incorrect width")
+                }
+                let custom = zoom.windowSize(baseline: card, visible: display, preset: false, fitHeightToWidth: false)
+                check(custom == zoom.requestedSize(baseline: card), "custom width changed with preset rounding")
+            }
+        }
         let preset = CGSize(width: 590, height: 210)
         let narrow = CGRect(x: -1024, y: 0, width: 1024, height: 768)
         let wide = CGRect(x: 0, y: 0, width: 1920, height: 1080)
@@ -118,10 +133,10 @@ enum InspectionChecks {
         for screen in [narrow, wide, narrow] {
             let previous = InspectionZoom.bounded(zoomed.requestedSize(baseline: preset), visible: screen)
             let expected = screen == narrow ? fittedSize : CGSize(width: 1770, height: 514)
-            check(zoomed.windowSize(baseline: preset, visible: screen, fitHeightToWidth: false) == previous,
-                  "custom and Browse windows keep their height")
+            check(zoomed.windowSize(baseline: preset, visible: screen, preset: true, fitHeightToWidth: false) == previous,
+                  "Browse windows keep their height")
             let frame = InspectionZoom.load(defaults: defaults).windowSize(
-                baseline: preset, visible: screen, fitHeightToWidth: true)
+                baseline: preset, visible: screen, preset: true, fitHeightToWidth: true)
             check(frame == expected, "width-limited zoom recovers on a wider display")
             let old = CGRect(x: screen.maxX - previous.width - 8, y: 120, width: previous.width, height: previous.height)
             let origin = PanelPlacement.topRightAnchored(current: old, newSize: frame, visibleFrame: screen)
@@ -129,7 +144,7 @@ enum InspectionChecks {
                   "fitting left the zoom controls behind")
         }
         let statusSize = zoomed.windowSize(baseline: CGSize(width: 590, height: 264),
-                                           visible: narrow, fitHeightToWidth: false)
+                                           visible: narrow, preset: true, fitHeightToWidth: false)
         var current = CGRect(x: narrow.minX + 8, y: 30, width: statusSize.width, height: statusSize.height)
         let headerTop = current.maxY
         for size in [fittedSize, fittedSize, statusSize] {
@@ -185,7 +200,7 @@ enum InspectionChecks {
         check(!zoomed.widthIsCapped(1770, baseline: preset) && !zoomed.widthIsCapped(580, baseline: preset),
               "unconstrained or undersized window counted as a zoom cap")
         let tinyZoom = InspectionZoom(30)
-        check(tinyZoom.windowSize(baseline: preset, visible: narrow, fitHeightToWidth: true) == InspectionZoom.minimumWindow,
+        check(tinyZoom.windowSize(baseline: preset, visible: narrow, preset: true, fitHeightToWidth: true) == InspectionZoom.minimumWindow,
               "minimum summary window changed")
         print("Width-limited Single ticket zoom kept its scale and recovered on a wider display")
         let anchored = CGRect(x: 400, y: 400, width: 400, height: 300)

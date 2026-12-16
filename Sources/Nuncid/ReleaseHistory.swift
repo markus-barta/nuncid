@@ -22,6 +22,19 @@ struct ReleaseNote: Identifiable, Equatable {
 enum ReleaseHistory {
     static let notes: [ReleaseNote] = [
         ReleaseNote(
+            version: "261216115458.0.0",
+            isoDate: "2026-12-16",
+            date: "16 December 2026",
+            theme: "Card layout",
+            headline: "Controls stay in place.",
+            intro: "Single ticket gives titles more room on short cards. In both views, preset cards grow downward when there’s space below.",
+            items: [
+                ReleaseNoteItem(label: "Dense text", detail: "Nuncid skips distant rows sooner when matching ticket keys. Project suggestions keep their order if a tracker can’t refresh."),
+                ReleaseNoteItem(label: "Retry a lookup", detail: "When every lookup for a ticket on screen reports the same missing command, the card names it. Choose Retry in Single ticket or use Option + scroll over the card in Browse.")
+            ],
+            versionScheme: .calVer3
+        ),
+        ReleaseNote(
             version: "261216091922.0.0",
             isoDate: "2026-12-16",
             date: "16 December 2026",

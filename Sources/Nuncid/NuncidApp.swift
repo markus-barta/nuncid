@@ -985,7 +985,11 @@ struct SettingsConfirmation {
             Task { @MainActor [weak self] in self?.showScanFeedbackProbe() }
         }
         if CommandLine.arguments.contains("--overlay-probe") || CommandLine.arguments.contains("--overlay-stress-probe") {
-            let overlay = OverlayController(allowsCapture: true)
+            let reopen = CommandLine.arguments.contains("--overlay-reopen-probe")
+            let suite = "org.example.nuncid.lookup-" + UUID().uuidString
+            guard let store = reopen ? UserDefaults(suiteName: suite) : UserDefaults.standard else { Darwin.exit(2) }
+            defer { if reopen { store.removePersistentDomain(forName: suite) } }
+            let overlay = OverlayController(allowsCapture: true, windowDefaults: store)
             let stress = CommandLine.arguments.contains("--overlay-stress-probe")
             let single = CommandLine.arguments.contains("--overlay-single-probe")
             let minimumStress = CommandLine.arguments.contains("--overlay-minimum-stress-probe")
@@ -1042,13 +1046,25 @@ struct SettingsConfirmation {
             ] : lines
             overlay.setDetectionEnabled(!CommandLine.arguments.contains("--overlay-detection-off-probe"))
             overlay.setShortcutLabel("⌥⇧Space")
-            overlay.show(pair, near: point)
-            if !CommandLine.arguments.contains("--overlay-temporary-probe") {
-                overlay.pin()
+            let replaceTitle = compareTitles && CommandLine.arguments.contains("--overlay-replace-title-probe")
+            if replaceTitle {
+                // Start like a manual lookup, with room for the card to grow below its header.
+                overlay.openPinned(status: "Look up a ticket")
+                overlay.replacePinnedResults([pair[1]])
+                if reopen && !overlay.checkReopenedLookup(pair[1]) { Darwin.exit(3) }
+            } else {
+                overlay.show(pair, near: point)
+                if !CommandLine.arguments.contains("--overlay-temporary-probe") {
+                    overlay.pin()
+                }
             }
             if compareTitles && CommandLine.arguments.contains("--overlay-repin-probe"),
                !overlay.checkRepinAfterMove() { Darwin.exit(2) }
-            if compareTitles && CommandLine.arguments.contains("--overlay-short-title-probe") {
+            let shortTitle = CommandLine.arguments.contains("--overlay-short-title-probe")
+            if replaceTitle {
+                // A fresh lookup replaces the list. There is no tall peer to reserve its height.
+                if !shortTitle { overlay.replacePinnedResults([pair[0]]) }
+            } else if compareTitles && shortTitle {
                 overlay.replacePinnedResults(pair, selecting: "NUNCID-37")
             }
             if CommandLine.arguments.contains("--overlay-layout-probe") {
