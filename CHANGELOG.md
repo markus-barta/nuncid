@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [261216115458.0.0] - 2026-12-16
+
+- Find likely ticket keys faster in dense text. Nuncid skips distant rows before comparing their characters (NUNCID-320).
+- Keep project suggestions in profile order when one tracker cannot refresh. Tied matches and the arrow keys stay in the same order (NUNCID-309).
+- Use the available width on short Single ticket cards. At high zoom, remove unused height when a display limits the width. Keep controls steady as titles wrap (NUNCID-318, NUNCID-319).
+- If every lookup for a screen reference confirms that the same local command is missing, show its name and how to retry. Partial results keep the usual message (NUNCID-311).
+
 ## [261216091922.0.0] - 2026-12-16
 
 - Focus on one ticket with its key, source, status and title. Single ticket hides neighboring IDs and scores and turns off wheel navigation. Choose Browse in Settings → Pinned Card to bring them back. Upgrades keep Browse if you customized your wheel modifier or neighbor count (NUNCID-313).
