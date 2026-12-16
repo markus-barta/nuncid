@@ -2721,18 +2721,29 @@ private struct OverlayRootView: View {
     }
 
     func checkReopenedLookup(_ line: TicketLine) -> Bool {
-        guard isSticky, let screen = panel.screen, debugOnProbeDisplay,
-              windowDefaults !== UserDefaults.standard, presentationPreferences.width == .wide else { return false }
+        func measure(_ step: Int, _ expected: CGFloat? = nil) -> Bool {
+            let frame = panel.frame
+            let visible = panel.screen?.frame.contains(frame) == true
+            let scale = panel.screen?.backingScaleFactor ?? 0
+            let moved = expected.map { (frame.maxY - $0) * scale } ?? 0
+            let valid = panel.isVisible && visible && !frame.isEmpty && scale > 0 && debugOnProbeDisplay
+            let isolated = windowDefaults !== UserDefaults.standard
+            let wide = presentationPreferences.width == .wide
+            fputs("ReopenCheck \(step) \(zoom.percent) \(browsesResults) \(isSticky) \(isolated) \(wide) \(panel.isVisible) \(visible) \(debugOnProbeDisplay) \(scale) \(frame.width) \(frame.height) \(frame.minX) \(frame.maxY) \(moved)\n", stderr)
+            return valid && isSticky && isolated && wide && abs(moved) <= 0.5
+        }
+        guard measure(0), let screen = panel.screen else { return false }
         let scale = screen.backingScaleFactor
         let expected = panel.frame.maxY - 16
         panel.setFrameOrigin(CGPoint(x: panel.frame.minX, y: panel.frame.minY - 16))
+        guard measure(1, expected) else { return false }
         panel.onHeaderDrag?()
-        for _ in 0..<4 {
+        for i in 0..<4 {
             hide()
             openPinned(status: "Look up a ticket")
-            guard abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
+            guard measure(2 + 2 * i, expected), abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
             replacePinnedResults([line])
-            guard debugOnProbeDisplay, abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
+            guard measure(3 + 2 * i, expected), debugOnProbeDisplay, abs(panel.frame.maxY - expected) * scale <= 0.5 else { return false }
         }
         return true
     }
@@ -3784,6 +3795,9 @@ private struct OverlayRootView: View {
         syncViewState(baseline: layout.content)
         panel.setFrame(CGRect(origin: origin, size: size), display: true)
 #if DEBUG
+        if CommandLine.arguments.contains("--overlay-reopen-probe") {
+            fputs("ReopenSet \(size.width) \(size.height) \(origin.x) \(origin.y + size.height) \(panel.frame.width) \(panel.frame.height) \(panel.frame.minX) \(panel.frame.maxY) \(pinnedPlacement?.top ?? -1)\n", stderr)
+        }
         if let probe, !probe.frame.contains(panel.frame) {
             fputs("Inspection panel would leave the probe display.\n", stderr)
             Darwin.exit(2)

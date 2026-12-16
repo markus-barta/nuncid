@@ -87,6 +87,38 @@ jobs:
                       if app.poll() is None:
                           app.terminate()
 
+          # Isolated diagnostics for NUNCID-321 on this preview branch only.
+          import re
+          failures = 0
+          for zoom in ("100", "110"):
+              for browse in (False, True):
+                  with tempfile.TemporaryDirectory() as home:
+                      target = Path(home) / "probe.png"
+                      args = ["-popup.browseResults", "YES"] if browse else []
+                      args.extend(["--overlay-probe", "--overlay-layout-probe", "--overlay-zoom-probe",
+                                   zoom, "--overlay-compare-titles-probe", "--overlay-replace-title-probe",
+                                   "-presentation.width", "wide", "--overlay-reopen-probe",
+                                   "--overlay-short-title-probe", "--overlay-capture-probe", str(target)])
+                      isolated = {"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"}
+                      with subprocess.Popen([binary, *args], env=isolated, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.PIPE) as app:
+                          deadline = time.monotonic() + 10
+                          while not target.is_file() and app.poll() is None and time.monotonic() < deadline:
+                              time.sleep(0.02)
+                          exit_code = app.poll()
+                          if exit_code is None:
+                              app.terminate()
+                          report = app.communicate(timeout=5)[1].decode("utf-8", "ignore")
+                          good = target.is_file() and target.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+                          print("ReopenTrial", zoom, int(browse), int(good), exit_code if exit_code is not None else -100)
+                          for row in report.splitlines():
+                              if re.fullmatch(r"Reopen(?:Check|Set)(?: (?:true|false|-?[0-9.]+)){9,15}", row):
+                                  print(row)
+                          if not good:
+                              failures += 1
+          if failures:
+              raise SystemExit("Synthetic Wide diagnostic failed")
+
           for mode in ("light", "dark"):
               flags = ["--privacy-dark-probe"] if mode == "dark" else []
               preview(f"about-{mode}", *flags, "--about-capture-probe")
