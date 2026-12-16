@@ -4101,3 +4101,199 @@ private struct OverlayRootView: View {
         pinnedPlacement = placement
     }
 }
+
+#if DEBUG
+// Temporary hosted measurement. No input events, AppState, ordered windows or screen capture.
+@MainActor enum BannerGridProbe {
+    typealias Frames = [String: [CGFloat]]
+
+    @MainActor struct Sample {
+        let frames: Frames
+        let image: NSBitmapImageRep
+        let pixels: Data
+        let stride: Int
+        let scale: CGFloat
+
+        init(_ panel: NSPanel) {
+            let view = panel.contentView!
+            view.layoutSubtreeIfNeeded()
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let raw = bitmap.cgImage!
+            let data = raw.dataProvider!.data! as Data
+            precondition(raw.bitsPerPixel == 32 && raw.bitsPerComponent == 8)
+            precondition(data.count == raw.bytesPerRow * raw.height)
+            frames = CardLayoutProbe.frames(in: view)
+            image = bitmap
+            pixels = data
+            stride = raw.bytesPerRow
+            scale = panel.backingScaleFactor
+            precondition(abs(CGFloat(raw.width) - view.bounds.width * scale) <= 1)
+        }
+
+        // Compare with the **same row** outside the heading. A divider may
+        // change a whole row without hiding any text. Include antialiasing.
+        func strength(_ x: Int, _ y: Int) -> Int {
+            let i = y * stride + 4 * x
+            // The left margin contains a selection stripe. Sample the right instead.
+            let bg = y * stride + 4 * (image.pixelsWide - Int(7 * scale))
+            var delta = 0
+            for channel in 0..<4 {
+                delta = max(delta, abs(Int(pixels[i + channel]) - Int(pixels[bg + channel])))
+            }
+            return delta
+        }
+
+        // Any raw change in the heading matters, including darkening the
+        // capsule. Count fractional bottom rows as well as solid interiors.
+        func rawChanges(_ other: Sample, field: String) -> Int {
+            let frame = frames[field]!
+            precondition(scale == other.scale && stride == other.stride)
+            let left = Int(floor(frame[0] * scale))
+            let right = Int(ceil((frame[0] + frame[2]) * scale))
+            let top = Int(floor(frame[1] * scale))
+            let bottom = Int(ceil((frame[1] + frame[3]) * scale))
+            precondition(left >= 0 && top >= 0 && right <= image.pixelsWide && bottom <= image.pixelsHigh)
+            var changed = 0
+            for y in top..<bottom {
+                for x in left..<right {
+                    let i = y * stride + x * 4
+                    if (0..<4).contains(where: { pixels[i + $0] != other.pixels[i + $0] }) {
+                        changed += 1
+                    }
+                }
+            }
+            return changed
+        }
+
+        func loss(_ other: Sample, field: String, edge: CGFloat) -> [Int] {
+            let box = frames[field]!
+            var ink = 0, touched = 0, gone = 0, strong = 0, last = -1
+            let boundary = Int((edge * scale).rounded(.down))
+            let xs = Int((box[0] * scale).rounded(.up))..<Int((box[0] + box[2]) * scale)
+            let ys = Int((box[1] * scale).rounded(.up))..<Int((box[1] + box[3]) * scale)
+            for y in ys {
+                for x in xs {
+                    let before = strength(x, y)
+                    if before < 24 { continue }
+                    ink += 1
+                    last = y
+                    if y < boundary - 1 { continue }
+                    let after = other.strength(x, y)
+                    if before - after >= 12 { touched += 1 }
+                    if after <= before / 3 {
+                        gone += 1
+                        if before >= 64 { strong += 1 }
+                    }
+                }
+            }
+            return [ink, touched, gone, strong, last, boundary]
+        }
+    }
+
+    static func run(_ directory: URL, dark: Bool) throws {
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.appearance = NSApp.appearance
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        let short = TicketLine(key: "NUNCID-36", state: "in-progress", title: "Sample", source: "ppm")
+        let long = TicketLine(key: short.key, state: short.state,
+            title: "Keep the inspection controls in place when switching to a ticket with a long title that spans several lines",
+            source: "ppm", metadata: "ticket · high priority", detail: String(repeating: "Information from the ticket. ", count: 12))
+        precondition(short.destinationURL != nil)
+        var reports = [[String: Any]]()
+        for width in CardWidth.allCases where width != .custom {
+            for size in CardTextSize.allCases {
+                for density in CardDensity.allCases {
+                    var p = PresentationPreferences.defaults
+                    p.width = width
+                    p.textSize = size
+                    p.density = density
+                    p.surface = .solid
+                    for line in [short, long] {
+                        let slots = OverlayMetrics.stableSlots(lines: [line], preferences: p, width: width.points)
+                        let base = CGSize(width: width.points, height: slots.height + OverlayMetrics.pinnedReservedChromeHeight)
+                        let layout = OverlayMetrics.InspectionLayout(size: base, slots: slots)
+                        let natural = CGSize(width: base.width, height: base.height - InspectionZoom.headerHeight)
+                        for zoom in stride(from: 30, through: 110, by: 10) {
+                            let win = InspectionZoom(zoom).requestedSize(baseline: base)
+                            let available = CGSize(width: win.width, height: win.height - InspectionZoom.headerHeight)
+                            let scale = InspectionZoom.contentScale(natural: natural, available: available)
+                            let row = OverlayMetrics.ActionRow(preferences: p, window: win, bodyScale: scale)
+                            guard row.requiresSummary || OverlayMetrics.needsSummary(natural: natural,
+                                available: available, idSize: 12.5 * size.scale, wasSummary: false) else { continue }
+                            let length = line == short ? "short" : "long"
+                            let name = "\(width.rawValue)-\(size.rawValue)-\(density.rawValue)-\(length)-\(zoom)"
+                            try autoreleasepool {
+                                let report = try measure(panel, name, line, p, win, layout, zoom, directory,
+                                    overlap: row.bottom - 2 - (available.height - 34))
+                                reports.append(report)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let json = try JSONSerialization.data(withJSONObject: reports, options: [.sortedKeys])
+        try json.write(to: directory.appendingPathComponent("grid.json"), options: .withoutOverwriting)
+    }
+
+    static func measure(_ panel: NSPanel, _ name: String, _ line: TicketLine, _ p: PresentationPreferences,
+                        _ win: CGSize, _ layout: OverlayMetrics.InspectionLayout, _ zoom: Int,
+                        _ directory: URL, overlap: CGFloat) throws -> [String: Any] {
+        let copy = ReferenceCopy()
+        @MainActor func render(_ mode: String) throws -> Sample {
+            let action: LookupAction?
+            switch mode {
+            case "active":
+                action = LookupAction(target: line.key, kind: .retry(nil), perform: { _, _ in })
+            case "retry", "busy":
+                action = LookupAction(target: line.key, kind: .retry(nil), perform: nil)
+            default:
+                action = nil
+            }
+            let showLine = mode != "active" && mode != "busy"
+            let content = OverlayContent(lines: showLine ? [line] : [], selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1,
+                sticky: true, shortcutLabel: nil, statusText: showLine ? nil : "Reading", entry: nil, preferences: p,
+                constrainedSize: win, scrollModifier: .option, onClose: {}, onTogglePin: {},
+                onCycleResult: { _ in }, onCycleProject: { _ in }, browseResults: false,
+                guidance: mode == "guidance" ? .pullRequest : nil,
+                retry: action,
+                zoomPercent: zoom, detectionEnabled: true, focused: true, baseline: layout)
+                .environment(\.referenceCopy, mode == "plain" ? copy : nil)
+            let host = NSHostingView(rootView: content)
+            host.sizingOptions = []
+            panel.contentView = nil
+            panel.setContentSize(win)
+            panel.contentView = host
+            host.frame = CGRect(origin: .zero, size: win)
+            let result = Sample(panel)
+            if name == "compact-small-detailed-short-30" && showLine {
+                let png = result.image.representation(using: .png, properties: [:])!
+                try png.write(to: directory.appendingPathComponent(mode + ".png"), options: .withoutOverwriting)
+            }
+            return result
+        }
+        let original = try render("plain")
+        var data: [String: Any] = ["name": name, "scale": original.scale, "risk": overlap,
+                                   "plain": original.frames, "height": win.height]
+        for mode in ["active", "busy"] {
+            data[mode] = try render(mode).frames
+        }
+        for mode in ["guidance", "retry"] {
+            let sample = try render(mode)
+            data[mode] = sample.frames
+            guard let box = sample.frames[mode], sample.scale == original.scale else { continue }
+            let edge = mode == "guidance" ? box[1] : win.height - 34
+            var loss = [String: [Int]]()
+            for field in ["resultKey", "resultState", "source"] where original.frames[field] != nil {
+                loss[field] = original.loss(sample, field: field, edge: edge) + [original.rawChanges(sample, field: field)]
+            }
+            data[mode + "Loss"] = loss
+        }
+        return data
+    }
+}
+#endif
