@@ -1666,9 +1666,13 @@ enum LookupSourceLifecyclePolicy {
                 await coordinator.editTask?.value
                 let request = CandidateSpec.issue(tracker: origin.tracker, key: "MISSING-\(number)")
                 let expected = before + [request]
-                // Snapshot the card and pin before yielding to the synthetic reader.
+                // Observe the card and panel together after the edit task, before
+                // yielding to the reader. These flags describe the check, not reply time.
                 let missed = overlay.missedIssue
                 let storedPin = PinnedTicketContext.load(defaults: defaults)
+                let visible = overlay.isVisible
+                let focused = overlay.isActive
+                let choosing = overlay.isChoosingTracker
                 let sent = await reads.sent
                 guard missed?.project == miss.key, missed?.number == number, storedPin == saved, sent == expected else {
                     // Report every mismatch, without logging ticket keys or tracker names.
@@ -1681,9 +1685,9 @@ enum LookupSourceLifecyclePolicy {
                         "prior reads intact \(sent.starts(with: before))",
                         "new reads \(sent.count - before.count)",
                         "expected request seen \(sent.dropFirst(before.count).contains(request))",
-                        "visible \(overlay.isVisible)",
-                        "focused \(overlay.isActive)",
-                        "pending choice \(overlay.isChoosingTracker)"
+                        "visible \(visible)",
+                        "focused \(focused)",
+                        "pending choice \(choosing)"
                     ].joined(separator: ", ")
                     return ["missing project detour \(number) failed (\(detail))"]
                 }
