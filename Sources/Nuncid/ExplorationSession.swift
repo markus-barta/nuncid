@@ -35,6 +35,7 @@ private struct ExplorationOccurrence {
     let anchor: ScanFeedbackAnchor
     let confidence: Double
     var explicitIssue = false
+    var mention: GitHubMention? = nil
 
     func covered(by blockers: [CGRect]) -> Bool {
         blockers.contains { $0.intersects(anchor.bounds) }
@@ -617,7 +618,7 @@ private final class ExplorationMarkerView: NSView {
         let pendingGitHub = lines.isEmpty && (job.category == .pullRequest || job.category == .workflowRun)
         overlay.showExploration(lines, selecting: current?.id, status: status, near: point,
                                 refreshing: refreshing, gitHub: pendingGitHub, confirmation: job.confirmation)
-        let activity = job.confirmation == nil ? status : GitHubHostConfirmation.headline
+        let activity = job.confirmation?.explanation ?? status
         onStateChange?(true, job.outcome == .matched, activity ?? current?.title ?? "Exploring")
     }
 
@@ -897,7 +898,7 @@ private final class ExplorationMarkerView: NSView {
             // Semantic identity, not literal equality: PR42 and run42 in
             // different repositories must never share a resolution job.
             let revision = reference.category == .issue ? TrackerDirectory.shared.configuration.revision : nil
-            let specs = reference.lookupSpecs
+            var specs = reference.lookupSpecs
             if specs.isEmpty, reference.category != .unknown, contextReads.count < 8 {
                 let ownerID = ScreenContextGeometry.owner(of: anchor.bounds, windows: windows)
                 let owner = ownerID.flatMap { id in windows.first { $0.id == id } }
@@ -919,20 +920,32 @@ private final class ExplorationMarkerView: NSView {
                 }
             }
             let link = reference.category == .issue && reference.hasExplicitURL && !specs.isEmpty
-            let confirmation = reference.gitHubConfirmation.flatMap(GitHubHostConfirmation.init)
-            let id = confirmation.map { "confirm:" + $0.spec.cacheKey }
-                ?? ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor, explicitIssue: link)
-            if jobs[id] == nil {
-                guard jobs.count < ExplorationPolicy.maximumCandidates else { continue }
-                jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs,
-                                          contextReason: reference.reason, category: reference.category,
-                                          confirmation: confirmation, explicitIssue: link, revision: revision)
-                notes?.record(token: token.raw, reason: confirmation == nil ? reference.reason : GitHubHostConfirmation.headline,
-                              used: !specs.isEmpty)
+            let overlap = occurrences.firstIndex { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }
+            var mention = GitHubMention(reference)
+            let change = mention?.merge(previous: overlap.flatMap { occurrences[$0].mention }) ?? .ordinary
+            var confirmation = reference.gitHubConfirmation.flatMap(GitHubHostConfirmation.init)
+            var reason = reference.reason
+            switch change {
+            case .keep: continue
+            case .review(let target):
+                specs = []
+                confirmation = GitHubHostConfirmation(target)
+                confirmation?.conflictingRepository = true
+            case .withhold:
+                specs = []
+                confirmation = nil
+                reason = "Repository unclear"
+            case .ordinary, .confirmHost: break
             }
+            let id = confirmation.map { ($0.conflictingRepository ? "check-repo:" : "confirm:") + $0.spec.cacheKey }
+                ?? ExplorationPolicy.jobID(specs: specs, category: reference.category, anchor: anchor, explicitIssue: link)
+            // A dispute can reuse the previous job's slot if this was its last marker.
+            let newJob = jobs[id] == nil
+            if newJob, change == .ordinary, jobs.count >= ExplorationPolicy.maximumCandidates { continue }
+            var replacesSelection = false
             let candidate = ExplorationOccurrence(jobID: id, anchor: anchor, confidence: token.confidence ?? 0,
-                                                  explicitIssue: link)
-            if let index = occurrences.firstIndex(where: { ExplorationPolicy.sameOccurrence($0.anchor.bounds, anchor.bounds) }) {
+                                                  explicitIssue: link, mention: mention)
+            if let index = overlap {
                 // A wider tile may reveal a URL around a previously plain key.
                 // Its single destination wins even over a verified fallback.
                 let previous = occurrences[index]
@@ -944,25 +957,55 @@ private final class ExplorationMarkerView: NSView {
                     (!specs.isEmpty || (prior?.confirmation == nil && confirmation != nil))
                 let replace = link != previous.explicitIssue ? link
                     : strongerScope || (!verified && candidate.confidence > previous.confidence)
-                guard replace else { continue }
+                guard change != .ordinary || replace else { continue }
                 occurrences[index] = candidate
                 guard previous.jobID != id else { continue }
                 // Navigation can precede geometry during a rescan. Do not
                 // strand a selection on the last job we are about to retire.
                 let retired = !occurrences.contains { $0.jobID == previous.jobID }
                 let atSelection = selectedBounds.map { ExplorationPolicy.sameOccurrence($0, previous.anchor.bounds) }
-                if selected == previous.jobID, retired || atSelection == true {
-                    selected = id
-                    selectedBounds = anchor.bounds
-                    refreshSelection()
-                }
-                if link, retired, selected != previous.jobID {
+                replacesSelection = selected == previous.jobID && (retired || atSelection == true)
+                if retired, link || change != .ordinary {
                     if promoted == previous.jobID { promoted = id }
                     previousNavigationIDs.removeAll { $0 == previous.jobID }
+                    manualRequests.remove(previous.jobID)
                     workers.removeValue(forKey: previous.jobID)?.cancel()
-                    if jobs[previous.jobID]?.outcome == .resolving { jobs[previous.jobID]?.outcome = .queued }
+                    if change != .ordinary {
+                        // A pending wheel stop must not revive the discarded result.
+                        jobs[previous.jobID] = nil
+                    } else if jobs[previous.jobID]?.outcome == .resolving {
+                        jobs[previous.jobID]?.outcome = .queued
+                    }
                 }
             } else { occurrences.append(candidate) }
+
+            if newJob {
+                guard jobs.count < ExplorationPolicy.maximumCandidates else {
+                    // A shared job still owns its other markers. Keep this
+                    // occurrence's evidence for later tiles without giving
+                    // it an actionable marker, a lookup, or a stale result.
+                    if replacesSelection {
+                        selected = nil
+                        selectedBounds = nil
+                        if !presentationHeld {
+                            presentationHeld = true
+                            let message = "Repository unclear · Paste a complete GitHub link"
+                            overlay.showExploration([], status: message, near: focus, refreshing: true, gitHub: true)
+                            onStateChange?(true, false, message)
+                        }
+                    }
+                    continue
+                }
+                jobs[id] = ExplorationJob(id: id, literal: token.raw, specs: specs,
+                                          contextReason: reason, category: reference.category,
+                                          confirmation: confirmation, explicitIssue: link, revision: revision)
+                notes?.record(token: token.raw, reason: confirmation?.explanation ?? reason, used: !specs.isEmpty)
+            }
+            if replacesSelection {
+                selected = id
+                selectedBounds = anchor.bounds
+                refreshSelection()
+            }
         }
         if let notes { DeveloperLog.shared.publish(notes) }
         renderMarkers(); pump()
@@ -1567,6 +1610,137 @@ private final class ExplorationMarkerView: NSView {
         return []
     }
 
+    private static func checkRepositoryConflict(overlay: OverlayController) async -> [String] {
+        let fixture = ExplorationLookupFixture()
+        let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
+        let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(),
+                                         overlay: overlay, screen: ScreenSession(probe: { true }))
+        var approved: [CandidateSpec] = []
+        overlay.onConfirmGitHub = { approved.append($0) }
+        session.isActive = true
+        session.presentationHeld = true
+        defer { session.end(); overlay.hide(); overlay.onConfirmGitHub = nil }
+        let frame = NuncidWindowPlacement.probeScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 900, height: 600)
+        let display = ExplorationDisplay(id: 1, frame: frame, content: frame, quartzBounds: frame)
+        let tile = ExplorationTile(display: display, bounds: frame)
+        let bounds = CGRect(x: frame.midX, y: frame.midY, width: 40, height: 18)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let directory = TrackerDirectory.shared
+        let connections = directory.connections, projects = directory.projects
+        directory.replace(connections: TrackerConnection.defaults, projects: ProjectDescriptor.presentationHints, persist: false)
+        defer { directory.replace(connections: connections, projects: projects, persist: false) }
+        var reads = Set<String>()
+        func publish(_ label: String = "Deployment PR #722", repo: String? = nil, confidence: Double = 1) {
+            var rows = [OCRContextFragment(text: label, lineIndex: 0, order: 0, confidence: confidence, contextGroup: 1),
+                        OCRContextFragment(text: "PAI-1056", lineIndex: 1, order: 1, contextGroup: 1)]
+            if let repo {
+                let path = label.hasPrefix("gh run") ? "actions/runs" : "pull"
+                rows.append(OCRContextFragment(text: "https://github.com/\(repo)/\(path)/722",
+                                               lineIndex: 6, order: 2, contextGroup: 1))
+            }
+            // Only the label belongs at this anchor. The link has its own marker elsewhere.
+            let refs = ScreenReferenceClassifier.classify(.init(fragments: rows)).filter { $0.token.fragmentIndex == 0 }
+            let fragments = [RecognizedTextFragment(text: label, confidence: Float(confidence), normalizedBounds: .zero,
+                                                    screenBounds: bounds, spans: [])]
+            session.publish(refs, phase: .complete, observation: nil, fragments: fragments, tile: tile,
+                            windows: [], captureBounds: frame, contextReads: &reads)
+        }
+        let project = "inspr-at/paimos", different = "example/app"
+        let hint = CandidateSpec.pullRequest(number: 722, repo: project)
+        let linked = CandidateSpec.pullRequest(number: 722, repo: different)
+        func compare(_ label: String, reverse: Bool, verified: Bool, score: Double, agrees: Bool) -> Bool {
+            session.jobs.removeAll()
+            session.occurrences.removeAll()
+            session.selected = nil
+            let repo = agrees ? project : different
+            let run = label.hasPrefix("gh run")
+            let expected: CandidateSpec = run ? .workflowRun(id: 722, repo: repo) : .pullRequest(number: 722, repo: repo)
+            publish(label, repo: reverse ? repo : nil, confidence: 0.9)
+            guard let prior = session.occurrences.first?.jobID else { return false }
+            if verified { session.jobs[prior]?.outcome = .matched }
+            session.selected = prior
+            session.selectedBounds = bounds
+            session.promoted = prior
+            publish(label, repo: reverse ? nil : repo, confidence: score)
+            guard let id = session.selected, let job = session.jobs[id], session.occurrences.first?.jobID == id else { return false }
+            if agrees { return id == prior && job.specs == [expected] && job.confirmation == nil }
+            return id != prior && job.specs.isEmpty && job.confirmation?.spec == expected && job.confirmation?.conflictingRepository == true
+        }
+        for label in ["Deployment PR #722", "gh pr view 722", "gh pr merge 722 --squash", "gh pr checks 722",
+                      "gh pr diff 722", "gh run view 722"] {
+            for reverse in [false, true] {
+                for verified in [false, true] {
+                    for score in [0.8, 0.9, 1.0] {
+                        for agrees in [false, true] where !compare(label, reverse: reverse, verified: verified, score: score, agrees: agrees) {
+                            return ["repository overlap: \(label), reverse \(reverse), verified \(verified), score \(score), agrees \(agrees)"]
+                        }
+                    }
+                }
+            }
+        }
+        // The same lookup may also back an independent occurrence.
+        session.jobs.removeAll()
+        session.occurrences.removeAll()
+        session.selected = nil
+        publish()
+        guard let original = session.occurrences.first else { return ["missing shared lookup"] }
+        let otherBounds = bounds.offsetBy(dx: 0, dy: 60)
+        let other = RecognizedTextFragment(text: "722", confidence: 1, normalizedBounds: .zero,
+                                           screenBounds: otherBounds, spans: [])
+        let token = NearbyToken(raw: "722", kind: .bareNumber(722), sourceOrder: 0,
+                                lineIndex: 0, characterOffset: 0, confidence: 1)
+        guard let anchor = ScanFeedbackAnchor(token: token, fragments: [other]) else { return ["missing separate anchor"] }
+        session.occurrences.append(ExplorationOccurrence(jobID: original.jobID, anchor: anchor, confidence: 1))
+        session.selected = original.jobID
+        session.selectedBounds = otherBounds
+        publish(repo: different)
+        guard session.selected == original.jobID, session.occurrences.last?.jobID == original.jobID,
+              session.occurrences.first?.jobID != original.jobID else { return ["conflict changed a separate anchor"] }
+
+        // Even a full scan must retire a disputed target and its worker.
+        session.jobs.removeAll()
+        session.occurrences = [original]
+        for index in 0..<ExplorationPolicy.maximumCandidates {
+            let id = index == 0 ? original.jobID : "other-\(index)"
+            session.jobs[id] = ExplorationJob(id: id, literal: "722", specs: [hint], contextReason: "Fixture")
+        }
+        let worker = Task<Void, Never> {}
+        session.workers[original.jobID] = worker
+        session.promoted = original.jobID
+        session.selectedBounds = bounds
+        publish(repo: different)
+        publish()
+        guard let choice = session.selected, session.jobs[choice]?.confirmation?.spec == linked,
+              session.promoted == choice, session.occurrences.count == 1, worker.isCancelled,
+              session.workers.isEmpty, session.jobs[original.jobID] == nil,
+              session.jobs.count == ExplorationPolicy.maximumCandidates else { return ["a full scan kept a disputed lookup"] }
+        session.jobs[choice] = nil
+        session.jobs[original.jobID] = ExplorationJob(id: original.jobID, literal: "722", specs: [hint], contextReason: "Fixture")
+        session.occurrences = [original, ExplorationOccurrence(jobID: original.jobID, anchor: anchor, confidence: 1)]
+        session.selected = original.jobID
+        session.selectedBounds = bounds
+        publish(repo: different)
+        publish()
+        guard session.selected == nil, session.occurrences.count == 2, session.occurrences.last?.jobID == original.jobID,
+              let withheld = session.occurrences.first, session.jobs[withheld.jobID] == nil,
+              session.jobs.count == ExplorationPolicy.maximumCandidates else { return ["a full scan reactivated a disputed marker"] }
+        session.jobs.removeAll()
+        session.occurrences.removeAll()
+        publish()
+        publish(repo: different)
+        publish()
+        session.automaticEnabled = true
+        guard let id = session.occurrences.first?.jobID else { return ["missing conflict action"] }
+        session.select(id, retry: false, near: center)
+        guard session.workers.isEmpty, let action = overlay.debugHostAction, overlay.debugOnProbeDisplay,
+              approved.isEmpty, await fixture.calls == 0 else { return ["repository conflict triggered an automatic lookup"] }
+        action()
+        action()
+        guard approved == [linked] else { return ["conflict action approved the wrong destination or ran twice"] }
+        print("Conflicting GitHub repositories required one explicit choice in both reading orders")
+        return []
+    }
+
     /// An OCR suggestion may present a target without submitting a request.
     private static func checkGitHubHost(overlay: OverlayController) async -> [String] {
         let fixture = ExplorationLookupFixture()
@@ -1961,6 +2135,7 @@ private final class ExplorationMarkerView: NSView {
         failures += await checkOwnerDispatch(overlay: overlay)
         failures += await checkLinkIsolation(overlay: overlay)
         failures += await checkGitHubHost(overlay: overlay)
+        failures += await checkRepositoryConflict(overlay: overlay)
         let fixture = ExplorationLookupFixture()
         let resolver = TicketResolver(lookupForTesting: { spec in await fixture.lookup(spec) })
         let session = ExplorationSession(ocr: ScreenOCR(), resolver: resolver, planner: TicketEvidencePlanner(), overlay: overlay,

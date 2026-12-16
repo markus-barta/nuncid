@@ -30,10 +30,12 @@ struct ClassifiedScreenReference: Hashable, Sendable {
     /// Scope came only from a nearby project key. A unique pull or run URL for
     /// this same number in the window may replace it.
     var projectInferred = false
-    /// The mention had a cropped or invalid repository of its own. A URL
-    /// elsewhere in the window must not replace that withheld scope.
+    /// Cropped, invalid, conflicting or incomplete scope. Another label
+    /// cannot safely supply a repository for this occurrence.
     var scopeWithheld = false
     var contextGroup: Int? = nil
+    /// The pictured command supplies its own repository.
+    var hasRepositoryFlag = false
 
     /// Identified target, including an unconfirmed one. Only lookupSpecs
     /// can authorize dispatch to an automatic worker.
@@ -275,7 +277,6 @@ enum ScreenReferenceClassifier {
         var result: [ClassifiedScreenReference] = []
         var explicitRepos: [WindowScope: Set<String>] = [:]
         var publicRepos: [WindowScope: Set<String>] = [:]
-        var scopedCommands = Set<Int>()
         var visibleCount = 0
         for index in candidates {
             let fragment = fragments[index]
@@ -392,7 +393,9 @@ enum ScreenReferenceClassifier {
                         reason: "Explicit gh \(command.category == .workflowRun ? "run" : "pr") \(command.verb) command",
                         projectInferred: inherited && inferred.projectOnly,
                         explicitHost: inherited ? inferred.explicitHost : command.explicitHost)
-                if !command.scope.isEmpty, result.count > position { scopedCommands.insert(position) }
+                if result.count > position, !command.scope.isEmpty || command.invalidScope {
+                    result[position].hasRepositoryFlag = true
+                }
             }
             // A known explicit issue key can contain a long number; numeric/hash
             // heuristics must not reinterpret that key. Paths/compound names still win.
@@ -499,7 +502,7 @@ enum ScreenReferenceClassifier {
             if unknownWindows || incomplete.contains(group) {
                 // Keep direct links and explicit --repo commands exactly as parsed.
                 // Never promote a host confirmation or fall back to a nearby hint.
-                if !reference.hasExplicitURL, !scopedCommands.contains(index), reference.spec != nil {
+                if !reference.hasExplicitURL, !reference.hasRepositoryFlag {
                     result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category,
                         decision: .unresolved, reason: "Incomplete window context", scopeWithheld: true, contextGroup: group)
                 }
@@ -509,7 +512,7 @@ enum ScreenReferenceClassifier {
             guard let repos = explicitRepos[key], !repos.isEmpty else { continue }
             if repos.count > 1 {
                 if let own = repository(of: reference.spec), repos.contains(own), !reference.projectInferred { continue }
-                result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .unresolved, reason: "Conflicting or invalid scope", contextGroup: group)
+                result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .unresolved, reason: "Conflicting or invalid scope", scopeWithheld: true, contextGroup: group)
                 continue
             }
             guard let repo = repos.first else { continue }
@@ -520,7 +523,7 @@ enum ScreenReferenceClassifier {
                 guard publicHost, reference.gitHubConfirmation != nil else { continue }
             } else if current != nil && !reference.projectInferred { continue }
             let decision: ScreenReferenceDecision = publicHost ? .lookup(spec) : .confirmGitHub(spec)
-            result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: decision, reason: "Unique \(reference.category == .pullRequest ? "pull request" : "workflow run") in this window", contextGroup: group)
+            result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: decision, reason: "Unique \(reference.category == .pullRequest ? "pull request" : "workflow run") in this window", contextGroup: group, hasRepositoryFlag: reference.hasRepositoryFlag)
         }
         // Numeric clutter must not consume the discovery budget before later
         // real references. Retain only as many ignored diagnostics as fit.

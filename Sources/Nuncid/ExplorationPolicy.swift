@@ -160,6 +160,78 @@ struct ExplorationScanQueue {
     }
 }
 
+/// Evidence belongs to one label in one window during this scan. Distinct
+/// labels can share a lookup job without sharing their repository history.
+struct GitHubMention {
+    private let window: Int
+    private let category: ScreenReferenceCategory
+    private let number: Int
+    private let hasFlag: Bool
+    private enum Evidence {
+        case missing, incompleteCommand, ambiguous
+        case project(CandidateSpec), repository(CandidateSpec, needsHost: Bool), review(CandidateSpec)
+    }
+    private var evidence: Evidence
+
+    init?(_ reference: ClassifiedScreenReference) {
+        guard reference.category != .issue, let group = reference.contextGroup,
+              !reference.hasExplicitURL else { return nil }
+        switch reference.token.kind {
+        case let .bareNumber(value), let .hashNumber(value): number = value
+        default: return nil
+        }
+        window = group
+        category = reference.category
+        hasFlag = reference.hasRepositoryFlag
+        if reference.scopeWithheld { evidence = hasFlag ? .incompleteCommand : .ambiguous }
+        else if let spec = reference.spec {
+            evidence = reference.projectInferred ? .project(spec) : .repository(spec, needsHost: reference.gitHubConfirmation != nil)
+        } else { evidence = .missing }
+    }
+
+    enum Change: Equatable { case ordinary, keep, confirmHost, review(CandidateSpec), withhold }
+
+    /// The caller has already checked that the boxes overlap. A successful
+    /// read proves that a number exists in a repo, not that it belongs here.
+    mutating func merge(previous: GitHubMention?) -> Change {
+        guard let old = previous, old.window == window, old.number == number else { return .ordinary }
+        // Losing the PR label on a later crop cannot undo a pending choice.
+        if category == .unknown, old.category != .unknown { return .keep }
+        guard old.category == category, category != .unknown else { return .ordinary }
+        switch (old.evidence, evidence) {
+        case (.ambiguous, _): return .keep
+        case (.missing, .incompleteCommand): return .ordinary
+        case (.incompleteCommand, .repository) where hasFlag: return .ordinary
+        case (.incompleteCommand, _): return .keep
+        case (.repository, .incompleteCommand) where old.hasFlag: return .keep
+        case (_, .incompleteCommand), (_, .ambiguous):
+            evidence = .ambiguous
+            return .withhold
+        case let (.review(target), .repository(next, _)) where target != next:
+            evidence = .ambiguous
+            return .withhold
+        case (.review, _), (_, .missing): return .keep
+        case let (.project(hint), .repository(repo, needsHost)),
+             let (.repository(repo, needsHost), .project(hint)):
+            if hint != repo {
+                evidence = .review(repo)
+                return .review(repo)
+            }
+            // A project hint cannot supply the host missing from a slug.
+            if needsHost {
+                if case .project = evidence { return .keep }
+                return .confirmHost
+            }
+            return .ordinary
+        case let (.repository(a, _), .repository(b, _)) where a != b,
+             let (.project(a), .project(b)) where a != b:
+            evidence = .ambiguous
+            return .withhold
+        default: return .ordinary
+        }
+    }
+}
+
 enum ExplorationPolicy {
     static let settleDuration: TimeInterval = 0.3
     static let maximumCandidates = 512

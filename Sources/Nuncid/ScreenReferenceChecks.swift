@@ -155,8 +155,105 @@ enum ScreenReferenceChecks {
         return failures
     }
 
+    // A tile starting inside a link must never turn its last digits
+    // into a lookup for an adjacent project. Test every leading cut.
+    private static func checkLinkCrops() -> [String] {
+        let project = OCRContextFragment(text: "PAI-1056", lineIndex: 1, order: 1, contextGroup: 1)
+        for path in ["pull", "actions/runs"] {
+            let expected: CandidateSpec = path == "pull" ? .pullRequest(number: 722, repo: "example/first")
+                : .workflowRun(id: 722, repo: "example/first")
+            for suffix in ["", "/files", "?diff=split"] {
+                for prefix in ["", "Text: ", "Open "] {
+                    let line = prefix + "https://github.com/example/first/" + path + "/722" + suffix
+                    for cut in 0...(line.count - 3 - suffix.count) {
+                        for clipped in [true, false] {
+                            let row = OCRContextFragment(text: String(line.dropFirst(cut)), lineIndex: 0,
+                                                         order: 0, contextGroup: 1, startClipped: clipped)
+                            let hits = ScreenReferenceClassifier.classify(.init(fragments: [row, project]))
+                                .filter { $0.token.fragmentIndex == 0 && !$0.lookupSpecs.isEmpty }
+                            if cut == 0, !clipped, hits.count != 1 { return ["lost an intact GitHub URL"] }
+                            if hits.contains(where: { !$0.hasExplicitURL || $0.lookupSpecs != [expected] }) {
+                                return ["a cropped GitHub link inherited a project"]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return []
+    }
+
+    private static func checkOverlappingRepositories() -> [String] {
+        let labels = ["Deployment PR #722", "gh pr view 722", "gh pr merge 722", "gh pr checks 722",
+                      "gh pr diff 722", "gh run view 722"]
+        func row(_ value: String, _ line: Int, _ group: Int = 1) -> OCRContextFragment {
+            OCRContextFragment(text: value, lineIndex: line, order: line, contextGroup: group)
+        }
+        for label in labels {
+            let run = label.hasPrefix("gh run")
+            let path = run ? "actions/runs" : "pull"
+            let target: CandidateSpec = run ? .workflowRun(id: 722, repo: "example/app") : .pullRequest(number: 722, repo: "example/app")
+            let url = "https://github.com/example/app/\(path)/722"
+            let first = row(url, 6)
+            let other = row("https://github.com/inspr-at/paimos/\(path)/722", 8)
+            func mention(_ more: [OCRContextFragment]) -> GitHubMention? {
+                let rows = [row(label, 0), row("PAI-1056", 1)] + more
+                let refs = ScreenReferenceClassifier.classify(.init(fragments: rows))
+                return refs.first(where: { $0.isVisibleCandidate && $0.token.fragmentIndex == 0 }).flatMap(GitHubMention.init)
+            }
+            guard let hint = mention([]), let wider = mention([first]) else { return ["missing repository fixture"] }
+            for (one, two) in [(hint, wider), (wider, hint)] {
+                var current = two
+                guard current.merge(previous: one) == .review(target) else { return ["repository conflict accepted"] }
+                var again = hint
+                guard again.merge(previous: current) == .keep else { return ["a hint bypassed repository review"] }
+            }
+            if label.hasPrefix("gh ") {
+                func command(_ suffix: String) -> GitHubMention? {
+                    let refs = ScreenReferenceClassifier.classify(.init(fragments: [row(label + suffix, 0)]))
+                    return refs.first(where: { $0.token.fragmentIndex == 0 }).flatMap(GitHubMention.init)
+                }
+                for host in ["github.com/", ""] {
+                    guard let flag = command(" --repo " + host + "example/app"), let partial = command(" --repo") else {
+                        return ["missing repo flag fixture"]
+                    }
+                    var complete = flag, cropped = partial
+                    guard complete.merge(previous: partial) == .ordinary,
+                          cropped.merge(previous: flag) == .keep else { return ["cropped flag displaced a complete one"] }
+                    for (one, two) in [(flag, hint), (hint, flag)] {
+                        var current = two
+                        guard current.merge(previous: one) == .review(target) else { return ["flag conflict ignored"] }
+                        let hash = ScreenReferenceClassifier.classify(.init(fragments: [row("#722", 0)]))
+                        guard var bare = hash.first.flatMap(GitHubMention.init), bare.merge(previous: current) == .keep else {
+                            return ["a bare number erased a pending repository choice"]
+                        }
+                    }
+                }
+            }
+            for rows in [[other], [row(url, 6, 2)], [row(url + "0", 6)]] {
+                guard var current = mention(rows), current.merge(previous: hint) == .ordinary else {
+                    return ["a compatible or unrelated link caused a repository conflict"]
+                }
+            }
+            let bareFlag = row("gh \(run ? "run" : "pr") view 722 --repo inspr-at/paimos", 7)
+            let refs = ScreenReferenceClassifier.classify(.init(fragments: [row(label, 0), bareFlag]))
+            guard var unconfirmed = refs.first(where: { $0.token.fragmentIndex == 0 }).flatMap(GitHubMention.init),
+                  unconfirmed.merge(previous: hint) == .confirmHost else { return ["project bypassed a missing host"] }
+            var again = hint
+            guard again.merge(previous: unconfirmed) == .keep else { return ["host choice lost on another read"] }
+            for rows in [[first, other], [first, row(String(repeating: " ", count: 2049) + url, 8)]] {
+                guard var current = mention(rows), current.merge(previous: hint) == .withhold else {
+                    return ["ambiguous or partial evidence left a project hint active"]
+                }
+                var earlier = hint
+                guard earlier.merge(previous: current) == .keep else { return ["a partial window recovered a guess"] }
+            }
+        }
+        return []
+    }
+
     static func run() -> [String] {
-        var failures = checkIncompleteWindows()
+        var failures = checkIncompleteWindows() + checkOverlappingRepositories() + checkLinkCrops()
         func check(_ condition: Bool, _ name: String) { if !condition { failures.append(name) } }
         func classify(_ text: String) -> [ClassifiedScreenReference] {
             ScreenReferenceClassifier.classify(OCRContextInput(lines: [text]))

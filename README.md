@@ -151,7 +151,7 @@ Screen discovery now has a deterministic classification stage before lookup.
 Complete PR/run command syntax, supported GitHub/Paimos URLs and explicit project
 keys take precedence. Percentages, times, dates, quantities, counters, structural
 JSON values, paths and model-name fragments do not become automatic ticket lookups.
-Issue labels use nearby text in the same window. A unique GitHub pull or workflow-run URL, or an explicit `--repo` on that number, covers every mention of that number in that window, including `gh pr view`, `checks`, `diff`, and `merge`. A nearby project name does not replace that URL, and another window never contributes a repository. Clipped
+Issue labels use nearby text in the same window. A unique GitHub pull or workflow-run URL, or an explicit `--repo` on that number, covers every mention of that number in that window, including `gh pr view`, `checks`, `diff`, and `merge`. Another window never contributes a repository. If overlapping scans of the same PR or run point to different repositories, check the suggested destination before choosing **Look up on github.com**. If the destination is unclear, paste the full GitHub link. Clipped
 crop-edge identifiers and incomplete repository names are withheld until complete context is available. At most eight targeted context rereads per viewport refresh can recover a repository that sits outside the first discovery tile. Pictured commands are never executed.
 
 A plausible reference without a unique type/repository/project remains gray and
