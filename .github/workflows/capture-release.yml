@@ -468,7 +468,8 @@ jobs:
           # Open on a long ticket, then select its shorter peer in the same window.
           # Compare action rectangles in screen pixels, including any panel movement.
           for kind, zoom in (("preset", "100"), ("custom", "100"), ("preset", "300"), ("custom", "300"),
-                             ("short-custom", "200"), ("short-detail", "200"), ("tall-preset", "300")):
+                             ("short-custom", "200"), ("short-detail", "200"), ("tall-preset", "300"),
+                             ("preset", "70"), ("compact-standard", "100"), ("compact-large", "100")):
               for browse in (False, True):
                   mode = "browse" if browse else "single"
                   pair = []
@@ -479,7 +480,9 @@ jobs:
                           flags.append("--overlay-minimum-stress-probe")
                       elif kind == "short-detail":
                           flags += ["--overlay-short-custom-probe", "--overlay-short-detail-probe"]
-                      elif kind in ("short-custom", "tall-preset"):
+                      elif kind == "preset" and zoom == "100":
+                          flags.append("--overlay-repin-probe")
+                      elif kind in ("short-custom", "tall-preset", "compact-standard", "compact-large"):
                           flags.append(f"--overlay-{kind}-probe")
                       if title == "short":
                           flags.append("--overlay-short-title-probe")

@@ -1045,6 +1045,8 @@ struct SettingsConfirmation {
             if !CommandLine.arguments.contains("--overlay-temporary-probe") {
                 overlay.pin()
             }
+            if compareTitles && CommandLine.arguments.contains("--overlay-repin-probe"),
+               !overlay.checkRepinAfterMove() { Darwin.exit(2) }
             if compareTitles && CommandLine.arguments.contains("--overlay-short-title-probe") {
                 overlay.replacePinnedResults(pair, selecting: "NUNCID-37")
             }
