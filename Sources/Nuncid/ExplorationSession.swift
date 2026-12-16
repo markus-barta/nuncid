@@ -1757,8 +1757,14 @@ private final class ExplorationMarkerView: NSView {
         }
         session.select(job.id, retry: false, near: point)
         guard let first = overlay.debugChoice, survivesPin({ overlay.debugChoice?.id == first.id }),
-              overlay.cancelTrackerChoice(), let reopen = overlay.debugReopenChoice else {
-            return ["pin or cancellation lost the screen tracker action"]
+              coordinator.toggleMenuTargetSelection() else { return ["pin lost the screen tracker action"] }
+        coordinator.escapeInspection()
+        guard coordinator.debugDetectionEnabled, let reopen = overlay.debugReopenChoice else {
+            return ["cancelling the chooser did not offer it again"]
+        }
+        coordinator.escapeInspection()
+        guard !coordinator.debugDetectionEnabled, overlay.isSticky, overlay.debugReopenChoice != nil else {
+            return ["stopping detection with Escape lost the pinned tracker action"]
         }
         session.refreshSelection()
         reopen()
@@ -1837,7 +1843,13 @@ private final class ExplorationMarkerView: NSView {
         guard let retry = overlay.debugRetry, overlay.debugVisibleStatus?.contains("scroll") != true else {
             return ["single ticket did not offer explicit retry"]
         }
-        guard survivesPin({ overlay.debugRetry != nil }) else { return ["pinning lost the screen retry action"] }
+        guard survivesPin({ overlay.debugRetry != nil }), coordinator.toggleMenuTargetSelection() else {
+            return ["pinning lost the screen retry action"]
+        }
+        coordinator.escapeInspection()
+        guard !coordinator.debugDetectionEnabled, overlay.isSticky, overlay.debugRetry != nil else {
+            return ["stopping detection with Escape lost the pinned retry action"]
+        }
         retry()
         retry()
         guard let reset = session.workers[miss.id] else { return ["explicit retry did not begin"] }
@@ -1853,7 +1865,7 @@ private final class ExplorationMarkerView: NSView {
         guard let manual = overlay.debugChoice else { return ["manual chooser missing before view change"] }
         overlay.debugSetBrowsing(true)
         guard overlay.debugChoice?.id == manual.id else { return ["view change cancelled a manual choice"] }
-        print("Single ticket kept actions across pins, dismissed stale answers and respected manual choices")
+        print("Single ticket kept actions across pins and Escape, dismissed stale answers and respected manual choices")
         return []
     }
 

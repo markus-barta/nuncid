@@ -280,6 +280,7 @@ enum LookupSourceLifecyclePolicy {
 #if DEBUG
     var debugOverlay: OverlayController { overlay }
     var debugExploration: ExplorationSession { exploration }
+    var debugDetectionEnabled: Bool { detection.enabled }
 
     init(testResolver: TicketResolver, defaults: UserDefaults, screen: ScreenSession? = nil) {
         entryDefaults = defaults
@@ -2792,7 +2793,8 @@ enum LookupSourceLifecyclePolicy {
         // verified ticket's header unless there's a draft or pending read.
         let pendingTicket = previewedNumber != nil && editTask != nil
         directGeneration += 1
-        resetEditing()
+        // Stopping detection leaves a pin usable, just like the menu command.
+        if !overlay.hasExplorationAction { resetEditing() }
         if clearOnly || pendingTicket { overlay.setInput(nil) }
         guard !clearOnly else { return }
         overlay.dismissMiss()
