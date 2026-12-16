@@ -4218,7 +4218,13 @@ private struct OverlayRootView: View {
                         let layout = OverlayMetrics.InspectionLayout(size: base, slots: slots)
                         let natural = CGSize(width: base.width, height: base.height - InspectionZoom.headerHeight)
                         for zoom in stride(from: 30, through: 110, by: 10) {
-                            let win = InspectionZoom(zoom).requestedSize(baseline: base)
+                            let factor = InspectionZoom(zoom)
+                            let raw = factor.requestedSize(baseline: base)
+                            let screen = CGRect(x: 0, y: 0, width: 4096, height: 4096)
+                            let win = factor.windowSize(baseline: base, visible: screen, preset: true, fitHeightToWidth: true)
+                            precondition(win.width == max(InspectionZoom.minimumWindow.width,
+                                                         ceil(base.width * CGFloat(zoom) / 100)))
+                            precondition(raw.height == win.height && abs(raw.width - win.width) < 0.001)
                             let available = CGSize(width: win.width, height: win.height - InspectionZoom.headerHeight)
                             let scale = InspectionZoom.contentScale(natural: natural, available: available)
                             let row = OverlayMetrics.ActionRow(preferences: p, window: win, bodyScale: scale)
@@ -4227,7 +4233,7 @@ private struct OverlayRootView: View {
                             let length = line == short ? "short" : "long"
                             let name = "\(width.rawValue)-\(size.rawValue)-\(density.rawValue)-\(length)-\(zoom)"
                             try autoreleasepool {
-                                let report = try measure(panel, name, line, p, win, layout, zoom, directory,
+                                let report = try measure(panel, name, line, p, win, raw, layout, zoom, directory,
                                     overlap: row.bottom - 2 - (available.height - 34))
                                 reports.append(report)
                             }
@@ -4241,10 +4247,10 @@ private struct OverlayRootView: View {
     }
 
     static func measure(_ panel: NSPanel, _ name: String, _ line: TicketLine, _ p: PresentationPreferences,
-                        _ win: CGSize, _ layout: OverlayMetrics.InspectionLayout, _ zoom: Int,
+                        _ win: CGSize, _ raw: CGSize, _ layout: OverlayMetrics.InspectionLayout, _ zoom: Int,
                         _ directory: URL, overlap: CGFloat) throws -> [String: Any] {
         let copy = ReferenceCopy()
-        @MainActor func render(_ mode: String) throws -> Sample {
+        @MainActor func render(_ mode: String, size: CGSize) throws -> Sample {
             let action: LookupAction?
             switch mode {
             case "active":
@@ -4257,7 +4263,7 @@ private struct OverlayRootView: View {
             let showLine = mode != "active" && mode != "busy"
             let content = OverlayContent(lines: showLine ? [line] : [], selectedIndex: 0, navigationGeneration: 0, navigationDirection: 1,
                 sticky: true, shortcutLabel: nil, statusText: showLine ? nil : "Reading", entry: nil, preferences: p,
-                constrainedSize: win, scrollModifier: .option, onClose: {}, onTogglePin: {},
+                constrainedSize: size, scrollModifier: .option, onClose: {}, onTogglePin: {},
                 onCycleResult: { _ in }, onCycleProject: { _ in }, browseResults: false,
                 guidance: mode == "guidance" ? .pullRequest : nil,
                 retry: action,
@@ -4266,9 +4272,9 @@ private struct OverlayRootView: View {
             let host = NSHostingView(rootView: content)
             host.sizingOptions = []
             panel.contentView = nil
-            panel.setContentSize(win)
+            panel.setContentSize(size)
             panel.contentView = host
-            host.frame = CGRect(origin: .zero, size: win)
+            host.frame = CGRect(origin: .zero, size: size)
             let result = Sample(panel)
             if name == "compact-small-detailed-short-30" && showLine {
                 let png = result.image.representation(using: .png, properties: [:])!
@@ -4276,14 +4282,14 @@ private struct OverlayRootView: View {
             }
             return result
         }
-        let original = try render("plain")
+        let original = try render("plain", size: win)
         var data: [String: Any] = ["name": name, "scale": original.scale, "risk": overlap,
                                    "plain": original.frames, "height": win.height]
         for mode in ["active", "busy"] {
-            data[mode] = try render(mode).frames
+            data[mode] = try render(mode, size: win).frames
         }
         for mode in ["guidance", "retry"] {
-            let sample = try render(mode)
+            let sample = try render(mode, size: win)
             data[mode] = sample.frames
             guard let box = sample.frames[mode], sample.scale == original.scale else { continue }
             let edge = mode == "guidance" ? box[1] : win.height - 34
@@ -4292,6 +4298,16 @@ private struct OverlayRootView: View {
                 loss[field] = original.loss(sample, field: field, edge: edge) + [original.rawChanges(sample, field: field)]
             }
             data[mode + "Loss"] = loss
+        }
+        if p.width == .wide && zoom == 70 {
+            // Retain the old unrounded input and its nearest integer controls.
+            // Compare the same synthetic overlay, same height and zoom.
+            var tests = [String: [CGFloat]]()
+            for (key, width) in [("raw", raw.width), ("left", win.width - 1), ("right", win.width + 1)] {
+                let sample = try render("retry", size: CGSize(width: width, height: win.height))
+                tests[key] = [width] + sample.frames["retry"]!
+            }
+            data["widthControls"] = tests
         }
         return data
     }

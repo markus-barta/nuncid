@@ -686,6 +686,22 @@ def banner_grid(mode):
                 if loss[1] > 0 or loss[6] > 0:
                     print("Banner delta", mode, state, key, name, *loss)
 
+    controls_at_wide = [r for r in records if "widthControls" in r]
+    assert len(controls_at_wide) == 18
+    for row in controls_at_wide:
+        rx, ry, rw, rh = row["retry"]["retry"]
+        width = row["guidance"]["guidance"][2]
+        print("Width actual", mode, row["name"], width, rx, ry, rw, rh)
+        assert width == 490
+        for key in ("raw", "left", "right"):
+            w, x, y, b, h = row["widthControls"][key]
+            print("Width control", mode, row["name"], key, w, x, y, b, h)
+            assert abs(y - ry) <= 0.5 and abs(h - rh) <= 0.5
+            if key == "raw":
+                assert w == 700 * (70 / 100) and w < 490 and abs(b - 80) <= 0.5
+            else:
+                assert w == (489 if key == "left" else 491)
+                assert abs(x + b/2 - w/2) <= 0.5 and abs(b - width_ref) <= 0.5
     assert max(dismiss_deltas + retry_deltas) <= 0.5
     assert len(set(all_boxes)) == 1
     assert all(r[state+"Loss"][k][1] == r[state+"Loss"][k][6] == 0 for r in records
