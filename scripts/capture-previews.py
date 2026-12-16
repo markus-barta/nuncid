@@ -597,17 +597,87 @@ def cards(zoom):
             raise SystemExit(f"Unexpected standard zoom layout at {zoom}%: {frames}")
 
 
+
+def banner_grid(mode):
+    controls = ("resultKey", "resultState", "source", "navigation", "pin", "close", "zoom")
+    worst = "compact-small-detailed-short-30"
+    with tempfile.TemporaryDirectory(prefix="banner-") as home:
+        root = Path(home)
+        flags = ["--privacy-dark-probe"] if mode == "dark" else []
+        process = subprocess.run([binary, "--overlay-layout-probe", *flags, "--banner-grid-capture-probe", root],
+                                 env={"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"},
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=115)
+        if process.returncode:
+            raise SystemExit(f"Banner measurement returned {process.returncode}")
+        records = json.loads((root / "grid.json").read_bytes())
+        for state in ("plain", "guidance", "retry"):
+            (output / f"banner-grid-{mode}-{state}.png").write_bytes((root / f"{state}.png").read_bytes())
+    risk = sum(row["risk"] > 0 for row in records)
+    print("Banner population", mode, len(records), risk, max(row["risk"] for row in records))
+    assert len({r["name"] for r in records}) == len(records) == 378 and risk == 63
+    drift = 0
+    title_edges = []
+    dismiss_deltas = []
+    retry_deltas = []
+    for row in records:
+        plain = row["plain"]
+        assert "summary" in plain and row["scale"] in (1, 2), row["name"]
+        guide = row["guidance"]
+        assert abs(guide["guidance"][1] - (row["height"] - 34)) * row["scale"] <= 0.5
+        paint = guide["guidanceFill"][1]
+        assert 0 <= paint - guide["guidance"][1] <= 6.5
+        dx, dy, dw, dh = guide["guidanceDismiss"]
+        gx, gy, gw, gh = guide["guidance"]
+        rx, ry, rw, rh = row["retry"]["retry"]
+        scale = row["scale"]
+        dismiss_deltas.append(scale * max(abs(dx - (gx + gw - 36)), abs(dy - (gy + 4)), abs(dw - 24), abs(dh - 24)))
+        retry_deltas.append(scale * max(abs(rx + rw/2 - (gx + gw/2)), abs(ry + rh/2 - (gy + 17))))
+        for state in ("guidance", "retry"):
+            shown = row[state]
+            if "summaryTitle" in shown:
+                _, top, _, h = shown["summaryTitle"]
+                title_edges.append((top + h - gy) * scale)
+            assert ("bannerDivider" in shown) == (row["risk"] <= 0), (state, row["name"])
+            assert state in shown and "summary" in shown, (state, row["name"])
+            for key in controls:
+                distance = max(abs(a - b) for a, b in zip(plain[key], shown[key])) * row["scale"]
+                drift = max(drift, distance)
+                if distance > 0.5:
+                    raise SystemExit(f"Unstable {key} {state} {row['name']} {distance}")
+            if row["name"] == worst:
+                print("Banner worst", mode, state, shown[state], shown["source"], row[state+"Loss"])
+                assert row["risk"] > 5.63
+    print("Banner worst", mode, "controls", len(dismiss_deltas), max(dismiss_deltas), max(retry_deltas),
+          "titles", len(title_edges), "intrusion", max(title_edges))
+    assert max(dismiss_deltas + retry_deltas) <= 0.5
+    print("Banner stability", mode, len(records), drift, len(controls) * 2 * len(records))
+    for state in ("guidance", "retry"):
+        for key in controls[:3]:
+            rows = {r["name"]: r[state+"Loss"][key] for r in records}
+            assert min(loss[0] for loss in rows.values()) > 0, (key, state, "no ink")
+            print("Banner pixels", mode, state, key,
+                  "touched", sum(v[1] > 0 for v in rows.values()), "lost", sum(v[2] > 0 for v in rows.values()),
+                  "strong", sum(v[3] > 0 for v in rows.values()), "max", max(v[3] for v in rows.values()),
+                  "furthest", max(v[4] - v[5] for v in rows.values()))
+            for name, loss in rows.items():
+                if loss[1] > 0:
+                    print("Banner delta", mode, state, key, name, *loss)
+
+    assert all(r[state+"Loss"][k][1] == 0 for r in records
+               for state in ("guidance", "retry") for k in controls[:3]), "residual overlap"
 def main(suite):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use the manual Capture release visuals workflow on a hosted Mac.")
     output.mkdir()
     if suite in ("settings", "all"):
         settings()
+        banner_grid("light")
     if suite in ("cards-30", "all"):
         cards("30")
+        banner_grid("dark")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 149, "cards-100": 179}
+    counts = {"settings": 103, "cards-30": 152, "cards-100": 179}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:
