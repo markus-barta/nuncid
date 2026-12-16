@@ -136,6 +136,21 @@ enum TrackerDirectoryChecks {
         check(historicalIndex.suggestion(for: "glint", current: "GLINT")?.canApplyAutomatically == true,
               "an intentional project rename lost its matching shortcut")
         print("Exact project keys survived 144 name, alias and digit collisions with both tracker orders")
+        // Only the second descriptor of the current key has this alias.
+        // Another project with an exact title still wins without that bias.
+        let secondOwnerAtEnd = ProjectDescriptor(key: "TEST", name: "Separate", aliases: ["workshop"], tracker: .pma)
+        let workshop = ProjectDescriptor(key: "SHOP", name: "Workshop", aliases: [], tracker: .ppm)
+        let exactTerms = ProjectMatcher.Index([first, workshop, secondOwnerAtEnd])
+        check(exactTerms.bestMatch(for: "workshop") == workshop &&
+              exactTerms.bestMatch(for: "workshop", current: "TEST") == secondOwnerAtEnd &&
+              exactTerms.bestMatch(for: "workshop", current: "SHOP") == workshop,
+              "an exact match lost a later owner or changed the first matching descriptor")
+        let accents = ProjectMatcher.Index([first, workshop])
+        check(accents.suggestion(for: "Büro")?.canApplyAutomatically == true &&
+              accents.suggestion(for: "BÜRO")?.canApplyAutomatically == false &&
+              accents.suggestion(for: "buro")?.canApplyAutomatically == true,
+              "an exact folded term bypassed the original Unicode confirmation rule")
+        print("Exact project terms preserved duplicate owners, catalog order and Unicode confirmation")
         let long = String(repeating: "z", count: 36) + "t"
         for query in ["", "zzzz", long] {
             let guess = terms.suggestion(for: query, current: "TEST")

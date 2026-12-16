@@ -589,6 +589,52 @@ enum ProjectMatcher {
             suggestion(for: rawQuery, current: current)?.project
         }
 
+        // An exact term beats every fuzzy score, even with current-project
+        // bias. A shared key may have a different alias on its second owner.
+        private func ranked(_ query: String, current: String?) -> (index: Int, supported: Bool)? {
+            if let first = terms.firstIndex(where: { $0.contains(query) }) {
+                if let current, projects[first].key != current,
+                   let preferred = projects.indices.suffix(from: first + 1).first(where: {
+                       projects[$0].key == current && terms[$0].contains(query)
+                   }) {
+                    return (preferred, true)
+                }
+                return (first, true)
+            }
+            let length = query.count
+            var winner: (index: Int, score: Int)?
+            var best = Int.min
+            for (index, project) in projects.enumerated() {
+                let bias = project.key == current ? 5 : 0
+                for term in terms[index] {
+                    // For a prefix or subsequence, insertion alone is
+                    // optimal: distance equals the length difference.
+                    let delta = term.count - length
+                    let ceiling = max(0, 1_000 - 93 * abs(delta))
+                    let score: Int
+                    if term.hasPrefix(query) {
+                        score = ceiling + 5_000 - delta * 10
+                    } else if delta > 0, best < ceiling + 2_000 + bias, isSubsequence(query, of: term) {
+                        score = ceiling + 2_000
+                    } else {
+                        guard best < ceiling + bias else { continue }
+                        score = ceiling == 0 ? 0 : max(0, 1_000 - damerauLevenshtein(query, term) * 85 - abs(delta) * 8)
+                    }
+                    if score + bias > best {
+                        best = score + bias
+                        winner = (index, score)
+                    }
+                }
+            }
+            guard let winner else { return nil }
+            // Current-project bias breaks ties. It must not turn a zero
+            // score or completely unrelated letters into a timed lookup.
+            let supported = winner.score > 0 && terms[winner.index].contains { term in
+                term.contains { query.contains($0) }
+            }
+            return (winner.index, supported)
+        }
+
         func suggestion(for rawQuery: String, current: String? = nil) -> Suggestion? {
             let literal = rawQuery.containsOnlyASCII ? rawQuery.uppercased() : nil
             if rawQuery.contains(where: \.isNumber) {
@@ -603,39 +649,8 @@ enum ProjectMatcher {
             // Spaces are legal while typing names. A trailing or inserted
             // space must not let a digit-stripped key outrank the real key.
             let compact = ProjectMatcher.compactKey(literal)
-            let length = query.count
-            var winner: (index: Int, score: Int)?
-            var exactIndex: Int?
-            var best = Int.min
-            for (index, project) in projects.enumerated() {
-                if exactIndex == nil, project.key == compact { exactIndex = index }
-                let bias = project.key == current ? 5 : 0
-                for term in terms[index] {
-                    let score: Int
-                    if term == query {
-                        score = 11_000
-                    } else {
-                        // For a prefix or subsequence, insertion alone is
-                        // optimal: distance equals the length difference.
-                        guard best < 6_000 + bias else { continue }
-                        let delta = term.count - length
-                        let ceiling = max(0, 1_000 - 93 * abs(delta))
-                        if term.hasPrefix(query) {
-                            score = ceiling + 5_000 - delta * 10
-                        } else if delta > 0, best < ceiling + 2_000 + bias, isSubsequence(query, of: term) {
-                            score = ceiling + 2_000
-                        } else {
-                            guard best < ceiling + bias else { continue }
-                            score = ceiling == 0 ? 0 : max(0, 1_000 - damerauLevenshtein(query, term) * 85 - abs(delta) * 8)
-                        }
-                    }
-                    if score + bias > best {
-                        best = score + bias
-                        winner = (index, score)
-                    }
-                }
-            }
-            guard let winner else { return nil }
+            let exactIndex = compact.flatMap { key in projects.firstIndex { $0.key == key } }
+            guard let winner = ranked(query, current: current) else { return nil }
             // Normalization drops digits and accents. A name, alias or TEST2
             // can otherwise outrank the literal key TEST. Show the key, but
             // wait for Return before moving a number to a different project.
@@ -654,17 +669,12 @@ enum ProjectMatcher {
             if let literal, literal == current, exactIndex == nil, ProjectDescriptor.isSelectableKey(literal) {
                 return Suggestion(project: projects[winner.index], canApplyAutomatically: false)
             }
-            // Current-project bias breaks ties. It must not turn a zero
-            // score or completely unrelated letters into a timed lookup.
-            let supported = winner.score > 0 && terms[winner.index].contains { term in
-                term.contains { query.contains($0) }
-            }
             let project = projects[winner.index]
             // Keep accented names and aliases searchable. A fuzzy Unicode
             // resemblance alone must wait for deliberate confirmation.
             let intentional = literal != nil
                 || ([project.name] + project.aliases).contains { $0.utf8.elementsEqual(rawQuery.utf8) }
-            return Suggestion(project: project, canApplyAutomatically: supported && intentional)
+            return Suggestion(project: project, canApplyAutomatically: winner.supported && intentional)
         }
     }
 
