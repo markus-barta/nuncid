@@ -835,14 +835,25 @@ struct TrackerChoice {
 /// Read its current clipping at Return, including scroll bar and VoiceOver
 /// movement. A recycled or detached row cannot authorize a lookup.
 final class TrackerSelection {
-    fileprivate weak var row: NSView?
-    fileprivate var index: Int?
+    // SwiftUI can update an outgoing marker after the incoming one.
+    // Each view reports only its own index, even on a rapid wrap back.
+    private let rows = NSMapTable<NSView, NSNumber>.weakToStrongObjects()
 
-    @MainActor func isVisible(_ highlighted: Int) -> Bool {
-        guard index == highlighted, let row, row.window != nil, !row.isHiddenOrHasHiddenAncestor,
-              row.bounds.width > 1, row.bounds.height > 1 else { return false }
-        return row.visibleRect.contains(row.bounds.insetBy(dx: 0.5, dy: 0.5))
+    @MainActor fileprivate func register(_ row: NSView, at index: Int) {
+        rows.setObject(NSNumber(value: index), forKey: row)
     }
+
+    @MainActor fileprivate func visibleRow(at index: Int) -> NSView? {
+        for case let row as NSView in rows.keyEnumerator() {
+            guard rows.object(forKey: row)?.intValue == index, row.window != nil,
+                  !row.isHiddenOrHasHiddenAncestor, row.bounds.width > 1, row.bounds.height > 1 else { continue }
+            let visible = row.visibleRect
+            if !visible.isInfinite, visible.contains(row.bounds.insetBy(dx: 0.5, dy: 0.5)) { return row }
+        }
+        return nil
+    }
+
+    @MainActor func isVisible(_ highlighted: Int) -> Bool { visibleRow(at: highlighted) != nil }
 }
 
 private struct TrackerSelectionMarker: NSViewRepresentable {
@@ -851,8 +862,7 @@ private struct TrackerSelectionMarker: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
-        selection.row = view
-        selection.index = index
+        selection.register(view, at: index)
     }
 }
 
@@ -861,6 +871,18 @@ private struct TrackerSelectionMarker: NSViewRepresentable {
 private struct TrackerChoiceView: View {
     let choice: TrackerChoice
     let compact: Bool
+
+    private struct Reveal: Equatable, PreferenceKey {
+        let index: Int
+        let requested: Bool
+        let viewport: CGSize
+
+        static var defaultValue: Reveal? { nil }
+        static func reduce(value: inout Reveal?, nextValue: () -> Reveal?) {
+            value = nextValue() ?? value
+        }
+    }
+
     private var sole: Bool { choice.options.count == 1 }
     private var previous: Tracker? {
         guard sole, choice.previousTracker != choice.options.first else { return nil }
@@ -965,11 +987,21 @@ private struct TrackerChoiceView: View {
                     }
                 }
                 .measureForCardProbe("choiceList")
-                .onChange(of: choice.highlighted) { index in
-                    if let index { reader.scrollTo(index) }
+                // Up can arrive before the list settles. Reveal for the
+                // actual viewport size, never for a change in scroll offset.
+                .background {
+                    GeometryReader { viewport in
+                        if let index = choice.highlighted, viewport.size.width > 0, viewport.size.height > 0 {
+                            let target = Reveal(index: index, requested: choice.reveal, viewport: viewport.size)
+                            Color.clear.preference(key: Reveal.self, value: target)
+                        }
+                    }
                 }
-                .onChange(of: choice.reveal) { _ in
-                    if let index = choice.highlighted { reader.scrollTo(index) }
+                .onPreferenceChange(Reveal.self) { target in
+                    // AppKit can still report visibility for the previous
+                    // frame here. Check it at Return, after layout.
+                    guard let target else { return }
+                    reader.scrollTo(target.index)
                 }
             }
         }
@@ -1338,6 +1370,7 @@ private struct OverlayContent: View {
         let compact = available.height < 172 || available.width < minimum.width
         return VStack(alignment: .leading, spacing: 8) {
             TrackerChoiceView(choice: choice, compact: compact)
+                .id(choice.id)
             if !compact {
                 Text("↑ ↓ Choose   ·   Return to look up   ·   Esc to cancel")
                     .font(.caption).settingsInstruction().padding(.horizontal, 8)
@@ -2507,6 +2540,79 @@ private struct OverlayRootView: View {
         return []
     }
 
+    func checkEarlyChoice(near point: CGPoint) async -> [String] {
+        guard windowDefaults !== UserDefaults.standard else { return ["tracker test requires isolated preferences"] }
+        zoom = InspectionZoom(30)
+        showExploration([], status: "Ready", near: point)
+        defer { hide() }
+        let prefix = String(repeating: "W", count: 63)
+        let options = [Tracker(rawValue: prefix + "W")!, .pma, Tracker(rawValue: prefix + "A")!]
+        var replies: [Tracker] = []
+        func present() -> Bool {
+            chooseTracker(for: "LONGPROJECT1-9223372036854775807", options: options, verified: false) {
+                if let tracker = $0 { replies.append(tracker) }
+            }
+        }
+        func visible(_ choice: TrackerChoice, _ index: Int) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !choice.selection.isVisible(index) && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return choice.selection.isVisible(index) && debugChoice?.highlighted == index && replies.isEmpty
+        }
+        // No layout or actor yield before Up. The view can first appear
+        // with a selection that already points outside the viewport.
+        guard debugOnProbeDisplay, present(), debugChoiceKey(126), let first = debugChoice,
+              await visible(first, 2) else { return ["early Up did not reveal the final tracker"] }
+        guard debugChoiceKey(125), await visible(first, 0) else {
+            return ["Down did not wrap to the first tracker"]
+        }
+        // A retiring row can report after the visible one, even for
+        // the same index if the user has already wrapped back to it.
+        let retired = NSView(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
+        first.selection.register(retired, at: 2)
+        guard first.selection.isVisible(0), !first.selection.isVisible(2) else {
+            return ["a late tracker marker displaced the first row"]
+        }
+        first.selection.register(retired, at: 0)
+        guard first.selection.isVisible(0) else { return ["a detached duplicate hid the selected tracker"] }
+        print("Late and duplicate tracker markers kept the visible row")
+        guard debugChoiceKey(126), cancelTrackerChoice(), present(), debugChoiceKey(125),
+              let second = debugChoice, second.id != first.id, await visible(second, 0) else {
+            return ["a replaced tracker choice did not start at its first row"]
+        }
+        guard debugChoiceKey(126), await visible(second, 2) else {
+            return ["Up did not reveal the last tracker in a replacement"]
+        }
+        guard debugReturn() else { return ["replacement did not receive Return"] }
+        guard replies == [options[2]], debugChoice == nil else {
+            return ["a replaced tracker choice answered the wrong row"]
+        }
+        print("Early Up revealed the last tracker and a replacement confirmed only its own visible row")
+        // A first layout can fit the whole list. Shrinking it after Up
+        // changes neither the chosen index nor the Return request.
+        replies.removeAll()
+        guard debugOnProbeDisplay, let screen = NuncidWindowPlacement.probeScreen ?? panel.screen else {
+            return ["missing tracker display"]
+        }
+        func resize(_ height: CGFloat) -> Bool {
+            let size = CGSize(width: 300, height: height)
+            let origin = PanelPlacement.clamped(origin: panel.frame.origin, size: size, visibleFrame: screen.visibleFrame)
+            let frame = CGRect(origin: origin, size: size)
+            guard screen.visibleFrame.contains(frame) else { return false }
+            panel.setFrame(frame, display: true)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            return debugOnProbeDisplay && panel.frame.size == size
+        }
+        guard resize(198), present(), debugChoiceKey(126), let resized = debugChoice,
+              await visible(resized, 2) else { return ["missing last tracker before resizing"] }
+        guard resize(131), await visible(resized, 2) else { return ["shrinking the list hid the last tracker"] }
+        guard resize(130), await visible(resized, 2) else { return ["one-point change clipped the last tracker"] }
+        guard cancelTrackerChoice(), replies.isEmpty else { return ["resize confirmed a tracker"] }
+        print("Tracker selection stayed fully visible through compact and one-point resizes")
+        return []
+    }
+
     func checkScrolledChoice(near point: CGPoint) async -> [String] {
         guard windowDefaults !== UserDefaults.standard else { return ["tracker test requires isolated preferences"] }
         showExploration([], status: "Ready", near: point)
@@ -2525,7 +2631,7 @@ private struct OverlayRootView: View {
             }
             return choice.selection.isVisible(0)
         }
-        guard await firstVisible(), let scroll = choice.selection.row?.enclosingScrollView,
+        guard await firstVisible(), let scroll = choice.selection.visibleRow(at: 0)?.enclosingScrollView,
               let document = scroll.documentView else { return ["missing visible first tracker or scroller"] }
         let clip = scroll.contentView
         clip.scroll(to: CGPoint(x: 0, y: document.bounds.height - clip.bounds.height))
@@ -2863,6 +2969,32 @@ private struct OverlayRootView: View {
     }
 
     func captureProbe(to url: URL) { probeImage()?.save(to: url) }
+
+    // Give the single Up event its original 250 ms budget even if launch
+    // delayed the key. Observe the actual row without requesting a scroll.
+    func captureHighlightedTracker(to url: URL) {
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        let id = debugChoice?.id
+        func ready() -> Bool {
+            guard let choice = debugChoice, choice.id == id, choice.highlighted == 2 else { return false }
+            return choice.selection.isVisible(2)
+        }
+        Task { @MainActor in
+            while !ready() && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            let revealed = ready() && ContinuousClock.now <= deadline
+            // Keep the full observation window even for an early hit.
+            // A row that disappears before capture also fails the gate.
+            if revealed { try? await Task.sleep(until: deadline, clock: .continuous) }
+            DispatchQueue.main.async { [self] in
+                let result = revealed ? (ready() ? "visible" : "lost") : "timeout"
+                try? result.write(to: url.deletingPathExtension().appendingPathExtension("reveal"),
+                                  atomically: true, encoding: .utf8)
+                captureProbe(to: url)
+            }
+        }
+    }
 
     /// Only static layout fixtures may finish early. Preserve the normal
     /// capture deadline if focus, pixels or measured frames are unsettled.

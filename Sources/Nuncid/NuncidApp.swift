@@ -1225,11 +1225,19 @@ struct SettingsConfirmation {
                 let options: [Tracker] = changed ? [.pma] : minimumStress ? [long, .pma, similar] : [.ppm, .pma]
                 overlay.chooseTracker(for: key, options: options, verified: changed || !minimumStress,
                                       previousTracker: changed ? (minimumStress ? long : .ppm) : nil) { _ in }
-                if CommandLine.arguments.contains("--overlay-choice-highlight-probe") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { _ = overlay.debugChoiceKey(126) }
-                }
             }
             probeOverlay = overlay
+            let arguments = CommandLine.arguments
+            let capture = arguments.firstIndex(of: "--overlay-capture-probe").flatMap { index in
+                arguments.indices.contains(index + 1) ? URL(fileURLWithPath: arguments[index + 1]) : nil
+            }
+            if arguments.contains("--overlay-choice-highlight-probe") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    _ = overlay.debugChoiceKey(126)
+                    if let capture { overlay.captureHighlightedTracker(to: capture) }
+                }
+                return
+            }
             if keyFlight {
                 if CommandLine.arguments.contains("--overlay-key-flight-new-results-probe") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { overlay.advanceCaptureProbe() }
@@ -1246,18 +1254,14 @@ struct SettingsConfirmation {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { overlay.retreatCaptureProbe() }
                 }
             }
-            if let index = CommandLine.arguments.firstIndex(of: "--overlay-capture-probe"),
-               CommandLine.arguments.indices.contains(index + 1) {
-                let url = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+            if let url = capture {
                 let newResultsFlight = CommandLine.arguments.contains("--overlay-key-flight-new-results-probe")
                 let settledFlight = CommandLine.arguments.contains("--overlay-key-flight-settled-probe")
                 let delay = keyFlight
                     ? (newResultsFlight ? (settledFlight ? 1.35 : 0.94) : (settledFlight ? 0.82 : (CommandLine.arguments.contains("--overlay-key-flight-reverse-probe") ? 0.43 : 0.31)))
                     : 0.4
                 let deadline = DispatchTime.now() + delay
-                let arguments = CommandLine.arguments
                 if arguments.contains("--overlay-layout-probe"), !keyFlight,
-                   !arguments.contains("--overlay-choice-highlight-probe"),
                    !arguments.contains("--overlay-copy-success-probe"),
                    !arguments.contains("--overlay-copy-failure-probe") {
                     overlay.captureStaticLayout(to: url, deadline: deadline)
