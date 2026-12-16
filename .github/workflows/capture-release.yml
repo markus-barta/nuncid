@@ -467,7 +467,8 @@ jobs:
 
           # Open on a long ticket, then select its shorter peer in the same window.
           # Compare action rectangles in screen pixels, including any panel movement.
-          for kind, zoom in (("preset", "100"), ("custom", "100"), ("preset", "300"), ("custom", "300")):
+          for kind, zoom in (("preset", "100"), ("custom", "100"), ("preset", "300"), ("custom", "300"),
+                             ("short-custom", "200"), ("short-detail", "200"), ("tall-preset", "300")):
               for browse in (False, True):
                   mode = "browse" if browse else "single"
                   pair = []
@@ -476,6 +477,10 @@ jobs:
                       flags = ["--overlay-compare-titles-probe"]
                       if kind == "custom":
                           flags.append("--overlay-minimum-stress-probe")
+                      elif kind == "short-detail":
+                          flags += ["--overlay-short-custom-probe", "--overlay-short-detail-probe"]
+                      elif kind in ("short-custom", "tall-preset"):
+                          flags.append(f"--overlay-{kind}-probe")
                       if title == "short":
                           flags.append("--overlay-short-title-probe")
                       preview(name, "--overlay-probe", "--overlay-layout-probe", "--overlay-zoom-probe",
@@ -483,6 +488,11 @@ jobs:
                       frames = json.loads((output / f"{name}.json").read_text())
                       print(f"Card frames {name} {frames}")
                       check_source(name, frames)
+                      start = frames["summaryTitle" if "summary" in frames else "resultTitle"][1]
+                      for field in ("resultKey", "resultState", "source"):
+                          _, y, _, h = frames[field]
+                          if y + h > start + 0.5:
+                              raise SystemExit(f"{field} overlaps the title in {name}")
                       left, top, width, _ = frames["panel"]
                       pixels = struct.unpack(">I", (output / f"{name}.png").read_bytes()[16:20])[0]
                       scale = pixels / width

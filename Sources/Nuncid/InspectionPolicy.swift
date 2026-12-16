@@ -9,6 +9,58 @@ struct DetectionMode: Equatable {
     func keepsWindow(pinned: Bool) -> Bool { enabled || pinned }
 }
 
+/// Keep the bottom-left pair readable by older versions. A Single ticket
+/// preset may change height while a lookup completes, so its top travels
+/// with the pair only when the user explicitly positions that window.
+struct PinnedPlacement {
+    let display: String
+    let scale: CGFloat
+    let bottom: CGPoint
+    private(set) var top: CGFloat?
+
+    init(display: String, scale: CGFloat, frame: CGRect, anchorTop: Bool) {
+        self.display = display
+        self.scale = scale
+        bottom = frame.origin
+        top = anchorTop ? frame.maxY : nil
+    }
+
+    init?(defaults: UserDefaults, display: String, scale: CGFloat, anchorTop: Bool) {
+        guard let pair = defaults.string(forKey: "pinnedOrigin.\(display)") else { return nil }
+        let fields = pair.split(separator: ",", omittingEmptySubsequences: false)
+        guard fields.count == 2, let x = Double(fields[0]), let y = Double(fields[1]),
+              x.isFinite, y.isFinite else { return nil }
+        self.display = display
+        self.scale = scale
+        bottom = CGPoint(x: x, y: y)
+        if anchorTop, let saved = defaults.dictionary(forKey: "pinnedTop.\(display)"),
+           saved["origin"] as? String == pair, saved["scale"] as? Double == Double(scale),
+           let value = saved["top"] as? Double, value.isFinite, value > y {
+            top = CGFloat(value)
+        }
+    }
+
+    func save(to defaults: UserDefaults) {
+        let pair = "\(bottom.x),\(bottom.y)"
+        defaults.set(pair, forKey: "pinnedOrigin.\(display)")
+        let key = "pinnedTop.\(display)"
+        if let top {
+            defaults.set(["origin": pair, "scale": Double(scale), "top": Double(top)] as [String: Any], forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    mutating func origin(size: CGSize, visible: CGRect, firstResult: Bool) -> CGPoint {
+        let point = CGPoint(x: bottom.x, y: top.map { $0 - size.height } ?? bottom.y)
+        let clamped = PanelPlacement.clamped(origin: point, size: size, visibleFrame: visible)
+        // A legacy pin has no height. Restore the first result at the old
+        // bottom and hold its top in memory, without migrating on read.
+        if top == nil, firstResult { top = clamped.y + size.height }
+        return clamped
+    }
+}
+
 struct InspectionZoom: Equatable {
     static let key = "inspectionZoomPercent"
     static let minimum = 30
