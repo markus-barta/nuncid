@@ -1664,10 +1664,32 @@ enum LookupSourceLifecyclePolicy {
                 let before = await reads.sent
                 coordinator.cycleProject(1)
                 await coordinator.editTask?.value
-                let expected = before + [.issue(tracker: origin.tracker, key: "MISSING-\(number)")]
-                guard overlay.missedIssue?.project == miss.key, overlay.missedIssue?.number == number,
-                      PinnedTicketContext.load(defaults: defaults) == saved, await reads.sent == expected else {
-                    return ["missing project detour did not preserve the pin"]
+                let request = CandidateSpec.issue(tracker: origin.tracker, key: "MISSING-\(number)")
+                let expected = before + [request]
+                // Observe the card and panel together after the edit task, before
+                // yielding to the reader. These flags describe the check, not reply time.
+                let missed = overlay.missedIssue
+                let storedPin = PinnedTicketContext.load(defaults: defaults)
+                let visible = overlay.isVisible
+                let focused = overlay.isActive
+                let choosing = overlay.isChoosingTracker
+                let sent = await reads.sent
+                guard missed?.project == miss.key, missed?.number == number, storedPin == saved, sent == expected else {
+                    // Report every mismatch, without logging ticket keys or tracker names.
+                    let detail = [
+                        "miss present \(missed != nil)",
+                        "project matched \(missed?.project == miss.key)",
+                        "number matched \(missed?.number == number)",
+                        "pin preserved \(storedPin == saved)",
+                        "reads matched \(sent == expected)",
+                        "prior reads intact \(sent.starts(with: before))",
+                        "new reads \(sent.count - before.count)",
+                        "expected request seen \(sent.dropFirst(before.count).contains(request))",
+                        "visible \(visible)",
+                        "focused \(focused)",
+                        "pending choice \(choosing)"
+                    ].joined(separator: ", ")
+                    return ["missing project detour \(number) failed (\(detail))"]
                 }
                 if typing { coordinator.handleInput(.letters("sand")); coordinator.handleInput(.submit) }
                 else { coordinator.cycleProject(-1) }
