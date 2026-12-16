@@ -167,6 +167,7 @@ enum OverlayMetrics {
         let height: CGFloat
         let inset: CGFloat
         let top: CGFloat
+        let headingBottom: CGFloat
         let bottom: CGFloat
         let bodyInset: CGFloat
         let titleOffset: CGFloat
@@ -189,7 +190,8 @@ enum OverlayMetrics {
             top = custom ? (density == .compact ? 12 : 15) : inset
             let half = max(height * scale / 2, 9.5)
             let middle = (top + height / 2) * scale
-            bottom = middle + half + 2
+            headingBottom = middle + half
+            bottom = headingBottom + 2
             // Use some lower padding above the title when the body shrinks.
             // If that is still too tight, retain the heading in the summary.
             bodyInset = min(outerPadding, max(0, (middle - half - 1) / bodyScale))
@@ -203,6 +205,14 @@ enum OverlayMetrics {
     // Summary text stays at its display size even when the heading scales.
     // Retry matches the guidance banner's 24 pt control and 10 pt padding.
     static let bannerHeight: CGFloat = 34
+
+    // At minimum zoom the heading can extend into the banner padding.
+    // Keep the controls stationary and start the paint below the heading.
+    static func bannerInset(height: CGFloat, row: ActionRow?) -> CGFloat {
+        guard let row else { return 0 }
+        return min(6, max(0, ceil(row.headingBottom - (height - bannerHeight))))
+    }
+
     static let summaryTitleSize: CGFloat = 12
     private static let summaryLineHeight = lineHeight(for: .systemFont(ofSize: summaryTitleSize, weight: .semibold))
 
@@ -489,6 +499,13 @@ struct StatusPill: View {
             Image(systemName: symbol).font(.system(size: 10)).foregroundStyle(ink)
                 .fixedSize().help(name).accessibilityLabel(name)
         }
+#if DEBUG
+        .background {
+            if CardLayoutProbe.enabled && contrast == .increased {
+                CardLayoutProbe(name: "increasedStatus").allowsHitTesting(false)
+            }
+        }
+#endif
     }
 }
 
@@ -656,6 +673,8 @@ private struct TicketTitleLabel: View {
 #if DEBUG
 private struct CardLayoutProbe: NSViewRepresentable {
     static let enabled = CommandLine.arguments.contains("--overlay-layout-probe")
+    static let increasedContrast = enabled && CommandLine.arguments.contains("--overlay-capture-probe")
+        && CommandLine.arguments.contains("--overlay-contrast-probe")
     let name: String
 
     final class Marker: NSView {
@@ -1212,6 +1231,20 @@ private struct LookupAction {
     func review() { perform?(id, .review) }
 }
 
+private extension View {
+    // At minimum zoom the status capsule can reach six points into the
+    // footer. Use the same slot for Retry on every ticket, even while busy.
+    @ViewBuilder func lookupFooter(for kind: LookupAction.Kind) -> some View {
+        let button = measureForCardProbe("retry").frame(maxWidth: .infinity)
+        if case .retry = kind {
+            button.padding(.bottom, 1)
+                .frame(height: OverlayMetrics.bannerHeight, alignment: .bottom)
+        } else {
+            button.frame(height: OverlayMetrics.bannerHeight)
+        }
+    }
+}
+
 /// Lookup targets are ASCII. Break the literal address at character
 /// boundaries without inserting a hyphen or eliding part of the name.
 struct LookupAddress {
@@ -1403,7 +1436,7 @@ private struct OverlayContent: View {
 
     private func lookupChoice(_ action: LookupAction) -> some View {
         let scale = max(1, bodyScale)
-        let height = (constrainedSize.height - InspectionZoom.headerHeight - 34) / scale
+        let height = (constrainedSize.height - InspectionZoom.headerHeight - OverlayMetrics.bannerHeight) / scale
         let width = constrainedSize.width / scale - 24
         let address = LookupAddress(action.destination, width: width, preferCallout: action.confirmation == nil)
         let inline = action.choosesTracker || address.fits(height: height)
@@ -1439,15 +1472,23 @@ private struct OverlayContent: View {
             .id(action.id).id(inline)
             .help("\(label) · \(action.target)")
             .accessibilityLabel("\(label) · \(action.target)")
-            .measureForCardProbe("retry")
-            .frame(maxWidth: .infinity)
-            .frame(height: OverlayMetrics.bannerHeight)
+            .lookupFooter(for: action.kind)
             .overlay(alignment: .top) { Divider() }
         }
     }
 
+    private var bannerInset: CGFloat {
+        guard selectedLine != nil else { return 0 }
+        return OverlayMetrics.bannerInset(height: constrainedSize.height - InspectionZoom.headerHeight, row: actionRow)
+    }
+
+    @ViewBuilder private func bannerDivider(inset: CGFloat) -> some View {
+        if inset == 0 { Divider().measureForCardProbe("bannerDivider") }
+    }
+
     @ViewBuilder private var guidanceBanner: some View {
         if let guidance {
+            let inset = bannerInset
             HStack(spacing: 8) {
                 Text(guidance == .project && retry?.choosesTracker == true
                      ? "Press Esc, then click Choose tracker." : guidance.rawValue)
@@ -1457,14 +1498,20 @@ private struct OverlayContent: View {
                     Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
+                .measureForCardProbe("guidanceDismiss")
                 .accessibilityLabel("Dismiss guidance")
                 .help("Dismiss (Esc)")
             }
             .padding(.horizontal, 12).padding(.vertical, 4)
             .padding(.bottom, 2)
             .measureForCardProbe("guidance")
-            .background(Color(nsColor: .windowBackgroundColor))
-            .overlay(alignment: .top) { Divider() }
+            .background {
+                Color(nsColor: .windowBackgroundColor)
+                    .measureForCardProbe("guidanceFill")
+                    .padding(.top, inset)
+                    .contentShape(Rectangle())
+            }
+            .overlay(alignment: .top) { bannerDivider(inset: inset) }
         } else if let retry, retry.pending {
             Button(action: retry.submit) {
                 Label(retry.kind.label, systemImage: retry.kind.image).frame(minHeight: 18)
@@ -1472,10 +1519,8 @@ private struct OverlayContent: View {
             .disabled(true)
             .help(retry.description)
             .accessibilityLabel(retry.description)
-            .measureForCardProbe("retry")
-            .frame(maxWidth: .infinity)
-            .frame(height: OverlayMetrics.bannerHeight)
-            .overlay(alignment: .top) { Divider() }
+            .lookupFooter(for: retry.kind)
+            .overlay(alignment: .top) { bannerDivider(inset: bannerInset) }
         }
     }
 
@@ -2081,6 +2126,13 @@ private struct OverlayRootView: View {
             )
             .environment(\.referenceCopy, state.visibleStatus == nil && state.guidance == nil && state.retry == nil
                 ? state.referenceCopy : nil)
+#if DEBUG
+            // Setting the AppKit appearance alone does not change SwiftUI's
+            // read-only contrast environment on a hosted Mac.
+            .transformEnvironment(\._colorSchemeContrast) { value in
+                if CardLayoutProbe.increasedContrast { value = .increased }
+            }
+#endif
             }
         }
     }

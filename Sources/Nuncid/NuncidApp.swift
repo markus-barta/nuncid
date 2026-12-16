@@ -1068,7 +1068,12 @@ struct SettingsConfirmation {
                 overlay.replacePinnedResults(pair, selecting: "NUNCID-37")
             }
             if CommandLine.arguments.contains("--overlay-layout-probe") {
-                NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--overlay-layout-dark-probe") ? .darkAqua : .aqua)
+                let dark = CommandLine.arguments.contains("--overlay-layout-dark-probe")
+                if CommandLine.arguments.contains("--overlay-contrast-probe") {
+                    NSApp.appearance = NSAppearance(named: dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua)
+                } else {
+                    NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                }
                 if CommandLine.arguments.contains("--overlay-empty-probe") {
                     overlay.replacePinnedResults([], status: "Ready")
                 } else if let index = CommandLine.arguments.firstIndex(of: "--overlay-status-probe"),
