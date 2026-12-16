@@ -1143,7 +1143,8 @@ private struct LookupAction {
             switch self {
             case .chooseTracker: return "No tracker selected"
             case let .retry(problem): return problem?.heading ?? "No verified match"
-            case let .confirmHost(choice): return "\(choice.reference) · No host specified"
+            case let .confirmHost(choice):
+                return choice.inferredRepository ? "\(choice.reference) · Check repository" : "\(choice.reference) · No host specified"
             }
         }
 
@@ -1180,7 +1181,9 @@ private struct LookupAction {
     var reviewRequest: SettingsConfirmation {
         if let choice = confirmation {
             return SettingsConfirmation(title: "Look up \(choice.reference) on github.com?",
-                message: "No host was specified. Check the full destination before continuing.",
+                message: choice.inferredRepository
+                    ? "Check the repository and number before continuing."
+                    : "No host was specified. Check the full destination before continuing.",
                 action: kind.label, destructive: false)
         }
         return SettingsConfirmation(title: "Retry this lookup?",

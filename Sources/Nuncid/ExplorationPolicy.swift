@@ -160,6 +160,66 @@ struct ExplorationScanQueue {
     }
 }
 
+/// Evidence belongs to one label in one window during this scan. Distinct
+/// labels can share a lookup job without sharing their repository history.
+struct GitHubMention {
+    private let window: Int
+    private let category: ScreenReferenceCategory
+    private let number: Int
+    private enum Evidence {
+        case missing, partial(CandidateSpec?), ambiguous
+        case project(CandidateSpec), repository(CandidateSpec)
+    }
+    private var evidence: Evidence
+
+    init?(_ reference: ClassifiedScreenReference) {
+        guard reference.category != .issue, let group = reference.contextGroup,
+              !reference.hasExplicitURL else { return nil }
+        switch reference.token.kind {
+        case let .bareNumber(value), let .hashNumber(value): number = value
+        default: return nil
+        }
+        window = group
+        category = reference.category
+        if reference.withheldScope == .conflict { evidence = .ambiguous }
+        else if reference.scopeWithheld { evidence = .partial(nil) }
+        else if let spec = reference.spec {
+            evidence = reference.projectInferred ? .project(spec) : .repository(spec)
+        } else { evidence = .missing }
+    }
+
+    enum Change: Equatable { case ordinary, keep, preferRepository, withhold }
+
+    /// The caller has already checked that the boxes overlap. A stronger
+    /// suggestion replaces a hint even at lower confidence. Neither can
+    /// authorize a lookup. Conflicting repositories retire the suggestion.
+    mutating func merge(previous: GitHubMention?) -> Change {
+        guard let old = previous, old.window == window, old.number == number else { return .ordinary }
+        if category == .unknown, old.category != .unknown { return .keep }
+        guard old.category == category, category != .unknown else { return .ordinary }
+        switch (old.evidence, evidence) {
+        case (.ambiguous, _): return .keep
+        case (_, .ambiguous): return .withhold
+        case (.repository, .partial), (.partial, .partial), (_, .missing),
+             (.repository, .project): return .keep
+        case let (.project(hint), .partial), let (.partial(nil), .project(hint)):
+            evidence = .partial(hint)
+            return .withhold
+        case let (.partial(prior?), .project(hint)):
+            if prior == hint { return .keep }
+            evidence = .ambiguous
+            return .withhold
+        case (.missing, .partial): return .withhold
+        case (.project, .repository): return .preferRepository
+        case let (.repository(a), .repository(b)) where a != b,
+             let (.project(a), .project(b)) where a != b:
+            evidence = .ambiguous
+            return .withhold
+        default: return .ordinary
+        }
+    }
+}
+
 enum ExplorationPolicy {
     static let settleDuration: TimeInterval = 0.3
     static let maximumCandidates = 512

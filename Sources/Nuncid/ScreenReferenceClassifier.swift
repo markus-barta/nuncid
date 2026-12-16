@@ -30,10 +30,14 @@ struct ClassifiedScreenReference: Hashable, Sendable {
     /// Scope came only from a nearby project key. A unique pull or run URL for
     /// this same number in the window may replace it.
     var projectInferred = false
-    /// The mention had a cropped or invalid repository of its own. A URL
-    /// elsewhere in the window must not replace that withheld scope.
-    var scopeWithheld = false
+    /// Cropped, invalid, conflicting or incomplete scope. Another label
+    /// cannot safely supply a repository for this occurrence.
+    enum WithheldScope { case partial, missingFlagValue, conflict }
+    var withheldScope: WithheldScope? = nil
+    var scopeWithheld: Bool { withheldScope != nil }
     var contextGroup: Int? = nil
+    /// The pictured command supplies its own repository.
+    var hasRepositoryFlag = false
 
     /// Identified target, including an unconfirmed one. Only lookupSpecs
     /// can authorize dispatch to an automatic worker.
@@ -98,9 +102,17 @@ enum ScreenReferenceClassifier {
     private static let issueURL = regex(#"((?i:https?)://[^\s?#]+?)/(?:(?i:issues)|(?i:p)/([A-Za-z][A-Za-z0-9]{1,11}))/([A-Za-z][A-Za-z0-9]{1,11})-([0-9]+)(?:/)?"#)
     private static let label = regex(#"(?i)(?<![\w-])(?:release-)?(PR|pull[ -]+request|ticket|issue)\s*(?:number\s*|no\.?\s*|[:#]\s*)?([0-9]+)(?![\w]|\.[0-9])"#)
     private static let words = regex(#"'[^']*'|"[^"]*"|[;&|\n]|[^\s;&|]+"#)
+    // Keep an attached quoted argument together, including spaces and pipes
+    // inside jq filters. Paste retains its original, stricter grammar.
+    private static let screenWords = regex(#"[-—–−]+(?:\w+=|[qtR])(?:'[^']*'|"[^"]*")|"# + words.pattern)
     private static let inheritedLabel = regex(#"(?i)(?:\bgh\s+pr\s+(?:view|checks|diff|merge)|\bgh\s+run\s+view|\bPR|\bpull[ -]+request|\bticket|\bissue)\s*[:#]?\s*$"#)
     private static let pullRequestCommands: Set<String> = ["view", "checks", "diff", "merge"]
     private static let runCommands: Set<String> = ["view"]
+    private static let switches: Set<String> = [
+        "--web", "-w", "--comments", "-c", "--log", "--log-failed", "--verbose", "--exit-status",
+        "--squash", "--rebase", "--merge", "--auto", "--admin", "--delete-branch"
+    ]
+    private static let valuedOptions: Set<String> = ["--json", "--jq", "-q", "--template", "-t", "--attempt"]
     private static let startsNumber = regex(#"^\s*#?[0-9]+\b"#)
     private static let repoFlag = regex(#"(?<!\S)(?:(?:--|[—–−]-?)repo(?:=|\s+)|-R\s*)([^\s;&|]+)"#)
     // Detect a hint even when truncation hides the entire repository or
@@ -148,6 +160,8 @@ enum ScreenReferenceClassifier {
         let scope: [String]
         let explicitHost: Bool
         let invalidScope: Bool
+        let foreignHost: Bool
+        let missingRepository: Bool
         let span: NSRange
     }
 
@@ -274,12 +288,11 @@ enum ScreenReferenceClassifier {
         let tokens = Dictionary(grouping: TokenParser.parse(bounded), by: \.fragmentIndex)
         var result: [ClassifiedScreenReference] = []
         var explicitRepos: [WindowScope: Set<String>] = [:]
-        var publicRepos: [WindowScope: Set<String>] = [:]
-        var scopedCommands = Set<Int>()
         var visibleCount = 0
         for index in candidates {
             let fragment = fragments[index]
-            lazy var neighbors = contextNeighbors(of: index, in: fragments)
+            lazy var context = contextNeighbors(of: index, in: fragments)
+            lazy var neighbors = context.lines
             // A split `PR | 42` or wrapped `gh run view / 123` may inherit only
             // an attached terminal cue, never arbitrary nearby PR language.
             var prefix = ""
@@ -311,7 +324,7 @@ enum ScreenReferenceClassifier {
                     confidence: fragment.confidence, region: fragment.region)
             }
             func append(_ range: NSRange, kind: NearbyToken.Kind, category: ScreenReferenceCategory,
-                        decision: ScreenReferenceDecision, reason: String, hasExplicitURL: Bool = false, projectInferred: Bool = false, scopeWithheld: Bool = false) {
+                        decision: ScreenReferenceDecision, reason: String, hasExplicitURL: Bool = false, projectInferred: Bool = false, withheldScope: ClassifiedScreenReference.WithheldScope? = nil) {
                 guard !covered.contains(where: { NSIntersectionRange($0, range).length > 0 }),
                       let found = token(range, kind: kind) else { return }
                 covered.append(range)
@@ -321,13 +334,12 @@ enum ScreenReferenceClassifier {
                     guard visibleCount < maximumReferences else { return }
                     visibleCount += 1
                 }
-                result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason, hasExplicitURL: hasExplicitURL, projectInferred: projectInferred, scopeWithheld: scopeWithheld, contextGroup: fragment.contextGroup))
+                result.append(ClassifiedScreenReference(token: found, category: category, decision: decision, reason: reason, hasExplicitURL: hasExplicitURL, projectInferred: projectInferred, withheldScope: withheldScope, contextGroup: fragment.contextGroup))
             }
-            func remember(_ category: ScreenReferenceCategory, _ number: Int, _ repo: String, explicitHost: Bool) {
+            func remember(_ category: ScreenReferenceCategory, _ number: Int, _ repo: String) {
                 guard let group = fragment.contextGroup, number > 0 else { return }
                 let key = WindowScope(group: group, category: category, number: number)
                 explicitRepos[key, default: []].insert(repo)
-                if explicitHost { publicRepos[key, default: []].insert(repo) }
             }
             func resolve(_ range: NSRange, category: ScreenReferenceCategory, number: Int, scopes: [String], invalid: Bool, reason: String, projectInferred: Bool = false, hasExplicitURL: Bool = false, explicitHost: Bool = false) {
                 let unique = Set(scopes)
@@ -343,16 +355,16 @@ enum ScreenReferenceClassifier {
                 } else { spec = nil }
                 let decision: ScreenReferenceDecision
                 if let spec {
-                    // Built-in project mappings name github.com. A bare repository
-                    // flag or slug alone does not establish a GitHub host.
-                    decision = category == .issue || hasExplicitURL || projectInferred || explicitHost
+                    // Only the link surrounding this number can authorize a
+                    // screen PR/run read. Keep intentional input independent.
+                    decision = category == .issue || hasExplicitURL || (pasted && (projectInferred || explicitHost))
                         ? .lookup(spec) : .confirmGitHub(spec)
                 } else { decision = number <= 0 ? .ignore : .unresolved }
                 append(range, kind: .bareNumber(number), category: category,
                        decision: decision,
                        reason: spec == nil ? (invalid || unique.count > 1 ? "Conflicting or invalid scope" : "\(category == .issue ? "Project" : "Repository") needed") : reason,
                        hasExplicitURL: hasExplicitURL, projectInferred: spec != nil && projectInferred,
-                       scopeWithheld: spec == nil && (invalid || unique.count > 1) && (category == .pullRequest || category == .workflowRun))
+                       withheldScope: category == .issue ? nil : unique.count > 1 ? .conflict : invalid ? .partial : nil)
             }
 
             for match in issueURL.matches(in: text, range: fullRange(text)) {
@@ -375,24 +387,53 @@ enum ScreenReferenceClassifier {
                 guard let number = Int(ns.substring(with: numberRange)) else { continue }
                 let repo = repository(ns.substring(with: match.range(at: 1)), pasted: pasted)
                 let category: ScreenReferenceCategory = ns.substring(with: match.range(at: 2)).lowercased() == "pull" ? .pullRequest : .workflowRun
-                if let repo { remember(category, number, repo, explicitHost: true) }
+                if let repo { remember(category, number, repo) }
                 resolve(numberRange, category: category, number: number, scopes: repo.map { [$0] } ?? [], invalid: repo == nil, reason: "Explicit GitHub reference URL", hasExplicitURL: true)
             }
             lazy var inferred = repositoryScopes(in: neighbors, keys: keys)
             for command in commandValues {
                 guard let number = Int(command.number.text) else { continue }
                 let inherited = command.scope.isEmpty && !command.invalidScope
-                if !command.invalidScope {
-                    for repo in Set(command.scope) { remember(command.category, number, repo, explicitHost: command.explicitHost) }
+                // A row below may be command output. Only a value next
+                // to the flag on the same row can complete a bare --repo.
+                // This can veto a host, never supply a destination.
+                var foreignHost = command.foreignHost
+                var missingRepository = command.missingRepository
+                if NSMaxRange(command.span) == ns.length, let next = context.next {
+                    let tail = neighbors[next].text
+                    if missingRepository, context.sameRow, !fragment.endClipped, !neighbors[next].startClipped,
+                       let value = tail.split(maxSplits: 1, whereSeparator: \.isWhitespace).first {
+                        foreignHost = foreignHost || namesForeignHost(unquote(String(value)))
+                    }
+                    if let first = tail.first(where: { !$0.isWhitespace }), "-—–−".contains(first) {
+                        let edge = neighbors[next].endClipped ? (tail as NSString).length : nil
+                        let warning = continuationWarning(commandWords(tail), from: 0, clippedEdge: edge)
+                        foreignHost = foreignHost || warning == .conflict
+                        missingRepository = missingRepository || warning == .missingFlagValue
+                    }
+                }
+                // A second, contradictory flag also rules out lending the
+                // first flag to another mention in the same window.
+                let invalid = foreignHost || missingRepository || command.invalidScope
+                if !invalid {
+                    for repo in Set(command.scope) { remember(command.category, number, repo) }
                 }
                 let position = result.count
                 resolve(command.number.range, category: command.category, number: number,
                         scopes: inherited ? inferred.scopes : command.scope,
-                        invalid: command.invalidScope || (command.scope.isEmpty && inferred.invalid),
+                        invalid: invalid || (command.scope.isEmpty && inferred.invalid),
                         reason: "Explicit gh \(command.category == .workflowRun ? "run" : "pr") \(command.verb) command",
                         projectInferred: inherited && inferred.projectOnly,
                         explicitHost: inherited ? inferred.explicitHost : command.explicitHost)
-                if !command.scope.isEmpty, result.count > position { scopedCommands.insert(position) }
+                if result.count > position {
+                    result[position].hasRepositoryFlag = !command.scope.isEmpty
+                    // A complete foreign host contradicts a public destination,
+                    // even if the command's tail disappeared in another tile.
+                    if foreignHost { result[position].withheldScope = .conflict }
+                    else if missingRepository, result[position].withheldScope == .partial {
+                        result[position].withheldScope = .missingFlagValue
+                    }
+                }
             }
             // A known explicit issue key can contain a long number; numeric/hash
             // heuristics must not reinterpret that key. Paths/compound names still win.
@@ -499,9 +540,9 @@ enum ScreenReferenceClassifier {
             if unknownWindows || incomplete.contains(group) {
                 // Keep direct links and explicit --repo commands exactly as parsed.
                 // Never promote a host confirmation or fall back to a nearby hint.
-                if !reference.hasExplicitURL, !scopedCommands.contains(index), reference.spec != nil {
+                if !reference.hasExplicitURL, !reference.hasRepositoryFlag {
                     result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category,
-                        decision: .unresolved, reason: "Incomplete window context", scopeWithheld: true, contextGroup: group)
+                        decision: .unresolved, reason: "Incomplete window context", withheldScope: .partial, contextGroup: group)
                 }
                 continue
             }
@@ -509,18 +550,16 @@ enum ScreenReferenceClassifier {
             guard let repos = explicitRepos[key], !repos.isEmpty else { continue }
             if repos.count > 1 {
                 if let own = repository(of: reference.spec), repos.contains(own), !reference.projectInferred { continue }
-                result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .unresolved, reason: "Conflicting or invalid scope", contextGroup: group)
+                result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .unresolved, reason: "Conflicting or invalid scope", withheldScope: .conflict, contextGroup: group)
                 continue
             }
             guard let repo = repos.first else { continue }
             let spec: CandidateSpec = reference.category == .workflowRun ? .workflowRun(id: number, repo: repo) : .pullRequest(number: number, repo: repo)
             let current = repository(of: reference.spec)
-            let publicHost = publicRepos[key]?.contains(repo) == true
-            if current == repo {
-                guard publicHost, reference.gitHubConfirmation != nil else { continue }
-            } else if current != nil && !reference.projectInferred { continue }
-            let decision: ScreenReferenceDecision = publicHost ? .lookup(spec) : .confirmGitHub(spec)
-            result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: decision, reason: "Unique \(reference.category == .pullRequest ? "pull request" : "workflow run") in this window", contextGroup: group)
+            // The neighboring link or flag may suggest a destination.
+            // It cannot authorize this label, even when both targets agree.
+            guard current == nil || reference.projectInferred else { continue }
+            result[index] = ClassifiedScreenReference(token: reference.token, category: reference.category, decision: .confirmGitHub(spec), reason: "Unique \(reference.category == .pullRequest ? "pull request" : "workflow run") in this window", contextGroup: group, hasRepositoryFlag: reference.hasRepositoryFlag)
         }
         // Numeric clutter must not consume the discovery budget before later
         // real references. Retain only as many ignored diagnostics as fit.
@@ -539,10 +578,56 @@ enum ScreenReferenceClassifier {
         return (rest.hasPrefix("R") ? "-" : "--") + rest
     }
 
+    private static func commandWords(_ text: String, strict: Bool = false) -> [Word] {
+        let ns = text as NSString
+        let expression = strict ? words : screenWords
+        return expression.matches(in: text, range: fullRange(text)).map { Word(text: ns.substring(with: $0.range), range: $0.range) }
+    }
+
+    /// Consume exactly one known option and its argument, even when Vision
+    /// put the options in a separate box. An empty repository needs a choice.
+    private static func option(_ parts: [Word], at i: Int, strict: Bool = false) -> (repository: String?, next: Int)? {
+        guard let first = parts[i].text.first, "-—–−".contains(first) else { return nil }
+        let word = normalizedFlag(parts[i].text)
+        if switches.contains(word) { return (nil, i + 1) }
+        let repo = word == "--repo" || word == "-R"
+        if repo || valuedOptions.contains(word) {
+            guard i + 1 < parts.count, ![";", "|", "&", "\n"].contains(parts[i + 1].text) else {
+                if repo { return ("", i + 1) }
+                return strict ? nil : (nil, i + 1)
+            }
+            return (repo ? unquote(parts[i + 1].text) : nil, i + 2)
+        }
+        if word.hasPrefix("-R") { return (unquote(String(word.dropFirst(2))), i + 1) }
+        if !strict, ["-q'", "-q\"", "-t'", "-t\""].contains(where: { word.hasPrefix($0) }) { return (nil, i + 1) }
+        guard let separator = word.firstIndex(of: "=") else { return nil }
+        let name = String(word[..<separator])
+        if name == "--repo" { return (unquote(String(word[word.index(after: separator)...])), i + 1) }
+        // Preserve the narrower paste grammar.
+        if strict && !["--json", "--jq", "--attempt"].contains(name) { return nil }
+        return valuedOptions.contains(name) ? (nil, i + 1) : nil
+    }
+
+    /// A continuation can veto a suggestion, never authorize a lookup.
+    /// Stop at prose, a bullet, another command or a command separator.
+    private static func continuationWarning(_ parts: [Word], from start: Int,
+                                            clippedEdge: Int?) -> ClassifiedScreenReference.WithheldScope? {
+        var i = start
+        var missing = false
+        while i < parts.count, let flag = option(parts, at: i) {
+            i = flag.next
+            guard let value = flag.repository else { continue }
+            if namesForeignHost(value) { return .conflict }
+            // Even a valid owner/repo may be the prefix of a different path.
+            if NSMaxRange(parts[i - 1].range) == clippedEdge || repositoryFlag(value, pasted: false) == nil { missing = true }
+        }
+        return missing ? .missingFlagValue : nil
+    }
+
     private static func commands(in text: String, startClipped: Bool, endClipped: Bool, strict: Bool = false) -> [Command] {
         guard text.contains("gh") else { return [] }
         let ns = text as NSString
-        let parts = words.matches(in: text, range: fullRange(text)).map { Word(text: ns.substring(with: $0.range), range: $0.range) }
+        let parts = commandWords(text, strict: strict)
         var result: [Command] = []
         for start in parts.indices where parts[start].text == "gh" {
             if startClipped, parts[start].range.location == 0 { continue }
@@ -550,25 +635,23 @@ enum ScreenReferenceClassifier {
             var repos: [String] = []
             var invalid = false
             var explicitHost = false
-            func takeRepo() -> Bool {
-                guard i < parts.count else { return false }
-                let word = normalizedFlag(parts[i].text)
-                var raw: String?
-                if word == "--repo" || word == "-R" {
-                    i += 1
-                    if i < parts.count { raw = parts[i].text } else { invalid = true }
-                } else if word.hasPrefix("--repo=") { raw = String(word.dropFirst(7)) }
-                else if word.hasPrefix("-R"), word.count > 2 { raw = String(word.dropFirst(2)) }
-                else { return false }
-                if i < parts.count, endClipped, NSMaxRange(parts[i].range) == ns.length { invalid = true }
-                if let raw, let flag = repositoryFlag(unquote(raw), pasted: strict) {
+            var foreignHost = false
+            var missingRepository = false
+            func takeRepo(_ value: String) {
+                let clipped = endClipped && NSMaxRange(parts[i - 1].range) == ns.length
+                if !clipped, let flag = repositoryFlag(value, pasted: strict) {
                     repos.append(flag.repo)
                     explicitHost = explicitHost || flag.explicitHost
-                } else { invalid = true }
-                i += 1
-                return true
+                } else {
+                    invalid = true
+                    if namesForeignHost(value) { foreignHost = true }
+                    else { missingRepository = true }
+                }
             }
-            while takeRepo() {}
+            while i < parts.count, let flag = option(parts, at: i, strict: strict), let repo = flag.repository {
+                i = flag.next
+                takeRepo(repo)
+            }
             guard i + 1 < parts.count else { continue }
             let family = parts[i].text
             let verb = commandVerb(parts[i + 1].text)
@@ -580,23 +663,28 @@ enum ScreenReferenceClassifier {
             var ids: [Word] = []
             var unsupported = false
             while i < parts.count, ![";", "|", "&", "\n"].contains(parts[i].text) {
-                if takeRepo() { continue }
-                let word = normalizedFlag(parts[i].text)
-                if ["--json", "--jq", "-q", "--template", "-t", "--attempt"].contains(word) {
-                    if strict && i + 1 >= parts.count { unsupported = true }
-                    i += 2; continue
+                if let flag = option(parts, at: i, strict: strict) {
+                    i = flag.next
+                    if let repo = flag.repository { takeRepo(repo) }
+                    continue
                 }
-                if word.hasPrefix("--json=") || word.hasPrefix("--jq=") || word.hasPrefix("--attempt=") { i += 1; continue }
-                if ["--web", "-w", "--comments", "-c", "--log", "--log-failed", "--verbose", "--exit-status", "--squash", "--rebase", "--merge", "--auto", "--admin", "--delete-branch"].contains(word) { i += 1; continue }
-                if word.hasPrefix("-") { unsupported = true; i += 1; continue }
+                let word = parts[i].text
+                if let first = word.first, "-—–−".contains(first) { unsupported = true; i += 1; continue }
                 if !word.isEmpty, word.allSatisfy({ $0.isASCII && $0.isNumber }) { ids.append(parts[i]) }
                 else if strict { unsupported = true }
                 i += 1
             }
             let end = i < parts.count ? parts[i].range.location : ns.length
             if ids.count == 1, !unsupported {
+                if !strict, i + 1 < parts.count, parts[i].text == "\n" {
+                    let warning = continuationWarning(parts, from: i + 1, clippedEdge: endClipped ? ns.length : nil)
+                    foreignHost = foreignHost || warning == .conflict
+                    missingRepository = missingRepository || warning == .missingFlagValue
+                    invalid = invalid || warning != nil
+                }
                 if endClipped, NSMaxRange(ids[0].range) == ns.length { invalid = true }
                 result.append(Command(category: category, verb: verb, number: ids[0], scope: repos, explicitHost: explicitHost, invalidScope: invalid,
+                    foreignHost: foreignHost, missingRepository: missingRepository,
                     span: NSRange(location: parts[start].range.location, length: end - parts[start].range.location)))
             }
         }
@@ -660,8 +748,8 @@ enum ScreenReferenceClassifier {
                 }
             }
             for match in repoFlag.matches(in: line, range: fullRange(line)) {
-                guard complete(match.range) else { result.invalid = true; continue }
                 let raw = unquote(ns.substring(with: match.range(at: 1)))
+                guard complete(match.range) else { result.invalid = true; continue }
                 if let flag = repositoryFlag(raw, pasted: false) {
                     result.addRepository(flag.repo, explicitHost: flag.explicitHost)
                 } else { result.invalid = true }
@@ -698,6 +786,19 @@ enum ScreenReferenceClassifier {
             }
         }
         return result
+    }
+
+    private static func namesForeignHost(_ value: String) -> Bool {
+        let start = value.range(of: "://")?.upperBound ?? value.startIndex
+        // An edge crop can remove the closing quote. Only ignore the
+        // opening quote for the veto, never to validate a destination.
+        let path = value[start...].drop(while: { $0 == "\"" || $0 == "'" })
+        guard let slash = path.firstIndex(of: "/") else { return false }
+        let host = path[..<slash]
+        guard !host.isEmpty, host != ".", host != "..", host.lowercased() != "github.com" else { return false }
+        // A two-part slug alone has no host. Dots cannot occur in an
+        // owner, and a third path component makes the host explicit.
+        return host.contains(".") || path[path.index(after: slash)...].contains("/")
     }
 
     private static func repositoryFlag(_ raw: String, pasted: Bool) -> (repo: String, explicitHost: Bool)? {
@@ -814,9 +915,10 @@ enum ScreenReferenceClassifier {
         }
     }
 
-    private static func contextNeighbors(of index: Int, in fragments: [OCRContextFragment]) -> [OCRContextFragment] {
+    private static func contextNeighbors(of index: Int, in fragments: [OCRContextFragment]) -> (lines: [OCRContextFragment], next: Int?, sameRow: Bool) {
         let target = fragments[index]
         var sameRow: [OCRContextFragment] = []
+        var preceding = 0
         var above: (OCRContextFragment, Double)?
         var below: (OCRContextFragment, Double)?
         for (otherIndex, other) in fragments.enumerated() where otherIndex != index && other.contextGroup == target.contextGroup {
@@ -833,7 +935,11 @@ enum ScreenReferenceClassifier {
             guard vertical <= h * 2.2 else { continue }
             let charWidth = max(a.width / Double(max(1, target.text.count)), b.width / Double(max(1, other.text.count)))
             let horizontal = max(0, max(a.x, b.x) - min(a.x + a.width, b.x + b.width))
-            if vertical <= h * 0.4, horizontal <= min(0.04, charWidth * 3) { sameRow.append(other); continue }
+            if vertical <= h * 0.4, horizontal <= min(0.04, charWidth * 3) {
+                if b.x <= a.x { preceding += 1 }
+                sameRow.append(other)
+                continue
+            }
             let overlap = min(a.x + a.width, b.x + b.width) - max(a.x, b.x)
             guard vertical > h * 0.4,
                   abs(a.x - b.x) <= min(0.05, charWidth * 4),
@@ -841,7 +947,12 @@ enum ScreenReferenceClassifier {
             if b.y > a.y, above == nil || vertical < above!.1 { above = (other, vertical) }
             if b.y < a.y, below == nil || vertical < below!.1 { below = (other, vertical) }
         }
-        return sameRow.sorted { ($0.region?.x ?? 0) < ($1.region?.x ?? 0) } + [above?.0, below?.0].compactMap { $0 }
+        // Reuse the row decision above even when the glyph heights differ.
+        // Only the closest following box may continue a command.
+        sameRow.sort { ($0.region?.x ?? 0) < ($1.region?.x ?? 0) }
+        let lines = sameRow + [above?.0, below?.0].compactMap { $0 }
+        let right = preceding < sameRow.count ? preceding : nil
+        return (lines, right ?? (below == nil ? nil : lines.count - 1), right != nil)
     }
 
     private static func isBefore(_ other: OCRContextFragment, _ target: OCRContextFragment) -> Bool {

@@ -1116,7 +1116,9 @@ struct SettingsConfirmation {
                                 + String(repeating: "m", count: 49) + "42" + String(repeating: "m", count: 49))
                         default: spec = .pullRequest(number: 123456789, repo: "example/sample-project")
                         }
-                        overlay.showGitHubConfirmation(GitHubHostConfirmation(spec)!)
+                        var choice = GitHubHostConfirmation(spec)!
+                        choice.inferredRepository = CommandLine.arguments.contains("--inferred-repository-probe")
+                        overlay.showGitHubConfirmation(choice)
                     } else if ["retry", "retry-wrap", "retry-long"].contains(state) || problem != nil {
                         overlay.offerRetry(target, problem: problem) {}
                     } else if state == "retrying" {

@@ -148,23 +148,22 @@ The app’s **Version History** explains each release in concise, positive human
 ### Context-aware discovery
 
 Screen discovery now has a deterministic classification stage before lookup.
-Complete PR/run command syntax, supported GitHub/Paimos URLs and explicit project
-keys take precedence. Percentages, times, dates, quantities, counters, structural
-JSON values, paths and model-name fragments do not become automatic ticket lookups.
-Issue labels use nearby text in the same window. A unique GitHub pull or workflow-run URL, or an explicit `--repo` on that number, covers every mention of that number in that window, including `gh pr view`, `checks`, `diff`, and `merge`. A nearby project name does not replace that URL, and another window never contributes a repository. Clipped
-crop-edge identifiers and incomplete repository names are withheld until complete context is available. At most eight targeted context rereads per viewport refresh can recover a repository that sits outside the first discovery tile. Pictured commands are never executed.
+Nuncid checks complete GitHub pull request and workflow run links directly.
+For a PR or run number beside a command, project name, or another link, it
+shows **Check repository** when it can suggest a destination. Even a pictured
+`--repo github.com/owner/repo` needs your confirmation. Check the repository
+and number before choosing **Look up on github.com**. **Review Target…** shows
+long addresses in full. Your choice applies only to the displayed reference.
+For a repository on another host, leave the card unconfirmed and use that
+host directly. Nuncid never executes commands it sees.
 
-A plausible reference without a unique type/repository/project remains gray and
-unresolved. Nuncid keeps the original scope even on retry. Add nearby context or paste a complete typed reference.
-Intentional pinned number entry remains separate and keeps its explicit project.
-
-GitHub lookups use github.com. A full GitHub link, a host-qualified repository flag
-or a built-in project mapping supplies that destination. If a command or label gives
-only an owner and repository, Nuncid waits for you to choose **Look up on github.com**
-unless a matching GitHub link establishes the host. Check the full destination on
-the card. If the address is too long to fit, **Review Target…** shows it in full
-before you decide. This choice applies to the displayed reference only. For a repository on another host, leave the card
-unconfirmed and use that host directly.
+Issue labels can use nearby project keys in the same window. Percentages, times,
+dates, quantities, counters, structural JSON values, paths and model-name
+fragments do not become automatic ticket lookups. Nuncid withholds clipped
+identifiers and incomplete repository names. It can reread up to eight areas
+per viewport refresh to recover missing context. If a reference stays gray,
+paste a complete link or enter a ticket key. Retrying keeps the original
+destination. A number entered by hand keeps the project you selected.
 
 GitHub Actions runs have their own identities and read-only summary adapter.
 `gh run view <id> --repo github.com/<validated-repository> --json <fixed-summary-fields>`.
@@ -172,8 +171,9 @@ The preview includes title/workflow, status/conclusion, branch/commit, timing an
 link. Nuncid never executes pictured commands or downloads logs or artifacts.
 Paste one reference at a time. A Paimos link uses only the tracker configured
 for that address, including its aliases. Unrecognized or mixed links stop with
-a message. GitHub PR and run links and scoped `gh` commands use the same
-classification rules as screen references.
+a message. When you paste a supported GitHub link or a complete `gh` command
+with a `github.com/owner/repo` flag, Nuncid looks it up directly. For a pasted
+command with only `owner/repo`, confirm the host first.
 You can paste a GitHub **Files changed** link, including a link to a single
 commit in a pull request. The card shows the pull request. Nuncid skips the
 commit hash and does not verify which commits belong to the pull request.
@@ -197,9 +197,9 @@ Automatic discovery no longer uses global project history to turn unrelated numb
 - Add additional local `paimos` profile names in Trackers. Existing local authentication is preferred; credentials stay in the CLI’s Keychain, and the local profile determines its API server. Each instance can have several HTTPS browser endpoints: add or remove endpoints and choose **Make Primary** without replacing the instance. The first endpoint opens the canonical ticket at `<primary>/p/<PROJECT>/<KEY>`; every endpoint recognizes both AEON and legacy `/issues/<KEY>` links on screen. A shared endpoint on two instances is ambiguous and triggers no lookup. Before removing a browser link, Nuncid shows which address will open tickets afterward and asks you to confirm. Removing the last link keeps local project discovery and ticket reads available.
 - New installs use the AEON endpoints for PPM and PMA, with their legacy hosts retained as recognition aliases. Upgrades migrate only the exact old default URLs once; custom URLs and an empty browser configuration remain as saved. Browser endpoints require HTTPS without credentials, query or fragment.
 - Move the popup by dragging the detection label or empty space in its top header. Pin, close, navigation and zoom controls remain clickable.
-- Explicit GitHub pull-request URLs route directly to their repository, and one unique URL covers the other mentions of that pull request in the same window. Nuncid checks the returned repository and number before showing a match. After a repository transfer or rename, use the current URL.
+- Explicit GitHub pull-request URLs route directly to their repository and can suggest the repository for nearby mentions of the same number. Nuncid checks the returned repository and number before showing a match. After a repository transfer or rename, use the current URL.
 - Bare numbers need attached reference evidence and a unique local scope; ordinary numbers receive no marker and no lookup.
-- For GitHub lookups, Nuncid identifies one repository from a known project, a repository reference, a `github.com` URL, or an explicit `--repo` or `-R` option. An arbitrary file path cannot supply a repository.
+- For PR and run suggestions, Nuncid identifies one repository from a known project, a repository reference, a `github.com` URL, or an explicit `--repo` or `-R` option. An arbitrary file path cannot supply a repository.
 - Nuncid remembers the project and number of the last verified ticket you viewed, including by hovering. When you open **Look Up a Ticket…**, an empty card shows which saved project a number will use. Typing just a number can start that lookup after a short pause. With no saved project, including just after **Forget Titles & Context**, Nuncid asks for one first. Choose a project or enter a full key. If the project has no known owner or its tracker has changed, confirm a tracker before sending the number. For tickets saved by an older version, Nuncid may ask once after upgrading. On a fresh manual card, the result arrows and wheel stay inactive after the first match. Your next draft or pending lookup stays intact. You can still switch projects when they’re available. After a miss, the card keeps the attempted key temporarily so you can correct the number or try another project. If the next number would go to a different tracker, Nuncid asks you to confirm. Closing the card leaves your last confirmed selection intact.
 - If Nuncid can’t find `paimos` or `gh`, the card names the missing command. **Lookup timed out** means the local command exceeded its deadline. **Reply too large** means Nuncid discarded the entire response. Neither tells you whether the ticket exists. After any failed manual lookup, choose **Retry** to check the same tracker and key or the same GitHub repository and pull request or run immediately. If a long name won’t fit, choose **Review Target…** to see it in full, then **Retry** or **Cancel**. Retry skips only that destination’s cached miss. Typing a new key, leaving the failed result or changing trackers retires the button.
 
