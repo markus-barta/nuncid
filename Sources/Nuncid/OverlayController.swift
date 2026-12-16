@@ -887,6 +887,7 @@ private struct TrackerChoiceView: View {
     let compact: Bool
 
     private struct Reveal: Equatable, PreferenceKey {
+        let choiceID: UUID
         let index: Int
         let requested: Bool
         let viewport: CGSize
@@ -938,9 +939,63 @@ private struct TrackerChoiceView: View {
         return choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?"
     }
 
-    private var columns: [GridItem] {
+    private var optionLayout: AnyLayout {
         let pair = compact && choice.options.count == 2 && choice.options.allSatisfy { $0.rawValue.count <= 12 }
-        return Array(repeating: GridItem(.flexible(), spacing: 4), count: pair ? 2 : 1)
+        return pair ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 4))
+    }
+
+    // A lazy grid can lack the destination row when an early Up wraps
+    // to the last option. Lay out the rows before asking to reveal one.
+    private func options(in viewport: CGSize) -> some View {
+        optionLayout {
+            ForEach(choice.options.indices, id: \.self) { index in
+                let tracker = choice.options[index]
+                let active = choice.highlighted == index
+                Button {
+                    choice.answer(choice.id, tracker)
+                } label: {
+                    HStack(spacing: compact ? 5 : 8) {
+                        if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
+                        Text(verbatim: label(for: tracker))
+                            .font(.system(size: compact ? 11 : 13, weight: .medium, design: .monospaced))
+                            .multilineTextAlignment(.leading).fixedSize()
+                            .measureForCardProbe(active ? "selectedTrackerName" : "trackerName\(index)")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, compact ? 7 : 10).frame(minHeight: compact ? 30 : 34)
+                    .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .background {
+                    if active {
+                        selectionMarker(index, in: viewport)
+                    }
+                }
+                .measureForCardProbe("option\(index)")
+                .id(index)
+            }
+        }
+    }
+
+    private func selectionMarker(_ index: Int, in viewport: CGSize) -> some View {
+        TrackerSelectionMarker(selection: choice.selection, index: index)
+            .background {
+                GeometryReader { row in
+                    if row.size.width > 0, row.size.height > 0, viewport.width > 0, viewport.height > 0 {
+                        // Do not observe offsets. Scrolling a selection out of view
+                        // must not pull it back until the next keyboard request.
+                        let target = Reveal(choiceID: choice.id, index: index,
+                                            requested: choice.reveal, viewport: viewport)
+                        Color.clear.preference(key: Reveal.self, value: target)
+                    }
+                }
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 
     var body: some View {
@@ -963,59 +1018,15 @@ private struct TrackerChoiceView: View {
             if !compact {
                 Text(explanation).font(.callout).settingsInstruction()
             }
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 4) {
-                        ForEach(choice.options.indices, id: \.self) { index in
-                            let tracker = choice.options[index]
-                            let active = choice.highlighted == index
-                            Button {
-                                choice.answer(choice.id, tracker)
-                            } label: {
-                                HStack(spacing: compact ? 5 : 8) {
-                                    if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
-                                    Text(verbatim: label(for: tracker))
-                                        .font(.system(size: compact ? 11 : 13, weight: .medium, design: .monospaced))
-                                        .multilineTextAlignment(.leading).fixedSize()
-                                        .measureForCardProbe(active ? "selectedTrackerName" : "trackerName\(index)")
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, compact ? 7 : 10).frame(minHeight: compact ? 30 : 34)
-                                .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
-                                            in: RoundedRectangle(cornerRadius: 7))
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
-                            .accessibilityAddTraits(active ? .isSelected : [])
-                            .background {
-                                if active {
-                                    TrackerSelectionMarker(selection: choice.selection, index: index)
-                                        .allowsHitTesting(false).accessibilityHidden(true)
-                                }
-                            }
-                            .measureForCardProbe("option\(index)")
-                            .id(index)
+            GeometryReader { viewport in
+                ScrollViewReader { reader in
+                    ScrollView { options(in: viewport.size) }
+                        .measureForCardProbe("choiceList")
+                        .onPreferenceChange(Reveal.self) { target in
+                            guard let target, target.choiceID == choice.id,
+                                  target.index == choice.highlighted, target.requested == choice.reveal else { return }
+                            reader.scrollTo(target.index)
                         }
-                    }
-                }
-                .measureForCardProbe("choiceList")
-                // Up can arrive before the list settles. Reveal for the
-                // actual viewport size, never for a change in scroll offset.
-                .background {
-                    GeometryReader { viewport in
-                        if let index = choice.highlighted, viewport.size.width > 0, viewport.size.height > 0 {
-                            let target = Reveal(index: index, requested: choice.reveal, viewport: viewport.size)
-                            Color.clear.preference(key: Reveal.self, value: target)
-                        }
-                    }
-                }
-                .onPreferenceChange(Reveal.self) { target in
-                    // AppKit can still report visibility for the previous
-                    // frame here. Check it at Return, after layout.
-                    guard let target else { return }
-                    reader.scrollTo(target.index)
                 }
             }
         }
