@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+## [261216115458.0.0] - 2026-12-16
+
+- Find likely ticket keys faster in dense text. Nuncid skips distant rows before comparing their characters (NUNCID-320).
+- Keep project suggestions in profile order when one tracker cannot refresh. Tied matches and the arrow keys stay in the same order (NUNCID-309).
+- Use the available width on short Single ticket cards. At high zoom, remove unused height when a display limits the width. Keep controls steady as titles wrap (NUNCID-318, NUNCID-319).
+- If every lookup for a screen reference confirms that the same local command is missing, show its name and how to retry. Partial results keep the usual message (NUNCID-311).
+
+## [261216091922.0.0] - 2026-12-16
+
+- Focus on one ticket with its key, source, status and title. Single ticket hides neighboring IDs and scores and turns off wheel navigation. Choose Browse in Settings → Pinned Card to bring them back. Upgrades keep Browse if you customized your wheel modifier or neighbor count (NUNCID-313).
+- Point anywhere on a long ticket key, even at the last digit. Text under the pointer takes priority over the margin of a nearby result (NUNCID-314).
+- Keep exact project keys ahead of longer matches. If a project disappears, adding a space to its key still requires Return before switching projects. Check the workspace before looking up a saved ticket when its old project name now points elsewhere (NUNCID-306, NUNCID-307, NUNCID-317).
+- Skip repeated marker updates when nothing has moved and find exact matches faster in large project lists (NUNCID-297, NUNCID-308).
+- Drag a small card by its header without catching a control (NUNCID-296).
+- If saved tracker settings are unreadable, keep those trackers off until you repair the settings. Improve test diagnostics for a saved ticket after a missed lookup (NUNCID-301, NUNCID-305).
+
+## [261215201122.0.0] - 2026-12-15
+
+- When a project changes hands, pinned cards now ask before looking up a saved ticket in a different workspace. Older pins may need one confirmation after updating (NUNCID-293, NUNCID-298).
+- Browse different matches for the same key and keep the selected workspace when results refresh. With one manual result, the wheel and result arrows leave your draft or pending request alone (NUNCID-281, NUNCID-295).
+- After you erase the last digit, one Escape stops detection and keeps the pin. A modified Delete key no longer submits a shortened number. Retired shortcuts no longer act on queued presses (NUNCID-269, NUNCID-287, NUNCID-291).
+- Open the menu from the keyboard. Improve contrast for status labels, ticket keys and drafts. Keep the source link easier to click on small cards (NUNCID-271, NUNCID-274, NUNCID-276, NUNCID-277).
+- Paste a GitHub pull request review link to look up its pull request. Keep the Appearance example and copy feedback from opening a link (NUNCID-280, NUNCID-283, NUNCID-290).
+- Place markers on the right occurrence of a number, skip covered text and discard screen samples when the display changes or the desktop locks. Keep live inspection windows private in debug builds (NUNCID-268, NUNCID-270, NUNCID-273, NUNCID-289).
+- Apply changes to the parallel lookup limit as slots become available and load up to three project lists at once. Ignore queued developer update timers after disabling or replacing them (NUNCID-275, NUNCID-278, NUNCID-279).
+- Reduce work when scanning dense screens, switching projects or grouping results. Reuse the full-resolution app icon to shrink the download (NUNCID-272, NUNCID-282, NUNCID-285, NUNCID-286, NUNCID-294).
+
 ## [261215160013.0.0] - 2026-12-15
 
 - Fix a privacy risk in releases 42 through 45. A custom GitHub CLI host or enterprise-only sign-in could route github.com lookups to another host. Nuncid now targets github.com and asks for confirmation when the host is unclear (NUNCID-230, NUNCID-243).

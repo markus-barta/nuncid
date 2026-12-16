@@ -46,7 +46,7 @@ enum ScreenReferenceChecks {
 
     private static func checkCapturedWindows() -> [String] {
         let frame = CGRect(x: -600, y: 0, width: 600, height: 300)
-        let plan = CapturePlan(rect: frame, displayBounds: frame, screenFrame: frame)
+        let plan = CapturePlan(displayID: 1, rect: frame, displayBounds: frame, screenFrame: frame)
         func row(_ id: Int, _ rect: CGRect, own: Bool = true) -> [String: Any] {
             [kCGWindowNumber as String: id, kCGWindowBounds as String: rect.dictionaryRepresentation,
              kCGWindowOwnerPID as String: own ? ProcessInfo.processInfo.processIdentifier : pid_t(-1)]
@@ -118,8 +118,45 @@ enum ScreenReferenceChecks {
         return []
     }
 
-    static func run() -> [String] {
+    private static func checkIncompleteWindows() -> [String] {
         var failures: [String] = []
+        func row(_ text: String, _ index: Int, group: Int = 1) -> OCRContextFragment {
+            OCRContextFragment(text: text, lineIndex: index * 2, order: index, contextGroup: group)
+        }
+        let url = row("https://github.com/example/project/pull/42", 1)
+        let second = "https://github.com/example/other/pull/42"
+        let target = CandidateSpec.pullRequest(number: 42, repo: "example/project")
+        let start = [row("gh pr view 42", 0), url]
+        func check(_ input: [OCRContextFragment], inherits: Bool, _ name: String) {
+            let hits = ScreenReferenceClassifier.classify(.init(fragments: input)).filter(\.isVisibleCandidate)
+            guard hits.count >= 2, hits.count <= 512,
+                  hits[0].token.fragmentIndex == 0, hits[0].decision == (inherits ? .lookup(target) : .unresolved),
+                  hits[1].hasExplicitURL, hits[1].lookupSpecs == [target] else { failures.append(name); return }
+        }
+        let full = start + (2..<256).map { row("notes", $0, group: 2) }
+        check(full, inherits: true, "lost complete 256th row")
+        check(full + [row(second, 256)], inherits: false, "inherited past the fragment limit")
+        check(full + [row(second, 256, group: 2)], inherits: true, "another window truncated this one")
+        let dense = start + (2..<172).map { row("NUNCID-1 NUNCID-2 NUNCID-3", $0, group: 2) }
+        check(dense, inherits: true, "lost complete 512th reference")
+        check(dense + [row(second, 172)], inherits: false, "inherited past the reference limit")
+        check(dense + [row(second, 172, group: 2)], inherits: true, "another window exhausted this one")
+
+        let long = row(String(repeating: " ", count: 2048) + second, 4)
+        check(start + [long], inherits: false, "inherited despite an overlong row")
+        let run = "https://github.com/example/project/actions/runs/42"
+        let runTarget = CandidateSpec.workflowRun(id: 42, repo: "example/project")
+        let commands = [row("gh run view 42", 0), row(run, 1),
+                        row("gh run view 42 --repo example/project", 2), long]
+        let hits = ScreenReferenceClassifier.classify(.init(fragments: commands)).filter(\.isVisibleCandidate)
+        if hits.map(\.decision) != [.unresolved, .lookup(runTarget), .confirmGitHub(runTarget)] {
+            failures.append("a partial window changed a direct URL or confirmed a run host")
+        }
+        return failures
+    }
+
+    static func run() -> [String] {
+        var failures = checkIncompleteWindows()
         func check(_ condition: Bool, _ name: String) { if !condition { failures.append(name) } }
         func classify(_ text: String) -> [ClassifiedScreenReference] {
             ScreenReferenceClassifier.classify(OCRContextInput(lines: [text]))
@@ -270,6 +307,20 @@ enum ScreenReferenceChecks {
         let run = ScreenReferenceClassifier.Paste.github(.workflowRun(id: 8, repo: "example/project"))
         check(paste("gh pr view 7 -Rgithub.com/example/project") == pastedPull && paste("https://github.com/example/project/pull/7/files") == pastedPull,
               "pasted PR command and link")
+        let review = "https://github.com/example/project/pull/7/"
+        let hash = String(repeating: "abcDEF0123", count: 4)
+        for tab in ["changes", "commits"] {
+            let path = review + tab
+            for suffix in ["", "/", "?w=1", "/\(hash)", "/\(hash)/#diff-123", "/\(hash)?w=1#r248"] {
+                check(paste(path + suffix) == pastedPull, "review link did not identify only its pull request")
+            }
+            for invalid in [hash + "0", String(hash.dropLast()), hash + ".." + hash, "x" + hash.dropFirst(),
+                            "%61" + hash.dropFirst(), "/" + hash, hash + "/more", hash + ".", hash + "/..",
+                            hash + "?next=" + review, hash + " PR 8"] {
+                if case .rejected = paste(path + "/" + invalid) { continue }
+                failures.append("a malformed or ambiguous review link supplied a pull request")
+            }
+        }
         check(paste("gh run view 8 --repo github.com/example/project --attempt 2") == run
             && paste("https://github.com/example/project/actions/runs/8/job/123") == run, "pasted run command and link")
         for bad in ["0", "#0", "SAMPLE-0", "SAMPLE-1 SAMPLE-2", "#2 3", "7.0.2", "issue_id: 7",
@@ -449,6 +500,19 @@ enum ScreenReferenceChecks {
         let far = fragment("--repo example/project", 1, 0.7, 0.66, 0.25)
         check(ScreenReferenceClassifier.classify(.init(fragments: [target, near])).compactMap(\.spec) == [.pullRequest(number: 42, repo: "example/project")], "same-block adjacent scope")
         check(ScreenReferenceClassifier.classify(.init(fragments: [target, far])).compactMap(\.spec).isEmpty, "no context across gutter")
+        // A bare repository flag at the boundary still needs host confirmation.
+        let rowHeight = 0.125
+        let limit = 2.2 * rowHeight
+        for distance in [limit.nextDown, limit, limit.nextUp] {
+            let label = OCRContextFragment(text: "PR42", lineIndex: 0, order: 0,
+                region: .init(x: 0.1, y: 0, width: 0.1, height: rowHeight))
+            let scope = OCRContextFragment(text: "--repo example/project", lineIndex: 1, order: 1,
+                region: .init(x: 0.1, y: distance, width: 0.3, height: rowHeight))
+            let refs = ScreenReferenceClassifier.classify(.init(fragments: [label, scope]))
+            let expected: [CandidateSpec] = distance <= limit ? [.pullRequest(number: 42, repo: "example/project")] : []
+            check(refs.compactMap(\.gitHubConfirmation) == expected && refs.flatMap(\.lookupSpecs).isEmpty,
+                  "repository context respects the last eligible row and host confirmation")
+        }
         let otherWindow = fragment("--repo example/project", 1, 0.1, 0.66, 0.3, group: 2)
         check(ScreenReferenceClassifier.classify(.init(fragments: [target, otherWindow])).compactMap(\.spec).isEmpty, "no context across windows")
         let split = [fragment("PR", 0, 0.1, 0.6, 0.025), fragment("42", 1, 0.13, 0.6, 0.025), fragment("--repo example/project", 2, 0.16, 0.6, 0.3)]

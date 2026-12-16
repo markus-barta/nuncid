@@ -23,8 +23,30 @@ import SwiftUI
     static func resourceURL(named name: String, extension ext: String) -> URL? {
         resourceBundles.lazy.compactMap { $0.url(forResource: name, withExtension: ext) }.first
     }
-    static var appIcon: NSImage {
-        image(named: "nuncid-app-icon-1024") ?? NSApp.applicationIconImage
+    // Share one decoded image across active views without extending its lifetime.
+    private static weak var currentArtwork: NSImage?
+    static var appArtwork: NSImage? {
+        if let currentArtwork { return currentArtwork }
+        let image = loadArtwork()
+        currentArtwork = image
+        return image
+    }
+    static var appIcon: NSImage { appArtwork ?? NSApp.applicationIconImage }
+
+    // Finder's icon already contains the original PNG. Use just that layer
+    // at its original size so AppKit scales it exactly like the SwiftPM asset.
+    private static func loadArtwork() -> NSImage? {
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            return image(named: "nuncid-app-icon-1024")
+        }
+        guard let url = Bundle.main.url(forResource: "Nuncid", withExtension: "icns"),
+              let icon = NSImage(contentsOf: url),
+              let original = icon.representations.first(where: { $0.pixelsWide == 1024 && $0.pixelsHigh == 1024 })
+        else { return nil }
+        let result = NSImage(size: NSSize(width: 1024, height: 1024))
+        original.size = result.size
+        result.addRepresentation(original)
+        return result
     }
     static var menuBarIcon: NSImage {
         let targetSize = NSSize(width: 18, height: 18)
@@ -176,7 +198,14 @@ enum AutomatedWindowProbe {
         didSet { markerAppearancePreferences.persist(defaults: defaults) }
     }
     @Published var presentationPreferences: PresentationPreferences {
-        didSet { presentationPreferences.persist(defaults: defaults) }
+        didSet {
+            // A legacy neighbor count can be the only indication of Browse.
+            // Remember that choice when an edit or Reset removes the hint.
+            if oldValue.alternativePreviews != presentationPreferences.alternativePreviews {
+                popupInteractionPreferences.persistView(defaults: defaults)
+            }
+            presentationPreferences.persist(defaults: defaults)
+        }
     }
     @Published var popupInteractionPreferences: PopupInteractionPreferences {
         didSet { popupInteractionPreferences.persist(defaults: defaults) }
@@ -397,7 +426,18 @@ enum AutomatedWindowProbe {
             return try? PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
         }
         let before = legacyBytes()
+        store.set(4, forKey: "presentation.alternativePreviews")
         let state = AppState(defaults: store)
+        guard state.popupInteractionPreferences.browseResults, store.object(forKey: "popup.browseResults") == nil else {
+            fputs("self-test failed: upgrade changed the saved view\n", stderr)
+            Darwin.exit(1)
+        }
+        state.resetAppearance()
+        guard PresentationPreferences.load(defaults: store).alternativePreviews == PresentationPreferences.defaults.alternativePreviews,
+              PopupInteractionPreferences.load(defaults: store).browseResults else {
+            fputs("self-test failed: appearance reset forgot Browse\n", stderr)
+            Darwin.exit(1)
+        }
         guard before != nil, legacyBytes() == before, state.detectionIsDefault,
               !state.hoverScanningEnabled, !state.hoverMatchFound else {
             fputs("self-test failed: old settings changed startup or enabled Restore\n", stderr)
@@ -845,11 +885,13 @@ struct SettingsConfirmation {
                 var failures = await ExplorationSession.checkInspectionLifetimes() + HoverCoordinator.checkTimers()
                 failures += MenuBarClickRoutingProbe.checkDispatch()
                 failures += await MenuBarClickRoutingProbe.checkMountedButton()
+                failures += await GlobalHotKeyMonitor.checkRetirement()
                 failures += await HoverCoordinator.checkManualPrivacy()
                 failures += await TrackerReadBudget.checkHandoffs()
                 failures += await TicketResolver.checkSharedReads()
                 failures += await TicketResolver.checkQueuedOwnership()
                 failures += await TicketResolver.checkCachePersistence()
+                failures += await ReferenceCopy.checkFeedbackLink()
                 failures += await ForgetFeedback.checkCompletion()
                 failures += await AppUpdater.checkDevelopmentTimer()
                 if failures.isEmpty { print("Nuncid inspection runtime lifetime checks passed") }
@@ -943,7 +985,11 @@ struct SettingsConfirmation {
             Task { @MainActor [weak self] in self?.showScanFeedbackProbe() }
         }
         if CommandLine.arguments.contains("--overlay-probe") || CommandLine.arguments.contains("--overlay-stress-probe") {
-            let overlay = OverlayController(allowsCapture: true)
+            let reopen = CommandLine.arguments.contains("--overlay-reopen-probe")
+            let suite = "org.example.nuncid.lookup-" + UUID().uuidString
+            guard let store = reopen ? UserDefaults(suiteName: suite) : UserDefaults.standard else { Darwin.exit(2) }
+            defer { if reopen { store.removePersistentDomain(forName: suite) } }
+            let overlay = OverlayController(allowsCapture: true, windowDefaults: store)
             let stress = CommandLine.arguments.contains("--overlay-stress-probe")
             let single = CommandLine.arguments.contains("--overlay-single-probe")
             let minimumStress = CommandLine.arguments.contains("--overlay-minimum-stress-probe")
@@ -965,6 +1011,10 @@ struct SettingsConfirmation {
                 TicketLine(key: "NUNCID-35", state: "done", title: "Open the source", source: "ppm")
             ] : single ? [
                 TicketLine(key: "NUNCID-36", state: "in-progress", title: "Navigate results spatially", source: "ppm")
+            ] : stress && !overlay.browsesResults ? [
+                TicketLine(key: "NUNCID-36", state: "in-progress", title: "Keep the ticket in view while you work",
+                           source: "ppm", metadata: "ticket · high priority",
+                           detail: "Pin the card for reference. Click its source to open the full conversation.")
             ] : stress ? [
                 TicketLine(key: "NUNCID-36", state: "in-progress", title: "Navigate results spatially from anywhere while the current ticket remains fixed and readable", source: "ppm", metadata: "ticket · high priority · release 0.5", detail: "Hold your chosen modifier and scroll from any app, or simply scroll inside the popup. Previous and next destinations move around a stable primary card so every step stays understandable."),
                 TicketLine(key: "NUNCID-35", state: "done", title: "Open the source and read every neighboring ID", source: "ppm"),
@@ -978,11 +1028,44 @@ struct SettingsConfirmation {
                 TicketLine(key: "NUNCID-33", state: "done", title: "Pin without racing the popup", source: "ppm", metadata: "ticket · high priority", detail: "Move into the card and pin it directly.")
             ]
             let point = NuncidWindowPlacement.probeCenter ?? NSEvent.mouseLocation
+            let compareTitles = CommandLine.arguments.contains("--overlay-compare-titles-probe")
+            let mixedDetail = CommandLine.arguments.contains("--overlay-mixed-detail-probe")
+            let full = CommandLine.arguments.contains("--overlay-tall-preset-probe")
+                || CommandLine.arguments.contains("--overlay-short-custom-probe")
+            let repeatCount = CommandLine.arguments.contains("--overlay-short-detail-probe") ? 3 : 8
+            let detail = full || mixedDetail
+                ? String(repeating: "Read the ticket without losing your place. ", count: repeatCount)
+                : "Read the ticket without losing your place."
+            let title = "Keep the inspection controls in place when switching to a ticket with a long title that spans several lines"
+            let pair = compareTitles ? [
+                TicketLine(key: "NUNCID-36", state: "open",
+                    title: full ? String(repeating: title + " ", count: 3) : title,
+                    source: "ppm", metadata: "ticket · high priority", detail: detail),
+                TicketLine(key: "NUNCID-37", state: "open", title: "Read a ticket",
+                    source: "ppm", metadata: "ticket · high priority", detail: mixedDetail ? "" : detail)
+            ] : lines
             overlay.setDetectionEnabled(!CommandLine.arguments.contains("--overlay-detection-off-probe"))
             overlay.setShortcutLabel("⌥⇧Space")
-            overlay.show(lines, near: point)
-            if !CommandLine.arguments.contains("--overlay-temporary-probe") {
-                overlay.pin()
+            let replaceTitle = compareTitles && CommandLine.arguments.contains("--overlay-replace-title-probe")
+            if replaceTitle {
+                // Start like a manual lookup, with room for the card to grow below its header.
+                overlay.openPinned(status: "Look up a ticket")
+                overlay.replacePinnedResults([pair[1]])
+                if reopen && !overlay.checkReopenedLookup(pair[1]) { Darwin.exit(3) }
+            } else {
+                overlay.show(pair, near: point)
+                if !CommandLine.arguments.contains("--overlay-temporary-probe") {
+                    overlay.pin()
+                }
+            }
+            if compareTitles && CommandLine.arguments.contains("--overlay-repin-probe"),
+               !overlay.checkRepinAfterMove() { Darwin.exit(2) }
+            let shortTitle = CommandLine.arguments.contains("--overlay-short-title-probe")
+            if replaceTitle {
+                // A fresh lookup replaces the list. There is no tall peer to reserve its height.
+                if !shortTitle { overlay.replacePinnedResults([pair[0]]) }
+            } else if compareTitles && shortTitle {
+                overlay.replacePinnedResults(pair, selecting: "NUNCID-37")
             }
             if CommandLine.arguments.contains("--overlay-layout-probe") {
                 NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--overlay-layout-dark-probe") ? .darkAqua : .aqua)
@@ -1013,9 +1096,10 @@ struct SettingsConfirmation {
                     case "confirm-host", "confirm-wrap", "confirm-long": message = GitHubHostConfirmation.headline
                     case "reading": message = "Reading text… · Esc to cancel"
                     case "checking": message = "Checking LONGPROJECT1-123456789…"
-                    case "link-miss":
+                    case "link-miss", "link-missing-paimos":
                         message = ExplorationPolicy.missStatus(literal: "LONGPROJECT1-123456789",
-                            specs: [.issue(tracker: Tracker(rawValue: "sample-tracker")!, key: "LONGPROJECT1-123456789")])
+                            specs: [.issue(tracker: Tracker(rawValue: "sample-tracker")!, key: "LONGPROJECT1-123456789")],
+                            missingTool: state == "link-missing-paimos" ? .paimos : nil)
                     case "miss", "retry", "retry-wrap", "retry-long", "retrying", "missing-gh", "missing-paimos", "timed-out", "oversized":
                         message = ExplorationPolicy.manualMiss(target, problem: problem)
                     case "context": message = "#123456789 · Reference type and scope needed. Add context or paste a complete reference."
@@ -1141,11 +1225,19 @@ struct SettingsConfirmation {
                 let options: [Tracker] = changed ? [.pma] : minimumStress ? [long, .pma, similar] : [.ppm, .pma]
                 overlay.chooseTracker(for: key, options: options, verified: changed || !minimumStress,
                                       previousTracker: changed ? (minimumStress ? long : .ppm) : nil) { _ in }
-                if CommandLine.arguments.contains("--overlay-choice-highlight-probe") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { _ = overlay.debugChoiceKey(126) }
-                }
             }
             probeOverlay = overlay
+            let arguments = CommandLine.arguments
+            let capture = arguments.firstIndex(of: "--overlay-capture-probe").flatMap { index in
+                arguments.indices.contains(index + 1) ? URL(fileURLWithPath: arguments[index + 1]) : nil
+            }
+            if arguments.contains("--overlay-choice-highlight-probe") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    _ = overlay.debugChoiceKey(126)
+                    if let capture { overlay.captureHighlightedTracker(to: capture) }
+                }
+                return
+            }
             if keyFlight {
                 if CommandLine.arguments.contains("--overlay-key-flight-new-results-probe") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { overlay.advanceCaptureProbe() }
@@ -1162,18 +1254,14 @@ struct SettingsConfirmation {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { overlay.retreatCaptureProbe() }
                 }
             }
-            if let index = CommandLine.arguments.firstIndex(of: "--overlay-capture-probe"),
-               CommandLine.arguments.indices.contains(index + 1) {
-                let url = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+            if let url = capture {
                 let newResultsFlight = CommandLine.arguments.contains("--overlay-key-flight-new-results-probe")
                 let settledFlight = CommandLine.arguments.contains("--overlay-key-flight-settled-probe")
                 let delay = keyFlight
                     ? (newResultsFlight ? (settledFlight ? 1.35 : 0.94) : (settledFlight ? 0.82 : (CommandLine.arguments.contains("--overlay-key-flight-reverse-probe") ? 0.43 : 0.31)))
                     : 0.4
                 let deadline = DispatchTime.now() + delay
-                let arguments = CommandLine.arguments
                 if arguments.contains("--overlay-layout-probe"), !keyFlight,
-                   !arguments.contains("--overlay-choice-highlight-probe"),
                    !arguments.contains("--overlay-copy-success-probe"),
                    !arguments.contains("--overlay-copy-failure-probe") {
                     overlay.captureStaticLayout(to: url, deadline: deadline)
@@ -1682,7 +1770,11 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Label("To begin scanning, move outside Nuncid and pause over the window you want.", systemImage: "cursorarrow.motionlines")
-                Label("Scroll through results. Hold Option while scrolling to retry missed IDs.", systemImage: "computermouse")
+                if state.popupInteractionPreferences.browseResults {
+                    Label("Scroll through results. Hold Option while scrolling to retry missed IDs.", systemImage: "computermouse")
+                } else {
+                    Label("Point at a marked ticket to see its details.", systemImage: "viewfinder")
+                }
             }
             .font(.callout)
             .settingsInstruction()
@@ -1712,7 +1804,8 @@ struct SettingsView: View {
     private var markersPage: some View {
         SettingsPage(title: "Detection Frames", subtitle: "Three quiet states. Colors, opacity, and diagonal strike-through are independent.") {
             SettingsCard {
-                MarkerAppearanceEditor(preferences: $state.markerAppearancePreferences)
+                MarkerAppearanceEditor(preferences: $state.markerAppearancePreferences,
+                                       browseResults: state.popupInteractionPreferences.browseResults)
             }
             Text("Changes apply immediately to visible markers without rescanning. The preview uses local sample text; it never contacts a tracker.")
                 .font(.caption).settingsInstruction()
@@ -1720,7 +1813,7 @@ struct SettingsView: View {
     }
 
     private var pinnedPage: some View {
-        SettingsPage(title: "Pinned Card", subtitle: "Keep a result on screen and navigate without leaving your work.") {
+        SettingsPage(title: "Pinned Card", subtitle: "Choose what the card shows and how to keep it on screen.") {
             SettingsCard(padding: 0) {
                 shortcutRow(icon: "pin.fill", title: "Pin inspection",
                             subtitle: "Pin, focus or unpin. With no card open, this starts detection or opens Screen Recording setup.",
@@ -1728,31 +1821,44 @@ struct SettingsView: View {
             }
             settingsFeedback
             SettingsCard {
-                SettingsCardHeader(icon: "computermouse", title: "Navigate in place", subtitle: "Scroll over the card to browse. Click the card before typing.")
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 12) {
-                    interactionHint("Scroll", "Browse matches and pending IDs")
-                    interactionHint("⌥ Scroll", "Include misses and retry")
-                    interactionHint("⇧ Scroll", "Change projects over the card")
-                    interactionHint("0–9", "Enter a ticket number")
-                    interactionHint("A–Z", "Fuzzy-match a project")
-                    interactionHint("Return", "Resolve your entry")
-                    interactionHint("Esc", "Clear input, otherwise detection off")
+                let browsing = state.popupInteractionPreferences.browseResults
+                settingsRow("Card view", detail: browsing
+                    ? "Show nearby tickets. Scroll over the card to browse."
+                    : "Show only the ticket you point to. Scrolling won’t switch tickets.") {
+                    Picker("Card view", selection: $state.popupInteractionPreferences.browseResults) {
+                        Text("Single ticket").tag(false)
+                        Text("Browse").tag(true)
+                    }
+                    .labelsHidden().pickerStyle(.segmented).frame(width: 192)
                 }
                 Divider()
-                let modifier = state.popupInteractionPreferences.scrollModifier
-                let action = modifier == .option ? "browse results and retry misses" : "browse results"
-                settingsRow("Scroll outside the card", detail: "Hold \(modifier.title) and scroll to \(action). The app under the pointer may scroll too.") {
-                    Picker("Global scroll modifier", selection: $state.popupInteractionPreferences.scrollModifier) {
-                        ForEach(PopupScrollModifier.allCases) { modifier in
-                            Text("\(modifier.symbol) \(modifier.title)").tag(modifier)
-                        }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 12) {
+                    interactionHint("0–9", "Enter a ticket number")
+                    interactionHint("A–Z", "Find a project")
+                    interactionHint("Return", "Look up your entry")
+                    interactionHint("Esc", "Clear input or stop detection")
+                    if browsing {
+                        interactionHint("⌥ Scroll", "Include misses and retry")
+                        interactionHint("⇧ Scroll", "Change projects over the card")
                     }
-                    .labelsHidden().pickerStyle(.menu).frame(width: 150)
                 }
-                Text("During exploration all visible IDs stay marked, with the selected source emphasized. Source scrolling refreshes their positions without discarding the card.").font(.caption).settingsInstruction()
+                if browsing {
+                    Divider()
+                    let modifier = state.popupInteractionPreferences.scrollModifier
+                    let action = modifier == .option ? "browse and retry misses" : "browse results"
+                    settingsRow("Scroll outside the card", detail: "Hold \(modifier.title) and scroll to \(action). The app under the pointer may scroll too.") {
+                        Picker("Global scroll modifier", selection: $state.popupInteractionPreferences.scrollModifier) {
+                            ForEach(PopupScrollModifier.allCases) { modifier in
+                                Text("\(modifier.symbol) \(modifier.title)").tag(modifier)
+                            }
+                        }
+                        .labelsHidden().pickerStyle(.menu).frame(width: 150)
+                    }
+                }
+                Text("Click the card to type. You can also paste a complete ticket link.").font(.caption).settingsInstruction()
             }
             HStack {
-                Text("Drag the top handle or any edge. Zoom controls appear while the pointer is inside, and the card fits the window without a scrollbar.").font(.caption).settingsInstruction()
+                Text("Drag the detection label or the space beside it to move the card. Drag an edge to resize. Hover to reveal zoom controls.").font(.caption).settingsInstruction()
                 Spacer()
                 Button("Restore Shortcut Default") {
                     guard !HotKey.pin.conflicts(with: state.inspectHotKey) else {
@@ -1779,7 +1885,8 @@ struct SettingsView: View {
             SettingsPage(title: "Card Appearance", subtitle: "Set the default card style. Zoom (30–300%) is saved separately.",
                          bottomPadding: 12) {
                 AppearanceCardPreview(preferences: state.presentationPreferences, shortcutLabel: previewPinLabel,
-                                      scrollModifier: state.popupInteractionPreferences.scrollModifier)
+                                      scrollModifier: state.popupInteractionPreferences.scrollModifier,
+                                      browseResults: state.popupInteractionPreferences.browseResults)
                     .frame(maxWidth: .infinity)
                 appearanceControls
             }
@@ -1809,13 +1916,15 @@ struct SettingsView: View {
 
     private var appearanceControls: some View {
         SettingsCard(padding: 12, spacing: 8) {
-            settingsRow("Visible neighbors", detail: "Previous and next results shown around the card.") {
-                HStack(spacing: 8) {
-                    Text("\(state.presentationPreferences.alternativePreviews)").font(.body.monospacedDigit()).frame(width: 20)
-                    Stepper("Visible neighbors", value: $state.presentationPreferences.alternativePreviews, in: 0...6).labelsHidden()
+            if state.popupInteractionPreferences.browseResults {
+                settingsRow("Visible neighbors", detail: "Previous and next results shown around the card.") {
+                    HStack(spacing: 8) {
+                        Text("\(state.presentationPreferences.alternativePreviews)").font(.body.monospacedDigit()).frame(width: 20)
+                        Stepper("Visible neighbors", value: $state.presentationPreferences.alternativePreviews, in: 0...6).labelsHidden()
+                    }
                 }
+                Divider()
             }
-            Divider()
             presetPicker("Text size", selection: $state.presentationPreferences.textSize, values: CardTextSize.allCases)
             Divider()
             VStack(alignment: .leading, spacing: 7) {

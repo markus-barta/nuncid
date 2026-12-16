@@ -118,6 +118,14 @@ struct TrackerConnection: Codable, Equatable, Identifiable, Sendable {
 /// performs reads. No credential or OCR content is stored in the directory.
 final class TrackerDirectory: @unchecked Sendable {
     static let shared = TrackerDirectory(persists: !CommandLine.arguments.contains { $0.hasSuffix("self-test") })
+    // Only declared project renames share routing. Search terms and server
+    // replies cannot add aliases or rewrite saved ticket keys.
+    private static let renamedProjects = ["GLINT": "NUNCID"]
+
+    static func routingKey(for project: String) -> String {
+        renamedProjects[project] ?? project
+    }
+
     private let lock = NSLock()
     // Launches may overlap each other. Route changes are barriers, so a
     // profile cannot disappear between authorization and Process.run().
@@ -135,6 +143,7 @@ final class TrackerDirectory: @unchecked Sendable {
         let enabled: [Tracker]
         let projects: [ProjectDescriptor]
         let routes: [String: [Tracker]]
+        let screenKeys: ScreenProjectKeys?
         var projectIndex: ProjectMatcher.Index?
         // Set only for bytes known to represent this entire active list.
         var savedProjects: Data?
@@ -148,6 +157,7 @@ final class TrackerDirectory: @unchecked Sendable {
             var owners: [String: Set<Tracker>] = [:]
             for project in self.projects { owners[project.key, default: []].insert(project.tracker) }
             routes = owners.mapValues { verified in order.filter(verified.contains) }
+            screenKeys = ScreenProjectKeys(routes.keys)
         }
     }
 
@@ -186,13 +196,16 @@ final class TrackerDirectory: @unchecked Sendable {
     }
 
     private static func loadConnections(defaults: UserDefaults, persist: Bool) -> [TrackerConnection] {
-        if let saved = defaults.data(forKey: connectionsKey) {
-            // Keep undecodable data intact and disable routing rather than activate defaults.
-            return (try? JSONDecoder().decode([TrackerConnection].self, from: saved)) ?? []
+        // Only a missing key permits fallback. A typed read also returns
+        // nil for an incompatible value and could resurrect removed profiles.
+        func decode(_ value: Any) -> [TrackerConnection]? {
+            guard let data = value as? Data else { return nil }
+            return try? JSONDecoder().decode([TrackerConnection].self, from: data)
         }
+        if let saved = defaults.object(forKey: connectionsKey) { return decode(saved) ?? [] }
         let connections: [TrackerConnection]
-        if let legacy = defaults.data(forKey: "trackerConnectionsV1") {
-            guard let decoded = try? JSONDecoder().decode([TrackerConnection].self, from: legacy) else { return [] }
+        if let legacy = defaults.object(forKey: "trackerConnectionsV1") {
+            guard let decoded = decode(legacy) else { return [] }
             connections = defaults.bool(forKey: migrationKey) ? decoded : decoded.map { $0.migratingLegacyDefault() }
         } else {
             connections = TrackerConnection.defaults
@@ -207,6 +220,7 @@ final class TrackerDirectory: @unchecked Sendable {
 
     var connections: [TrackerConnection] { lock.withLock { catalog.connections } }
     var projects: [ProjectDescriptor] { lock.withLock { catalog.projects } }
+    var screenKeys: ScreenProjectKeys? { lock.withLock { catalog.screenKeys } }
 
     /// Build lazily, outside the route lock. A concurrent catalog refresh
     /// must never install the old index in the new snapshot.
@@ -235,10 +249,12 @@ final class TrackerDirectory: @unchecked Sendable {
         fileprivate let source: CatalogIdentity
         fileprivate let locale: Locale
 
+        let conflictingRename: String?
+
         // Reloading an equivalent list must not force another confirmation.
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.query == rhs.query && lhs.current == rhs.current && lhs.key == rhs.key &&
-                lhs.canApplyAutomatically == rhs.canApplyAutomatically &&
+                lhs.canApplyAutomatically == rhs.canApplyAutomatically && lhs.conflictingRename == rhs.conflictingRename &&
                 lhs.owners == rhs.owners && lhs.connections == rhs.connections
         }
 
@@ -256,10 +272,23 @@ final class TrackerDirectory: @unchecked Sendable {
         let snapshot = lock.withLock { catalog }
         let index = projectIndex(for: snapshot)
         guard let match = index.suggestion(for: query, current: current) else { return nil }
-        return ProjectPreview(query: query, current: current, key: match.project.key,
-                              canApplyAutomatically: match.canApplyAutomatically,
-                              owners: snapshot.routes[match.project.key] ?? [], connections: snapshot.connections,
-                              source: snapshot.identity, locale: index.locale)
+        let key = match.project.key
+        let conflict = Self.conflictingRename(query, winner: key, locale: index.locale)
+        return ProjectPreview(query: query, current: current, key: key,
+                              canApplyAutomatically: match.canApplyAutomatically && conflict == nil,
+                              owners: snapshot.routes[key] ?? [], connections: snapshot.connections,
+                              source: snapshot.identity, locale: index.locale, conflictingRename: conflict)
+    }
+
+    // Use the same search spelling as ranking, including spaces and accents.
+    // It may require Return, never authorize a destination. Keys with digits
+    // use literal matching instead of the normalized search index.
+    private static func conflictingRename(_ query: String, winner: String, locale: Locale) -> String? {
+        guard !query.contains(where: \.isNumber) else { return nil }
+        let typed = ProjectMatcher.normalize(query, locale: locale).uppercased()
+        guard renamedProjects[typed] != nil || renamedProjects.values.contains(typed),
+              routingKey(for: typed) != winner else { return nil }
+        return typed
     }
 
     func replace(connections: [TrackerConnection], projects: [ProjectDescriptor], persist: Bool = true) {
@@ -327,7 +356,7 @@ final class TrackerDirectory: @unchecked Sendable {
             let project = String(key.prefix { $0 != "-" })
             return try directory.lock.withLock {
                 let current = directory.catalog
-                let owners = current.routes[project == "GLINT" ? "NUNCID" : project] ?? []
+                let owners = current.routes[TrackerDirectory.routingKey(for: project)] ?? []
                 let allowed: Bool
                 switch origin {
                 case .explicit: allowed = current.enabled.contains(tracker)
@@ -357,12 +386,12 @@ final class TrackerDirectory: @unchecked Sendable {
     /// A number may continue the visible result's project and tracker. A
     /// remembered preference or a fuzzy match is never consent to pick an owner.
     func manualRoute(for project: String, continuing tracker: Tracker? = nil,
-                     afterMissOn previous: Tracker? = nil, confirmOwner: Bool = false,
+                     previousTracker previous: Tracker? = nil, confirmOwner: Bool = false,
                      requireOwner: Bool = false) -> ManualRoute {
         guard project.containsOnlyASCII else { return .unavailable }
         let key = project.uppercased()
         return lock.withLock {
-            let owners = catalog.routes[key == "GLINT" ? "NUNCID" : key] ?? []
+            let owners = catalog.routes[Self.routingKey(for: key)] ?? []
             // The currently displayed, verified ticket can be newer than
             // discovery. Never silently redirect its next number elsewhere.
             if let tracker, catalog.enabled.contains(tracker) { return .direct(tracker) }
@@ -377,7 +406,7 @@ final class TrackerDirectory: @unchecked Sendable {
     func routes(for project: String, preferred: Tracker? = nil) -> [Tracker] {
         guard project.containsOnlyASCII else { return [] }
         let key = project.uppercased()
-        let canonical = key == "GLINT" ? "NUNCID" : key
+        let canonical = Self.routingKey(for: key)
         let routes = lock.withLock { catalog.routes[canonical] ?? [] }
         guard let preferred, routes.count > 1, routes.contains(preferred) else { return routes }
         return routes.filter { $0 == preferred } + routes.filter { $0 != preferred }
@@ -540,7 +569,7 @@ actor TrackerDiscovery {
     private func performRefresh(config: Configuration) async -> String {
         guard directory.configuration == config else { return interruptedRefresh(config) }
         let connections = config.connections
-        var projects = directory.projects
+        let previous = directory.projects
         var failures: [String] = []
         let read = self.read
         let directory = self.directory
@@ -570,17 +599,23 @@ actor TrackerDiscovery {
             for await (tracker, result) in group { found[tracker] = result }
             return found
         }
-        // Replace only complete profiles, in configuration order.
+        // A failed profile keeps its place. Moving it to the front changes
+        // tied suggestions and project arrows even when every row is identical.
+        var projects: [ProjectDescriptor] = []
+        var included = Set<Tracker>()
+        lazy var cached = Dictionary(grouping: previous, by: \.tracker)
         for connection in connections {
+            let first = included.insert(connection.tracker).inserted
             switch foundByTracker[connection.tracker] ?? .unavailable {
             case .projects(let found):
-                projects.removeAll { $0.tracker == connection.tracker }
-                projects.append(contentsOf: found)
+                if first { projects.append(contentsOf: found) }
+                continue
             case .unavailable: failures.append("Could not read \(connection.id). Check your local paimos sign-in.")
             case .oversized: failures.append("Project list from \(connection.id) is too large (over \(TicketResolver.projectByteLimit / 1_048_576) MiB).")
             case .malformed: failures.append("Invalid project list from \(connection.id).")
             case .unsupported: failures.append("No supported project keys in \(connection.id).")
             }
+            if first { projects.append(contentsOf: cached[connection.tracker] ?? []) }
         }
         // A settings edit during a read must not resurrect removed instances.
         guard directory.commit(projects: projects, ifConnections: connections, revision: config.revision) else {

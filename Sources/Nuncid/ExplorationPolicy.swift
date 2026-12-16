@@ -82,10 +82,15 @@ struct ExplorationDisplay: Equatable {
     func capturePlan(for bounds: CGRect) -> CapturePlan? {
         let bounded = bounds.intersection(content)
         guard bounded.width > 20, bounded.height > 20 else { return nil }
-        let quartz = CGRect(x: quartzBounds.minX + bounded.minX - frame.minX,
-                            y: quartzBounds.minY + frame.maxY - bounded.maxY,
+        let quartz = CGRect(x: bounded.minX + (quartzBounds.minX - frame.minX),
+                            y: quartzBounds.minY + (frame.maxY - bounded.maxY),
                             width: bounded.width, height: bounded.height)
-        return CapturePlan(rect: quartz, displayBounds: quartzBounds, screenFrame: frame)
+        // A fractional Vision anchor can put the last edge a few ULPs
+        // outside. Clip only rounding error, never a mismatched viewport.
+        let margin = CGFloat(0.000_001)
+        guard quartzBounds.insetBy(dx: -margin, dy: -margin).contains(quartz) else { return nil }
+        return CapturePlan(displayID: id, rect: quartz.intersection(quartzBounds),
+                           displayBounds: quartzBounds, screenFrame: frame)
     }
 }
 
@@ -256,12 +261,19 @@ enum ExplorationPolicy {
         return "No verified match for \(target)"
     }
 
-    static func missStatus(literal: String, specs: [CandidateSpec]) -> String {
+    static func missTarget(literal: String, specs: [CandidateSpec]) -> String {
         let target: String
         if specs.count == 1, case let .issue(tracker, key) = specs.first {
             target = "\(key) on \(tracker.rawValue)"
         } else { target = literal }
-        return "No match for \(target) · Option + scroll to retry"
+        return target
+    }
+
+    static func missStatus(literal: String, specs: [CandidateSpec], missingTool: LookupFailure.Tool? = nil,
+                           browse: Bool = true) -> String {
+        let target = missTarget(literal: literal, specs: specs)
+        let message = missingTool.map { "\($0.unavailableMessage) · \(target)" } ?? "No match for \(target)"
+        return browse ? message + " · Option + scroll to retry" : message
     }
 
     static func sameOccurrence(_ lhs: CGRect, _ rhs: CGRect) -> Bool {

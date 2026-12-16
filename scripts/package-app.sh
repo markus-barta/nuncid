@@ -30,10 +30,10 @@ ditto "$binary_dir/Sparkle.framework" "$app_dir/Contents/Frameworks/Sparkle.fram
 install_name_tool -add_rpath '@executable_path/../Frameworks' "$app_dir/Contents/MacOS/Nuncid"
 cp "$repo_dir/.build/artifacts/sparkle/Sparkle/LICENSE" "$app_dir/Contents/Resources/Sparkle-LICENSE"
 rm -rf "$app_dir/Contents/Resources/Brand"
-# Keep design masters in the repository. Only these sizes are used by NuncidBrand.
+# Only menu icons need standalone files. NuncidBrand reads the original from Nuncid.icns.
 brand_source="$repo_dir/Sources/Nuncid/Resources/Brand"
 mkdir -p "$app_dir/Contents/Resources/Brand"
-cp "$brand_source"/nuncid-{app-icon-1024,menubar-18,menubar-36}.png "$app_dir/Contents/Resources/Brand/"
+cp "$brand_source"/nuncid-{menubar-18,menubar-36}.png "$app_dir/Contents/Resources/Brand/"
 cp "$repo_dir/LICENSE" "$app_dir/Contents/Resources/LICENSE"
 cp "$repo_dir/Sources/Nuncid/Resources/Release.json" "$app_dir/Contents/Resources/Release.json"
 ditto "$repo_dir/Sources/Nuncid/Resources/VersioningBundle" "$app_dir/Contents/Resources/VersioningBundle"
@@ -43,11 +43,12 @@ trap 'rm -rf "$icon_work"' EXIT
 iconset="$icon_work/Nuncid.iconset"
 mkdir -p "$iconset"
 app_icon="$brand_source/nuncid-app-icon-1024.png"
-for spec in '16 icon_16x16.png' '32 icon_16x16@2x.png' '32 icon_32x32.png' '64 icon_32x32@2x.png' '128 icon_128x128.png' '256 icon_128x128@2x.png' '256 icon_256x256.png' '512 icon_256x256@2x.png' '512 icon_512x512.png' '1024 icon_512x512@2x.png'; do
+for spec in '16 icon_16x16.png' '32 icon_16x16@2x.png' '32 icon_32x32.png' '64 icon_32x32@2x.png' '128 icon_128x128.png' '256 icon_128x128@2x.png' '256 icon_256x256.png' '512 icon_256x256@2x.png' '512 icon_512x512.png'; do
   size=${spec%% *}
   name=${spec#* }
   sips -z "$size" "$size" "$app_icon" --out "$iconset/$name" >/dev/null
 done
+cp "$app_icon" "$iconset/icon_512x512@2x.png"
 iconutil -c icns "$iconset" -o "$app_dir/Contents/Resources/Nuncid.icns"
 /usr/libexec/PlistBuddy -c 'Clear dict' "$app_dir/Contents/Info.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string Nuncid' "$app_dir/Contents/Info.plist"

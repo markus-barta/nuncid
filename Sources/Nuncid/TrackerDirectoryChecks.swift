@@ -61,6 +61,24 @@ enum TrackerDirectoryChecks {
         let collision = found + [ProjectDescriptor(key: "HNET", name: "Other HNET", aliases: [], tracker: .ppm)]
         check(ProjectMatcher.cycle(1, projects: [], current: "HNET", tracker: .ppm) == nil, "empty catalog cannot crash project cycling")
         check(ProjectMatcher.bestMatch(for: "HNET", projects: []) == nil, "empty catalog has no project match")
+        let legacy = ProjectDescriptor(key: "GLINT", name: "Old name", aliases: [], tracker: .ppm)
+        let current = ProjectDescriptor(key: "NUNCID", name: "Current", aliases: [], tracker: .ppm)
+        let shared = ProjectDescriptor(key: "NUNCID", name: "Other", aliases: [], tracker: .pma)
+        let catalog = [legacy, current, legacy, shared, legacy]
+        check(!legacy.isSelectable && ProjectMatcher.cycle(1, projects: [legacy], current: "GLINT", tracker: .ppm) == nil,
+              "hidden history alone cannot enable project arrows")
+        for direction in [-1, 1] {
+            check(ProjectMatcher.cycle(direction, projects: [legacy, current, legacy], current: "OTHER", tracker: nil) == current,
+                  "one selectable project did not wrap")
+            check(ProjectMatcher.cycle(direction, projects: catalog, current: "NUNCID", tracker: .pma) == current &&
+                  ProjectMatcher.cycle(direction, projects: catalog, current: "NUNCID", tracker: extra) == shared &&
+                  ProjectMatcher.cycle(direction, projects: catalog, current: "GLINT", tracker: .ppm) == shared,
+                  "project cycling lost its owner, fallback or history exclusion")
+        }
+        let searchable = ProjectDescriptor.selectable(from: catalog)
+        check(searchable.count == 2 && searchable.allSatisfy { $0.aliases.contains("glint") },
+              "project search lost its legacy alias")
+        print("Project arrows skipped legacy entries and preserved owner order in both directions")
         let first = ProjectDescriptor(key: "TEST", name: "Synthetic", aliases: ["Büro", "workroom"], tracker: .ppm)
         let second = ProjectDescriptor(key: "TEST2", name: "Synthetic", aliases: [], tracker: .pma)
         let search = TrackerDirectory(connections: TrackerConnection.defaults, projects: [first, second], persists: false)
@@ -69,6 +87,73 @@ enum TrackerDirectoryChecks {
         for query in ["test", "test2", "sy", "snthtc", "synthetiq", "tset", "Büro", "wrkrm"] {
             check(terms.suggestion(for: query)?.canApplyAutomatically == true, "supported project match waits for Return")
         }
+        // The literal key can coexist with a digit-suffixed key, title or
+        // alias. Reuse the normal pause only if the previous winner agrees.
+        let decoys = [
+            ProjectDescriptor(key: "TEST2", name: "Second", aliases: [], tracker: .pma),
+            ProjectDescriptor(key: "OTHER", name: "Test", aliases: [], tracker: .pma),
+            ProjectDescriptor(key: "OTHER", name: "Other", aliases: ["test"], tracker: .pma),
+            ProjectDescriptor(key: "OTHER", name: "Tést", aliases: [], tracker: .pma)
+        ]
+        for item in decoys {
+            for reversed in [false, true] {
+                let target = ProjectDescriptor(key: "TEST", name: "Testing", aliases: [], tracker: reversed ? .pma : .ppm)
+                let rival = ProjectDescriptor(key: item.key, name: item.name, aliases: item.aliases, tracker: reversed ? .ppm : .pma)
+                let missing = ProjectMatcher.Index([rival])
+                for query in ["test", "test ", "te st", "t e s t", "te  st "] {
+                    check(missing.suggestion(for: query, current: target.key)?.canApplyAutomatically == false,
+                          "a missing current key started a timed lookup")
+                }
+                check(missing.suggestion(for: "tes", current: target.key)?.canApplyAutomatically == true,
+                      "a missing current key disabled ordinary prefixes")
+                for rivalFirst in [false, true] {
+                    let index = ProjectMatcher.Index(rivalFirst ? [rival, target] : [target, rival])
+                    for selected in [target.key, rival.key, "SAND"] {
+                        let same = selected == target.key || (selected != rival.key && !rivalFirst)
+                        for raw in ["test", "TEST", "TeSt"] {
+                            let match = index.suggestion(for: raw, current: selected)
+                            check(match?.project == target && match?.canApplyAutomatically == same,
+                                  "an exact key was redirected or lost its Return requirement")
+                        }
+                    }
+                }
+            }
+        }
+        let spaced = ProjectMatcher.Index([second, first])
+        for query in ["test ", "te st", "t e s t", "te  st "] {
+            let alternative = spaced.suggestion(for: query, current: "TEST2")
+            let same = terms.suggestion(for: query, current: "TEST")
+            check(alternative?.project == first && alternative?.canApplyAutomatically == false &&
+                  same?.project == first && same?.canApplyAutomatically == true,
+                  "spacing changed a literal project or its confirmation")
+        }
+        let namedWords = ProjectDescriptor(key: "WORDS", name: "Te St", aliases: ["T Est"], tracker: .pma)
+        let phrases = ProjectMatcher.Index([namedWords, first])
+        for query in ["te st", "T Est", "TE  ST "] {
+            let exact = phrases.suggestion(for: query)
+            check(exact?.project == namedWords && exact?.canApplyAutomatically == true,
+                  "a real multiword name or alias lost its normal pause")
+        }
+        print("Spaced keys kept their confirmation and multiword names kept their normal pause")
+        let historicalIndex = ProjectMatcher.Index(ProjectDescriptor.selectable(from: [current]))
+        check(historicalIndex.suggestion(for: "glint", current: "GLINT")?.canApplyAutomatically == true,
+              "an intentional project rename lost its matching shortcut")
+        print("Exact project keys survived 144 name, alias and digit collisions with both tracker orders")
+        // Only the second descriptor of the current key has this alias.
+        // Another project with an exact title still wins without that bias.
+        let secondOwnerAtEnd = ProjectDescriptor(key: "TEST", name: "Separate", aliases: ["workshop"], tracker: .pma)
+        let workshop = ProjectDescriptor(key: "SHOP", name: "Workshop", aliases: [], tracker: .ppm)
+        let exactTerms = ProjectMatcher.Index([first, workshop, secondOwnerAtEnd])
+        check(exactTerms.bestMatch(for: "workshop") == workshop &&
+              exactTerms.bestMatch(for: "workshop", current: "TEST") == secondOwnerAtEnd &&
+              exactTerms.bestMatch(for: "workshop", current: "SHOP") == workshop,
+              "an exact match lost a later owner or changed the first matching descriptor")
+        let accents = ProjectMatcher.Index([first, workshop])
+        check(accents.suggestion(for: "Büro")?.canApplyAutomatically == true &&
+              accents.suggestion(for: "BÜRO")?.canApplyAutomatically == false &&
+              accents.suggestion(for: "buro")?.canApplyAutomatically == true,
+              "an exact folded term bypassed the original Unicode confirmation rule")
+        print("Exact project terms preserved duplicate owners, catalog order and Unicode confirmation")
         let long = String(repeating: "z", count: 36) + "t"
         for query in ["", "zzzz", long] {
             let guess = terms.suggestion(for: query, current: "TEST")
@@ -139,6 +224,19 @@ enum TrackerDirectoryChecks {
             let specs = labels.flatMap { ScreenReferenceClassifier.classify(.init(lines: [$0])).flatMap(\.lookupSpecs) }
             check(specs == [.issue(tracker: extra, key: "\(key)-22")], "project matcher must follow current keys and preserve boundaries")
         }
+        let savedKeys = TrackerDirectory.shared.screenKeys
+        for keys in [["TEAM1", "TEAM10"], ["TEAM1", "TEAM10", "TEAM+OLD"]] {
+            let projects = keys.map { ProjectDescriptor(key: $0, name: "Team", aliases: [], tracker: extra) }
+            TrackerDirectory.shared.replace(connections: [connection], projects: projects, persist: false)
+            let input = ["TEAM1 24", "TEAM10 #25", "TEAM100 26", "UNKNOWN 27 TEAM1", "team1 28", "KEY 29",
+                         "TEAM1 issue 30 TEAM10", "TEAM1 #31.8", "/tmp/TEAM10 issue 32"]
+            let matches = input.flatMap { ScreenReferenceClassifier.classify(.init(lines: [$0])).flatMap(\.lookupSpecs) }
+            check(matches == [.issue(tracker: extra, key: "TEAM1-24"), .issue(tracker: extra, key: "TEAM10-25")],
+                  "only complete, known project words supply labels or scope")
+            check(savedKeys?.names.contains("HNET") == true && savedKeys?.names.contains("TEAM1") == false,
+                  "a refreshed directory changed an existing screen snapshot")
+        }
+        print("Screen project words preserved exact keys and earlier directory snapshots")
         let mixed = OCRContextInput(lines: ["FRESH-42", "HNET-130", "HNET issue 131", "HNET 132"])
         TrackerDirectory.shared.replace(connections: [connection], projects: found.filter { $0.key == "FRESH" }, persist: false)
         let batch = ExplorationReferenceBatch(ScreenReferenceClassifier.classify(mixed))
@@ -417,6 +515,33 @@ enum TrackerDirectoryChecks {
         check((try? JSONDecoder().decode(TrackerConnection.self, from: JSONEncoder().encode(removed))) == removed, "multiple endpoints roundtrip in the new format")
 
         defaults.removePersistentDomain(forName: domain)
+        // Preserve unreadable settings even when a rollback profile exists.
+        defaults.set(false, forKey: "trackerConnectionsV1")
+        let incompatible = TrackerDirectory(defaults: defaults)
+        check(incompatible.connections.isEmpty && defaults.object(forKey: "trackerConnectionsV1") as? Bool == false
+            && defaults.object(forKey: "trackerConnectionsV2") == nil && defaults.object(forKey: "trackerEndpointsMigratedV1") == nil,
+            "incompatible legacy settings must not activate or save default profiles")
+
+        defaults.removePersistentDomain(forName: domain)
+        defaults.set(legacy, forKey: "trackerConnectionsV1")
+        defaults.set("unreadable", forKey: "trackerConnectionsV2")
+        defaults.set(try? JSONEncoder().encode([current]), forKey: "trackerProjectsV1")
+        defaults.set(true, forKey: "trackerEndpointsMigratedV1")
+        let blocked = TrackerDirectory(defaults: defaults)
+        check(blocked.connections.isEmpty && blocked.projects.isEmpty && blocked.routes(for: current.key).isEmpty
+            && blocked.manualRoute(for: current.key) == .unavailable && blocked.tracker(forBaseURL: "https://custom.example/team") == nil
+            && defaults.object(forKey: "trackerConnectionsV2") as? String == "unreadable"
+            && defaults.data(forKey: "trackerConnectionsV1") == legacy && defaults.bool(forKey: "trackerEndpointsMigratedV1"),
+            "incompatible current settings must not reactivate a rollback profile")
+        defaults.set(try? JSONEncoder().encode([base]), forKey: "trackerConnectionsV2")
+        let repaired = TrackerDirectory(defaults: defaults)
+        check(repaired.connections == [base] && repaired.manualRoute(for: current.key) == .direct(.ppm),
+              "a repaired current configuration must still take precedence over a rollback profile")
+        defaults.set(Data("[]".utf8), forKey: "trackerConnectionsV2")
+        check(TrackerDirectory(defaults: defaults).connections.isEmpty, "an empty current list must override legacy profiles")
+        if failures.isEmpty { print("Unreadable tracker settings stayed intact and blocked fallback until repair") }
+
+        defaults.removePersistentDomain(forName: domain)
         let invalid = Data("undecodable settings".utf8)
         defaults.set(invalid, forKey: "trackerConnectionsV1")
         check(TrackerDirectory(projects: [], defaults: defaults).connections.isEmpty
@@ -540,6 +665,70 @@ enum TrackerDiscoveryChecks {
         return []
     }
 
+    private static func checkPartialOrder() async -> [String] {
+        // Each profile supplies an equal prefix match and a shared key.
+        // Exercise every nonempty proper subset of failures in each order.
+        let trackers: [Tracker] = [.ppm, .pma, Tracker(rawValue: "extra")!]
+        let keys = ["ATLAS", "BRAVO", "CHARM"]
+        let replies = Dictionary(uniqueKeysWithValues: zip(trackers, keys).map { tracker, key in
+            (tracker, Data(#"[{"key":"SHARED"},{"key":"\#(key)","name":"Studio"}]"#.utf8))
+        })
+        let orders = [[0, 1], [1, 0], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+        var checks = 0
+        for order in orders {
+            let peers = order.map { trackers[$0] }
+            let profiles = peers.map { TrackerConnection(tracker: $0, endpoints: []) }
+            let directory = TrackerDirectory(connections: profiles, projects: [], persists: false)
+            let initial = TrackerDiscovery(directory: directory) { replies[$0] }
+            _ = await initial.refresh(force: true)
+            let rows = directory.projects
+            guard let preview = directory.preview(for: "stu", current: "DISTINCT"),
+                  preview.key == keys[order[0]], preview.owners == [peers[0]], preview.canApplyAutomatically else {
+                return ["missing initial tied suggestion"]
+            }
+            for mask in 1..<((1 << peers.count) - 1) {
+                let failed = Set(peers.indices.filter { mask & (1 << $0) != 0 }.map { peers[$0] })
+                for failure in 0..<4 {
+                    let partial = TrackerDiscovery(directory: directory) { tracker in
+                        guard failed.contains(tracker) else { return replies[tracker] }
+                        switch failure {
+                        case 0: return nil
+                        case 1: return Data(#"[{"name":"incomplete"}]"#.utf8)
+                        case 2: return Data(#"[{"key":"unsupported-key"}]"#.utf8)
+                        default: throw TicketResolver.ReadFailure.oversized
+                        }
+                    }
+                    let summary = await partial.refresh(force: true)
+                    let after = directory.projects
+                    guard summary.contains("\(peers.count - failed.count) of \(peers.count) profiles refreshed"),
+                          after == rows, directory.routes(for: "SHARED") == peers,
+                          directory.preview(for: preview.query, current: preview.current) == preview else {
+                        return ["partial refresh changed order or suggestion at case \(checks)"]
+                    }
+                    for (index, row) in rows.enumerated() {
+                        for step in [-1, 1] {
+                            guard ProjectMatcher.cycle(step, projects: after, current: row.key, tracker: row.tracker)
+                                == rows[(index + step + rows.count) % rows.count] else {
+                                return ["partial refresh moved a project arrow at case \(checks)"]
+                            }
+                        }
+                    }
+                    checks += 1
+                }
+            }
+            let clearing = TrackerDiscovery(directory: directory) { $0 == peers[0] ? Data("[]".utf8) : replies[$0] }
+            _ = await clearing.refresh(force: true)
+            let old = TrackerDirectory.IssueAccess(.manual, directory: directory, preview: preview)
+            guard !preview.isCurrent(in: directory), directory.routes(for: preview.key).isEmpty,
+                  !old.permits(.issue(tracker: peers[0], key: "\(preview.key)-53")) else {
+                return ["a real project removal retained the previous suggestion"]
+            }
+        }
+        guard checks == 160 else { return ["missing partial refresh cases"] }
+        print("Partial refresh kept tied suggestions and arrows in profile order across 160 cases")
+        return []
+    }
+
     private static func checkCatalogRecovery() async -> [String] {
         let domain = "nuncid.catalog-checks.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: domain)!
@@ -658,6 +847,7 @@ enum TrackerDiscoveryChecks {
     static func run() async -> [String] {
         var failures = await checkReadBudget()
         failures += await checkCatalogRecovery()
+        failures += await checkPartialOrder()
         failures += checkQueuedReads()
         failures += await checkFreshness()
         let connection = TrackerConnection.defaults[0]

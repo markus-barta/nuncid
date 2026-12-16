@@ -329,9 +329,35 @@ private actor ResolverConcurrencyProbe {
             guard specs == [.issue(tracker: .ppm, key: "SHARED-111"), .issue(tracker: .pma, key: "SHARED-111")] else { return }
             checking("profile overlap")
             let screen = ScreenSession(probe: { true })
+#if DEBUG
+            checking("missing screen command")
+            let unavailable = TicketResolver(withoutToolsForTesting: ())
+            let pull = CandidateSpec.pullRequest(number: 42, repo: "example/project")
+            let run = CandidateSpec.workflowRun(id: 43, repo: "example/project")
+            let groups: [([CandidateSpec], LookupFailure.Tool?)] = [
+                ([], nil), ([specs[0]], .paimos), (specs, .paimos),
+                ([pull], .gh), ([run], .gh), ([pull, run], .gh),
+                ([pull, specs[0]], nil), ([specs[0], pull], nil),
+                ([pull, .workflowRun(id: 0, repo: "example/project")], nil)
+            ]
+            for (group, expected) in groups {
+                await unavailable.forgetMisses(for: group)
+                for _ in 0..<2 {
+                    let result = await unavailable.resolveScreen(group, read: screen.read)
+                    guard result.matches.isEmpty, result.missingTool == expected else { return }
+                }
+            }
+            let ordinary = TicketResolver(lookupForTesting: { _ in nil })
+            guard await ordinary.resolveScreen(specs, read: screen.read).missingTool == nil,
+                  ExplorationPolicy.missStatus(literal: "SHARED-111", specs: specs, missingTool: .paimos)
+                      == "Can’t find paimos · SHARED-111 · Option + scroll to retry",
+                  ExplorationPolicy.missStatus(literal: "PR 42", specs: [pull], missingTool: .gh, browse: false)
+                      == "Can’t find gh · PR 42" else { return }
+            checking("profile overlap")
+#endif
             let fanout = Task { await parallelResolver.resolveScreen(specs, read: screen.read) }
             await parallelProbe.releaseBatch(reads: min(2, limit), limit: limit)
-            let resolved = await fanout.value
+            let resolved = await fanout.value.matches
             guard await parallelProbe.peak == min(2, limit) else { return }
             checking("profile result order")
             guard resolved.map(\.spec) == specs else { return }
@@ -339,17 +365,17 @@ private actor ResolverConcurrencyProbe {
             let parallelCalls = await parallelProbe.calls
             guard specs.allSatisfy({ parallelCalls[$0.cacheKey] == 1 }) else { return }
             checking("profile cache and exact destinations")
-            let cached = await parallelResolver.resolveScreen(specs, read: screen.read)
+            let cached = await parallelResolver.resolveScreen(specs, read: screen.read).matches
             guard resolved.map(\.expiresAt) == cached.map(\.expiresAt), await parallelProbe.calls == parallelCalls else { return }
             let explicit = ScreenReferenceClassifier.classify(.init(lines: ["https://pm.barta.cm/issues/SHARED-112"]))
                 .flatMap(\.lookupSpecs)
             guard explicit == [.issue(tracker: .ppm, key: "SHARED-112")],
-                  await parallelResolver.resolveScreen(explicit, read: screen.read, access: .init(.explicit)).map(\.spec) == explicit else { return }
+                  await parallelResolver.resolveScreen(explicit, read: screen.read, access: .init(.explicit)).matches.map(\.spec) == explicit else { return }
             TrackerDirectory.shared.replace(connections: [TrackerConnection.defaults[1]],
                                             projects: TrackerDirectory.shared.projects, persist: false)
             let current = ScreenReferenceClassifier.classify(.init(lines: ["SHARED-113"])).flatMap(\.lookupSpecs)
             guard current == [.issue(tracker: .pma, key: "SHARED-113")],
-                  await parallelResolver.resolveScreen(current, read: screen.read).map(\.spec) == current,
+                  await parallelResolver.resolveScreen(current, read: screen.read).matches.map(\.spec) == current,
                   await parallelProbe.calls.count == 4 else { return }
             checking("")
         }
@@ -372,6 +398,12 @@ private actor ResolverConcurrencyProbe {
               extendedFrame.minX == previousFrame.minX, extendedFrame.width == previousFrame.width else {
             fputs("self-test failed: marker top headroom preserves bottom/source position\n", stderr); exit(1)
         }
+        let missed = MarkerVisualState.missed
+        guard missed.explanation(browseResults: false) == "No Paimos or GitHub match was verified.",
+              missed.explanation(browseResults: true) == "No Paimos or GitHub match was verified. Option + scroll can retry." else {
+            fputs("self-test failed: detection frames advertised an unavailable retry gesture\n", stderr); exit(1)
+        }
+        print("Detection Frames offered wheel retry only in Browse")
         guard MarkerVisualState.allCases.count == 3,
               original.unchecked.outlineColor == "#808080", original.unchecked.outlineOpacity == 0.7,
               !MarkerVisualState.unchecked.dash.isEmpty, original.unchecked.fillOpacity == 0,
@@ -810,6 +842,14 @@ private actor ResolverConcurrencyProbe {
         guard directoryFailures.isEmpty else {
             fputs("self-test failed: tracker directory: \(directoryFailures.joined(separator: "; "))\n", stderr); exit(1)
         }
+        guard let icon = NuncidBrand.appArtwork, NuncidBrand.appIcon === icon,
+              icon.size == NSSize(width: 1024, height: 1024),
+              icon.representations.count == 1,
+              let original = icon.representations.first,
+              original.pixelsWide == 1024, original.pixelsHigh == 1024 else {
+            fputs("self-test failed: original app artwork missing\n", stderr); exit(1)
+        }
+        print("Original app artwork loaded at full resolution")
         verifyMenuBarIconPresentation()
         verifyLabelContrast()
         verifySettingsInstructions()
@@ -1551,6 +1591,23 @@ private actor ResolverConcurrencyProbe {
                                                          preferences: shortTemporaryPreferences)
         let normalLayout = OverlayMetrics.inspectionLayout(requested: CGSize(width: 590, height: 600),
                                                            lines: shortLines, preferences: .defaults)
+        var singleCard = shortTemporaryPreferences
+        singleCard.density = .detailed
+        singleCard.textSize = .extraLarge
+        let singleLines = [shortLines[0]]
+        let fitted = OverlayMetrics.sizing(lines: singleLines, preferences: singleCard, browseResults: false)
+        let content = fitted.content
+        let natural = CGSize(width: content.size.width, height: content.size.height - InspectionZoom.headerHeight)
+        let available = CGSize(width: requestedCard.width, height: requestedCard.height - InspectionZoom.headerHeight)
+        let scale = InspectionZoom.contentScale(natural: natural, available: available)
+        guard fitted.window == requestedCard, !content.compactNeighbors,
+              content.slots == OverlayMetrics.stableSlots(lines: singleLines, preferences: singleCard, width: content.size.width),
+              content.slots.height <= OverlayMetrics.pinnedBodyHeight(totalHeight: content.size.height),
+              abs(natural.width * scale - available.width) < 1 else {
+            fputs("self-test failed: single ticket wasted width or lost its saved size\n", stderr)
+            exit(1)
+        }
+        print("Single ticket used the full width of a short card without resizing the window")
         let bodyHeight = shortLayout.size.height - InspectionZoom.headerHeight
         let reserved = 2 * (OverlayMetrics.compactRowHeight(shortTemporaryPreferences) + OverlayMetrics.sectionSpacing)
         let measured = OverlayMetrics.stableSlots(lines: shortLines, preferences: shortTemporaryPreferences,
@@ -1651,6 +1708,7 @@ private actor ResolverConcurrencyProbe {
         let negativeDisplay = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
         let negativeScreen = CGRect(x: -1920, y: -120, width: 1920, height: 1080)
         let syntheticCapture = CapturePlan(
+            displayID: 2,
             rect: CGRect(x: -1820, y: 100, width: 200, height: 50),
             displayBounds: negativeDisplay,
             screenFrame: negativeScreen
@@ -1695,7 +1753,7 @@ private actor ResolverConcurrencyProbe {
         defaults.set("GLINT", forKey: "lastPPMProject")
         defaults.set("OTHER", forKey: "lastPMAProject")
         defaults.set(["local-demo": "OLD"], forKey: "lastAdditionalProjects")
-        ResolutionContext.recordConfirmedTracker(.pma, defaults: defaults)
+        pinned.persist(defaults: defaults, verifiedBy: .pma)
         guard defaults.data(forKey: "applicationResolutionHistoryV1") == legacyHistory,
               ResolutionContext.load(defaults: defaults) == ResolutionContext(lastSeenTracker: .pma,
                   ppmProject: "GLINT", pmaProject: "OTHER", additionalProjects: ["local-demo": "OLD"]) else {
