@@ -64,28 +64,29 @@ enum OverlayMetrics {
         ceil(max(24, 23 * preferences.textSize.scale))
     }
 
-    /// Keep a fixed slot on each side of the current ticket in a short
-    /// custom window. Measure against the saved size, independent of zoom.
+    /// Measure against the saved size, independent of zoom. Only Browse
+    /// reserves a fixed slot on either side of the current ticket.
     static func inspectionLayout(requested: CGSize, lines: [TicketLine],
                                  preferences: PresentationPreferences, browseResults: Bool = true) -> InspectionLayout {
         let width = max(360, requested.width)
         let slots = stableSlots(lines: lines, preferences: preferences, width: width)
-        guard browseResults, preferences.width == .custom, !lines.isEmpty else {
+        guard preferences.width == .custom, !lines.isEmpty else {
             let full = preferredHeight(count: lines.count, primary: slots.height, sticky: true, preferences: preferences)
             return InspectionLayout(size: CGSize(width: width, height: max(requested.height, full)), slots: slots)
         }
 
         let primary = slots.height
-        let adjacent = alternativeBlockHeight(count: 2, sticky: true, preferences: preferences)
+        let adjacent = browseResults
+            ? sectionSpacing + alternativeBlockHeight(count: 2, sticky: true, preferences: preferences) : 0
         let room = pinnedBodyHeight(totalHeight: requested.height)
-        if room >= primary + sectionSpacing + adjacent {
+        if room >= primary + adjacent {
             // Fit optional rows to the saved frame before shrinking any text.
             return InspectionLayout(size: CGSize(width: width, height: requested.height), slots: slots)
         }
 
         // If height limits the scale, the spare horizontal space can hold
         // more text per line. Use a single probe to choose the final width.
-        let overhead = pinnedReservedChromeHeight + 2 * (compactRowHeight(preferences) + sectionSpacing)
+        let overhead = pinnedReservedChromeHeight + (browseResults ? 2 * (compactRowHeight(preferences) + sectionSpacing) : 0)
         let header = InspectionZoom.headerHeight
         let available = max(1, requested.height - header)
         func fittedWidth(for height: CGFloat) -> CGFloat {
@@ -97,7 +98,7 @@ enum OverlayMetrics {
         let finalWidth = max(probe, fittedWidth(for: height))
         let finalSlots = finalWidth == max(probe, width)
             ? measured : stableSlots(lines: lines, preferences: preferences, width: finalWidth)
-        return InspectionLayout(size: CGSize(width: finalWidth, height: height), compactNeighbors: true, slots: finalSlots)
+        return InspectionLayout(size: CGSize(width: finalWidth, height: height), compactNeighbors: browseResults, slots: finalSlots)
     }
 
     // Presets follow content. A custom window keeps its saved dimensions

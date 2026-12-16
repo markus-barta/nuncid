@@ -228,6 +228,8 @@ jobs:
                       raise SystemExit(f"Neighbor leaked into {name}")
                   if card["navigation"][2] >= empty["navigation"][2]:
                       raise SystemExit(f"Result buttons remained in {name}")
+                  if zoom == "100" and (card["primary"][2] < 380 or card["source"][2] < 44):
+                      raise SystemExit(f"Single ticket left spare width or shrank the source target in {name}")
                   name = f"manual-lookup-{mode}-{zoom}"
                   preview(name, "--overlay-layout-probe", "--overlay-minimum-stress-probe",
                           "--overlay-zoom-probe", zoom, *flags, "--manual-lookup-capture-probe")
