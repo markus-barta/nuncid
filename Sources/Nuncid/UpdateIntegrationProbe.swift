@@ -16,9 +16,16 @@ import Combine
             try? value.write(to: result, atomically: true, encoding: .utf8)
         }
         let defaults = UserDefaults.standard
+        let interrupted = Bundle.main.object(forInfoDictionaryKey: "NuncidProbeInterruptStage") as? Bool == true
+        if interrupted, CommandLine.arguments.contains("--check-after-interruption-probe") {
+            guard Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "1",
+                  defaults.string(forKey: "updateProbe.preserved") == "yes" else { Darwin.exit(1) }
+            record("interrupted-preferences-preserved")
+            Darwin.exit(0)
+        }
         let normalQuit = Bundle.main.object(forInfoDictionaryKey: "NuncidProbeNormalQuit") as? Bool == true
         if Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "2" {
-            if normalQuit && !CommandLine.arguments.contains("--reopen-after-quit-probe") {
+            if interrupted || (normalQuit && !CommandLine.arguments.contains("--reopen-after-quit-probe")) {
                 record("unexpected-automatic-relaunch")
                 Darwin.exit(1)
             }
@@ -33,8 +40,16 @@ import Combine
         let menu = NSMenu()
         menu.addItem(MenuBarActionTarget.updateItem(.check, driver: driver))
         var attemptedRestart = false
+        var testingInterruption = false
         observation = driver.$state.sink { state in
+            if testingInterruption { return }
             if state == .ready {
+                if interrupted {
+                    testingInterruption = true
+                    record("ready;waiting-for-user")
+                    Task { @MainActor in await InterruptedStageProbe.run(record: record) }
+                    return
+                }
                 guard !attemptedRestart else { record("restart-did-not-resume"); Darwin.exit(1) }
                 record("ready;waiting-for-user")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
