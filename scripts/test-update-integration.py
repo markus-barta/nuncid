@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run real Sparkle rejection/install/relaunch only on an isolated CI Mac."""
 import base64
+import contextlib
+import datetime
 import functools
 import hashlib
 import http.server
@@ -8,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import select
 import subprocess
 import sys
 import tempfile
@@ -62,32 +65,99 @@ def verify_later_launch(installed, output, installed_at):
     print("Normal quit installed signed build 2 without a relaunch during observation, later launch preserved preferences")
 
 
-def verify_agent_loss(process, installed, identifier, output, started, old_hash):
-    # The helper was inside this randomized, signed CI bundle. A missing
-    # stage by itself would also pass on unrelated installer failures.
-    assert process.wait(timeout=15) == 0, "Interrupted fixture did not quit cleanly"
+DIAGNOSTIC = "Agent connection invalidated before installation began"
+
+
+def log_rows(data):
+    for line in data.splitlines():
+        if line.startswith(b"{"):
+            yield json.loads(line)
+
+
+@contextlib.contextmanager
+def observe_installer(installed):
     installer = (installed / "Contents/Frameworks/Sparkle.framework/Versions/Current/Autoupdate").resolve(strict=True)
     assert installer.is_relative_to(installed.resolve(strict=True))
-    diagnostic = "Agent connection invalidated before installation began"
-    predicate = f"processImagePath == {json.dumps(str(installer))} AND eventMessage CONTAINS {json.dumps(diagnostic)}"
-    deadline = time.monotonic() + 15
-    while True:
-        evidence = subprocess.run(["/usr/bin/log", "show", "--style", "ndjson", "--start", started,
-                                   "--predicate", predicate], capture_output=True, timeout=15, check=True)
-        matches = []
-        for line in evidence.stdout.splitlines():
-            if not line.startswith(b"{"):
+    # Limit the stream to this randomized bundle and one positive control.
+    # Compare resolved paths again below, including /var vs /private/var.
+    component = "/" + installed.parent.parent.name + "/installed/Nuncid.app/"
+    log = "/usr/bin/log"
+    control = f"Nuncid TEST {uuid.uuid4().hex} {DIAGNOSTIC}"
+    installer_filter = (f"processImagePath CONTAINS {json.dumps(component)} AND process == \"Autoupdate\" "
+                        f"AND eventMessage CONTAINS {json.dumps(DIAGNOSTIC)}")
+    predicate = f"({installer_filter}) OR (processImagePath == {json.dumps(log)} AND eventMessage == {json.dumps(control)})"
+    stream = subprocess.Popen([log, "stream", "--style", "ndjson", "--timeout", "180", "--predicate", predicate],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        # The stream may still be attaching. No host starts until an Error
+        # of the requested kind has made a full trip through this reader.
+        deadline = time.monotonic() + 8
+        next_send = 0
+        data = b""
+        while time.monotonic() < deadline and stream.poll() is None:
+            if time.monotonic() >= next_send:
+                command = subprocess.run([log, "emit", "--public", "--type", "error", control],
+                                         capture_output=True, timeout=3)
+                assert command.returncode == 0, "Error control unavailable"
+                next_send = time.monotonic() + 1
+            if not select.select([stream.stdout], [], [], 0.1)[0]:
                 continue
-            row = json.loads(line)
-            if row.get("processImagePath") == str(installer) and diagnostic in (row.get("eventMessage") or ""):
-                matches.append(row.get("processID"))
-        if matches:
-            assert len(matches) == 1 and isinstance(matches[0], int)
-            break
-        if time.monotonic() >= deadline:
-            raise AssertionError("Missing Sparkle agent-loss diagnostic for this fixture")
-        time.sleep(0.25)
+            block = os.read(stream.stdout.fileno(), 65536)
+            if not block:
+                break
+            lines, _, data = (data + block).rpartition(b"\n")
+            if any(row.get("processImagePath") == log and row.get("messageType") == "Error"
+                   and row.get("eventMessage") == control for row in log_rows(lines)):
+                print("Installer observer control Error matched", flush=True)
+                yield installer, installer_filter, stream, time.time_ns() // 1000
+                return
+        raise AssertionError("Installer observer control Error not observed")
+    finally:
+        if stream.poll() is None:
+            stream.terminate()
+        stream.wait(timeout=5)
+        stream.stdout.close()
 
+
+def verify_diagnostic(installed, observer):
+    installer, predicate, stream, started = observer
+    pid, launched, exited = map(int, (installed.parent.parent / "installer-receipt").read_text().split())
+    assert pid > 1 and started <= launched <= exited <= time.time_ns() // 1000
+
+    def during_installation(row):
+        stamp = datetime.datetime.strptime(row["timestamp"], "%Y-%m-%d %H:%M:%S.%f%z")
+        return launched <= round(stamp.timestamp() * 1_000_000) <= exited
+
+    def matches(data):
+        return sum(row.get("messageType") == "Error" and row.get("processID") == pid
+                   and DIAGNOSTIC in (row.get("eventMessage") or "")
+                   and Path(row.get("processImagePath") or "").resolve() == installer and during_installation(row)
+                   for row in log_rows(data))
+
+    # The independent build, signature and relaunch checks precede this.
+    # A missing line remains a failure even after a successful control.
+    deadline = time.monotonic() + 15
+    live = b""
+    seen = 0
+    while time.monotonic() < deadline:
+        if select.select([stream.stdout], [], [], 0.25)[0]:
+            block = os.read(stream.stdout.fileno(), 65536)
+            assert block, "Installer log stream stopped"
+            live += block
+        seen = matches(live.rpartition(b"\n")[0])
+        if seen:
+            break
+        history = subprocess.run(["/usr/bin/log", "show", "--style", "ndjson", "--last", "4m",
+                                  "--predicate", predicate], capture_output=True, timeout=15, check=True)
+        seen = matches(history.stdout)
+        if seen:
+            break
+    print("Installer diagnostic Error matches", seen)
+    assert seen == 1, "Missing or ambiguous Sparkle agent-loss diagnostic for this fixture"
+
+
+def verify_agent_loss(process, installed, identifier, output, observer, old_hash):
+    assert process.wait(timeout=15) == 0, "Interrupted fixture did not quit cleanly"
     info = plistlib.loads((installed / "Contents/Info.plist").read_bytes())
     assert info["CFBundleIdentifier"] == identifier and info["CFBundleVersion"] == "1"
     executable = installed / "Contents/MacOS/Nuncid"
@@ -96,6 +166,8 @@ def verify_agent_loss(process, installed, identifier, output, started, old_hash)
     assert output.read_text() == "interrupted-stage-cleared"
     subprocess.run([str(executable), "--check-after-interruption-probe"], timeout=15, check=True)
     assert output.read_text() == "interrupted-preferences-preserved"
+    print("Fixture stage cleared, installer exited and signed build 1 retained preferences", flush=True)
+    verify_diagnostic(installed, observer)
     print("Agent loss before installation cleared the fixture stage and preserved signed build 1 and preferences")
 
 
@@ -153,9 +225,9 @@ def fixture(mode):
     feed.write_bytes(ET.tostring(rss, encoding="utf-8", xml_declaration=True) + b"\n")
     sign(feed)
     log_path = ROOT / ".build" / f"update-{name}.log"
-    with log_path.open("w") as log:
+    observation = observe_installer(installed) if mode == "interrupt" else contextlib.nullcontext()
+    with log_path.open("w") as log, observation as observer:
         if mode == "interrupt":
-            started = time.strftime("%Y-%m-%d %H:%M:%S")
             old_hash = hashlib.sha256((installed / "Contents/MacOS/Nuncid").read_bytes()).digest()
         process = subprocess.Popen([str(installed / "Contents/MacOS/Nuncid")], stdout=log, stderr=log)
         try:
@@ -170,7 +242,7 @@ def fixture(mode):
                 time.sleep(1)
             assert observed == expected, f"Sparkle integration timed out: {observed}; inspect {log_path}"
             if mode == "interrupt":
-                return verify_agent_loss(process, installed, identifier, output, started, old_hash)
+                return verify_agent_loss(process, installed, identifier, output, observer, old_hash)
             if mode == "quit":
                 return installed, output, wait_for_quit_install(process, installed, identifier)
             installed_build = plistlib.loads((installed / "Contents/Info.plist").read_bytes())["CFBundleVersion"]

@@ -62,6 +62,19 @@ import Security
             Darwin.exit(1)
         }
 
+        let installer = agent.deletingLastPathComponent().appendingPathComponent("Autoupdate")
+        guard installer.resolvingSymlinksInPath().path == installer.path,
+              let installerPID = runningInstaller(at: installer),
+              let installerStart = startTime(installerPID), installerStart >= hostStart else {
+            record("missing-unique-fixture-installer")
+            Darwin.exit(1)
+        }
+        var exited = false
+        let watcher = DispatchSource.makeProcessSource(identifier: installerPID, eventMask: .exit, queue: .main)
+        watcher.setEventHandler { exited = true }
+        watcher.resume()
+        defer { watcher.cancel() }
+
         // Address this NSRunningApplication instance, never a PID or name
         // alone. Recheck identity after validation, without an actor yield.
         let pid = helper.processIdentifier
@@ -72,6 +85,7 @@ import Security
               same.bundleIdentifier == agentID,
               same.bundleURL?.resolvingSymlinksInPath().path == agent.path,
               same.executableURL?.resolvingSymlinksInPath().path == binary.path,
+              startTime(installerPID) == installerStart,
               !helper.isTerminated, startTime(pid) == started, helper.terminate() else {
             record("unverified-fixture-helper-or-quit-failed")
             Darwin.exit(1)
@@ -79,8 +93,17 @@ import Security
 
         let clearedBy = ContinuousClock.now + .seconds(15)
         while ContinuousClock.now < clearedBy {
-            if helper.isTerminated, let contents = try? files.contentsOfDirectory(atPath: installation.path),
+            if exited, helper.isTerminated, let contents = try? files.contentsOfDirectory(atPath: installation.path),
                contents.isEmpty {
+                let receipt = root.appendingPathComponent("installer-receipt")
+                do {
+                    let end = UInt64(Date().timeIntervalSince1970 * 1_000_000)
+                    let identity = "\(installerPID) \(installerStart) \(end)"
+                    try Data(identity.utf8).write(to: receipt, options: .withoutOverwriting)
+                } catch {
+                    record("missing-installer-receipt")
+                    Darwin.exit(1)
+                }
                 record("interrupted-stage-cleared")
                 NSApp.terminate(nil)
                 return
@@ -89,6 +112,21 @@ import Security
         }
         record("stage-not-cleared")
         Darwin.exit(1)
+    }
+
+    // Autoupdate is a command-line process. Only inspect references to
+    // this fixture's own executable. It receives no messages or signals.
+    private static func runningInstaller(at url: URL) -> pid_t? {
+        var pids = [pid_t](repeating: 0, count: 16)
+        let size = Int32(pids.count * MemoryLayout<pid_t>.stride)
+        let count = proc_listpidspath(UInt32(PROC_ALL_PIDS), 0, url.path, 0, &pids, size)
+        guard count > 0, count < size else { return nil }
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let matches = pids.prefix(Int(count) / MemoryLayout<pid_t>.stride).filter { pid in
+            pid > 1 && proc_pidpath(pid, &path, UInt32(path.count)) > 0 &&
+                URL(fileURLWithPath: String(cString: path)).resolvingSymlinksInPath().path == url.path
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     // LaunchServices may not know the launch date of either process.
