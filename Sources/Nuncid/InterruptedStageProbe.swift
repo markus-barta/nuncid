@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Darwin
 import Security
 
 /// Exercise Sparkle's loss of the progress agent before final replacement.
@@ -43,18 +44,18 @@ import Security
             }
         }
         let deadline = ContinuousClock.now + .seconds(15)
-        var helper: NSRunningApplication?
+        var candidate: (NSRunningApplication, UInt64)?
         while ContinuousClock.now < deadline {
             let matches = candidates()
             guard matches.count <= 1 else { break }
             if let app = matches.first, app.isFinishedLaunching {
-                helper = app
+                guard let started = startTime(app.processIdentifier) else { break }
+                candidate = (app, started)
                 break
             }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        guard let helper, let started = helper.launchDate, let hostStart = NSRunningApplication.current.launchDate,
-              started >= hostStart, helper.processIdentifier > 1,
+        guard let (helper, started) = candidate, let hostStart = startTime(getpid()), started >= hostStart,
               let folders = try? files.contentsOfDirectory(atPath: installation.path), folders.count == 1,
               let staged = folders.first, !staged.hasPrefix(".") else {
             record("missing-unique-fixture-stage-or-helper")
@@ -68,10 +69,10 @@ import Security
         guard current.count == 1, current[0].isEqual(helper),
               matchesSignedAgent(pid, at: agent),
               let same = NSRunningApplication(processIdentifier: pid), same.isEqual(helper),
-              same.bundleIdentifier == agentID, same.launchDate == started,
+              same.bundleIdentifier == agentID,
               same.bundleURL?.resolvingSymlinksInPath().path == agent.path,
               same.executableURL?.resolvingSymlinksInPath().path == binary.path,
-              !helper.isTerminated, helper.terminate() else {
+              !helper.isTerminated, startTime(pid) == started, helper.terminate() else {
             record("unverified-fixture-helper-or-quit-failed")
             Darwin.exit(1)
         }
@@ -88,6 +89,19 @@ import Security
         }
         record("stage-not-cleared")
         Darwin.exit(1)
+    }
+
+    // LaunchServices may not know the launch date of either process.
+    // Bind the live PID to its kernel start time across both checks.
+    private static func startTime(_ pid: pid_t) -> UInt64? {
+        guard pid > 1 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              info.pbi_pid == UInt32(pid), info.pbi_start_tvsec > 0,
+              info.pbi_start_tvusec < 1_000_000,
+              info.pbi_start_tvsec <= (UInt64.max - info.pbi_start_tvusec) / 1_000_000 else { return nil }
+        return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
     }
 
     private static func matchesSignedAgent(_ pid: pid_t, at url: URL) -> Bool {
