@@ -117,6 +117,25 @@ def check_source(name, frames):
                 or x + w > px + pw + 0.5 or y + h > py + ph + 0.5):
             raise SystemExit(f"Overlapping, clipped or shrunken source control in {name}")
 
+def check_single_margin(name, frames):
+    # Measured in window points even when heading and title scales differ.
+    if "resultKey" not in frames:
+        if "resultTitle" in frames or "summaryTitle" in frames:
+            raise SystemExit(f"Missing Single ticket key in {name}")
+        return
+    leading = frames["resultKey"][0]
+    if "resultTitle" in frames:
+        left, _, width, _ = frames["primary"]
+        x, _, title_width, _ = frames["resultTitle"]
+        if min(leading, x) < left + 5 or x + title_width > left + width + 0.5:
+            raise SystemExit(f"Text outside the Single ticket background in {name}")
+    if abs(leading - 10) > 0.5:
+        raise SystemExit(f"Misaligned Single ticket key in {name}")
+    for field in ("resultTitle", "summaryTitle"):
+        if field in frames and abs(frames[field][0] - leading) > 0.5:
+            raise SystemExit(f"Misaligned Single ticket {field} in {name}")
+
+
 def layout(name, zoom, *args, browse=True, preset=False):
     size = [] if preset else ["--overlay-minimum-stress-probe"]
     preview(name, "--overlay-probe", "--overlay-layout-probe", *size,
@@ -124,6 +143,8 @@ def layout(name, zoom, *args, browse=True, preset=False):
     frames = json.loads((output / f"{name}.json").read_text())
     print(f"Card frames {name} {frames}")
     check_source(name, frames)
+    if not browse:
+        check_single_margin(name, frames)
     return frames
 
 def compare(before, after, controls):
@@ -521,6 +542,7 @@ def cards(zoom):
                 "--overlay-zoom-probe", zoom, "--overlay-capture-probe", browse=False)
         frames = json.loads((output / f"{name}.json").read_text())
         print(f"Card frames {name} {frames}")
+        check_single_margin(name, frames)
         width, height = struct.unpack(">II", (output / f"{name}.png").read_bytes()[16:24])
         return width, height, frames["primary"][2]
 
@@ -533,6 +555,23 @@ def cards(zoom):
         raise SystemExit("Single ticket reserved height beyond its fitted content")
     if abs(enlarged_body - body * scale) > 2:
         raise SystemExit("Single ticket lost content scale at high zoom")
+
+    # Enter the real resize delegate path without changing window defaults.
+    for scale in ("30", "100", "300"):
+        for appearance in ("light", "dark"):
+            flags = ["--overlay-layout-dark-probe"] if appearance == "dark" else []
+            if scale == "300":
+                flags += ["--overlay-max-type-probe"]
+            for phase in ("steady", "resizing"):
+                extra = ["--overlay-live-resize-probe"] if phase == "resizing" else []
+                label = f"single-margin-{appearance}-{scale}-{phase}"
+                sample = layout(label, scale, *flags, *extra, browse=False)
+                if "resultKey" not in sample or not {"summaryTitle", "resultTitle"}.intersection(sample):
+                    raise SystemExit(f"No measurable Single text in {label}")
+                if ("resizing" in sample) != (phase == "resizing"):
+                    raise SystemExit(f"Wrong resize state in {label}")
+                if scale == "300" and ("maxType" not in sample or "resultTitle" not in sample):
+                    raise SystemExit(f"Missing full card at maximum type in {label}")
 
     # Open on a long ticket, then select its shorter peer in the same window.
     # Compare action rectangles in screen pixels, including any panel movement.
@@ -570,6 +609,8 @@ def cards(zoom):
                 frames = json.loads((output / f"{name}.json").read_text())
                 print(f"Card frames {name} {frames}")
                 check_source(name, frames)
+                if not browse:
+                    check_single_margin(name, frames)
                 if mixed and "summary" not in frames:
                     raise SystemExit(f"Expected a Browse summary for {name}")
                 start = frames["summaryTitle" if "summary" in frames else "resultTitle"][1]
@@ -613,7 +654,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 149, "cards-100": 179}
+    counts = {"settings": 100, "cards-30": 149, "cards-100": 191}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:
