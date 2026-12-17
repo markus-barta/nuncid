@@ -781,9 +781,6 @@ struct PrimaryResultCard: View {
         .measureForCardProbe("primary")
         .clipped()
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.82)))
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color.accentColor).frame(width: 4).padding(.vertical, 10)
-        }
     }
 }
 
@@ -1658,11 +1655,8 @@ private struct OverlayContent: View {
             // Optional details must grow below the link, even while browsing.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .overlay {
-                // Keep the full card's selection cue in the existing margin.
-                Capsule().fill(Color.accentColor).frame(width: 3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 2).padding(.horizontal, -7)
-                    .allowsHitTesting(false).accessibilityHidden(true)
+                selectionOutline(indices, compact: true)
+                    .padding(.horizontal, -6)
             }
             .measureForCardProbe("primary")
             if browseResults { summaryNeighbor(indices.next.first, previous: false) }
@@ -1721,6 +1715,17 @@ private struct OverlayContent: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: chromeVisible)
     }
 
+    // Only distinguish a selection when another result is actually
+    // visible. Keep a single neutral point even when the body zooms.
+    @ViewBuilder private func selectionOutline(_ neighbors: (previous: [Int], next: [Int]), compact: Bool) -> some View {
+        if browseResults && (!neighbors.previous.isEmpty || !neighbors.next.isEmpty) {
+            RoundedRectangle(cornerRadius: compact ? 6 : 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.35), lineWidth: compact ? 1 : 1 / bodyScale)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
     private func resultBody(_ line: TicketLine, row: OverlayMetrics.ActionRow?) -> some View {
         let slots = baseline?.slots ?? OverlayMetrics.stableSlots(lines: lines, preferences: preferences, width: contentSize.width)
         let neighbors = neighborIndices(primary: slots.height)
@@ -1740,6 +1745,7 @@ private struct OverlayContent: View {
                     reduceMotion: reduceMotion
                 )
             )
+            .overlay { selectionOutline(neighbors, compact: false) }
             if browseResults { neighborResults(indices: neighbors.next, title: "NEXT") }
         }
         .animation(
