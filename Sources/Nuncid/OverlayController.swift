@@ -848,13 +848,19 @@ struct TrackerChoice {
     var previousTracker: Tracker?
     var highlighted: Int?
     let selection = TrackerSelection()
-    var reveal = false
+    var reveal: UUID?
     let answer: (UUID, Tracker?) -> Void
 
-    mutating func move(_ step: Int) {
+    @MainActor mutating func requestReveal() {
+        reveal = UUID()
+        selection.request = reveal
+    }
+
+    @MainActor mutating func move(_ step: Int) {
         guard !options.isEmpty else { return }
         let start = highlighted ?? (step > 0 ? -1 : 0)
         highlighted = CircularNavigation.advancedIndex(current: start, direction: step, count: options.count)
+        requestReveal()
     }
 
     @MainActor func submit(reveal: () -> Void) {
@@ -868,6 +874,13 @@ struct TrackerChoice {
 /// Read its current clipping at Return, including scroll bar and VoiceOver
 /// movement. A recycled or detached row cannot authorize a lookup.
 final class TrackerSelection {
+    @MainActor fileprivate var request: UUID?
+    #if DEBUG
+    @MainActor fileprivate var holdReveal = false
+    @MainActor fileprivate var deferredReveal: (() -> Void)?
+    @MainActor fileprivate var scrollCommands = 0
+    #endif
+
     // SwiftUI can update an outgoing marker after the incoming one.
     // Each view reports only its own index, even on a rapid wrap back.
     private let rows = NSMapTable<NSView, NSNumber>.weakToStrongObjects()
@@ -899,23 +912,109 @@ private struct TrackerSelectionMarker: NSViewRepresentable {
     }
 }
 
+/// The destination may be outside the lazy grid's realized rows. Ask
+/// AppKit to expose its known rectangle once the scroll view is laid out.
+/// This view sits behind the full grid, never on a recycled row.
+private struct TrackerRowReveal: NSViewRepresentable {
+    let selection: TrackerSelection
+    let request: UUID?
+    let row: Int?
+    let height: CGFloat
+    static let spacing: CGFloat = 4
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+
+    func updateNSView(_ view: Surface, context: Context) {
+        view.target = self
+        view.schedule()
+    }
+
+    final class Surface: NSView {
+        override var isFlipped: Bool { true }
+        var target: TrackerRowReveal?
+        private weak var clip: NSClipView?
+        private var previous = CGRect.zero
+        private var scheduled = false
+        private var revealing = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let clip {
+                NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip)
+            }
+            clip = nil
+            guard window != nil, let content = enclosingScrollView?.contentView else { return }
+            clip = content
+            previous = content.bounds
+            content.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification,
+                                                   object: content)
+            schedule()
+        }
+
+        @objc private func moved() {
+            guard let clip else { return }
+            let old = previous
+            previous = clip.bounds
+            if previous.size != old.size {
+                schedule()
+            } else if previous.origin != old.origin, !revealing {
+                // Invalidate immediately, even if the user scrolls back
+                // to the same offset before the pending reveal can run.
+                target?.selection.request = nil
+            }
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            let changed = newSize != frame.size
+            super.setFrameSize(newSize)
+            if changed { schedule() }
+        }
+
+        func schedule() {
+            guard !scheduled, target?.request != nil else { return }
+            scheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scheduled = false
+                self.reveal()
+            }
+        }
+
+        private func reveal() {
+            guard window != nil, let clip, let target, let request = target.request, let row = target.row else { return }
+            let rect = CGRect(x: 0, y: CGFloat(row) * (target.height + TrackerRowReveal.spacing),
+                              width: 1, height: target.height)
+            guard clip.bounds.height > 0, bounds.contains(rect), !visibleRect.contains(rect) else { return }
+            let selection = target.selection
+            let perform = { [weak self, weak selection] in
+                guard let self, let selection, self.window != nil, self.target?.request == request,
+                      selection.request == request else { return }
+                #if DEBUG
+                selection.scrollCommands += 1
+                #endif
+                self.revealing = true
+                _ = self.scrollToVisible(rect)
+                self.revealing = false
+            }
+            #if DEBUG
+            if selection.holdReveal {
+                selection.deferredReveal = perform
+                return
+            }
+            #endif
+            perform()
+        }
+    }
+}
+
 /// Occupy the result slot without moving the header, changing the panel
 /// size or discarding the ticket underneath. Nothing starts selected.
 private struct TrackerChoiceView: View {
     let choice: TrackerChoice
     let compact: Bool
 
-    private struct Reveal: Equatable, PreferenceKey {
-        let index: Int
-        let requested: Bool
-        let viewport: CGSize
-
-        static var defaultValue: Reveal? { nil }
-        static func reduce(value: inout Reveal?, nextValue: () -> Reveal?) {
-            value = nextValue() ?? value
-        }
-    }
-
+    private var rowHeight: CGFloat { compact ? 30 : 34 }
     private var sole: Bool { choice.options.count == 1 }
     private var previous: Tracker? {
         guard sole, choice.previousTracker != choice.options.first else { return nil }
@@ -982,61 +1081,47 @@ private struct TrackerChoiceView: View {
             if !compact {
                 Text(explanation).font(.callout).settingsInstruction()
             }
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 4) {
-                        ForEach(choice.options.indices, id: \.self) { index in
-                            let tracker = choice.options[index]
-                            let active = choice.highlighted == index
-                            Button {
-                                choice.answer(choice.id, tracker)
-                            } label: {
-                                HStack(spacing: compact ? 5 : 8) {
-                                    if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
-                                    Text(verbatim: label(for: tracker))
-                                        .font(.system(size: compact ? 11 : 13, weight: .medium, design: .monospaced))
-                                        .multilineTextAlignment(.leading).fixedSize()
-                                        .measureForCardProbe(active ? "selectedTrackerName" : "trackerName\(index)")
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, compact ? 7 : 10).frame(minHeight: compact ? 30 : 34)
-                                .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
-                                            in: RoundedRectangle(cornerRadius: 7))
-                                .contentShape(Rectangle())
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: TrackerRowReveal.spacing) {
+                    ForEach(choice.options.indices, id: \.self) { index in
+                        let tracker = choice.options[index]
+                        let active = choice.highlighted == index
+                        Button {
+                            choice.answer(choice.id, tracker)
+                        } label: {
+                            HStack(spacing: compact ? 5 : 8) {
+                                if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
+                                Text(verbatim: label(for: tracker))
+                                    .font(.system(size: compact ? 11 : 13, weight: .medium, design: .monospaced))
+                                    .multilineTextAlignment(.leading).fixedSize()
+                                    .measureForCardProbe(active ? "selectedTrackerName" : "trackerName\(index)")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
-                            .accessibilityAddTraits(active ? .isSelected : [])
-                            .background {
-                                if active {
-                                    TrackerSelectionMarker(selection: choice.selection, index: index)
-                                        .allowsHitTesting(false).accessibilityHidden(true)
-                                }
-                            }
-                            .measureForCardProbe("option\(index)")
-                            .id(index)
+                            .padding(.horizontal, compact ? 7 : 10).frame(height: rowHeight)
+                            .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
+                                        in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                        .background {
+                            if active {
+                                TrackerSelectionMarker(selection: choice.selection, index: index)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        .measureForCardProbe("option\(index)")
                     }
                 }
-                .measureForCardProbe("choiceList")
-                // Up can arrive before the list settles. Reveal for the
-                // actual viewport size, never for a change in scroll offset.
                 .background {
-                    GeometryReader { viewport in
-                        if let index = choice.highlighted, viewport.size.width > 0, viewport.size.height > 0 {
-                            let target = Reveal(index: index, requested: choice.reveal, viewport: viewport.size)
-                            Color.clear.preference(key: Reveal.self, value: target)
-                        }
-                    }
-                }
-                .onPreferenceChange(Reveal.self) { target in
-                    // AppKit can still report visibility for the previous
-                    // frame here. Check it at Return, after layout.
-                    guard let target else { return }
-                    reader.scrollTo(target.index)
+                    TrackerRowReveal(selection: choice.selection, request: choice.reveal,
+                                     row: choice.highlighted.map { $0 / columns.count }, height: rowHeight)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
+            .measureForCardProbe("choiceList")
         }
         .padding(.horizontal, 8)
     }
@@ -2067,7 +2152,11 @@ struct AppearanceCardPreview: View {
         entry.draft = draft
     }
 
-    @Published var trackerChoice: TrackerChoice?
+    @Published var trackerChoice: TrackerChoice? {
+        didSet {
+            if oldValue?.id != trackerChoice?.id { oldValue?.selection.request = nil }
+        }
+    }
     @Published var guidance: EntryGuidance?
     @Published var retry: LookupAction?
     @Published var preferences = PresentationPreferences.load()
@@ -2721,6 +2810,39 @@ private struct OverlayRootView: View {
         let clip = scroll.contentView
         clip.scroll(to: CGPoint(x: 0, y: document.bounds.height - clip.bounds.height))
         scroll.reflectScrolledClipView(clip)
+        // Hold the first request before its final identity check. A
+        // round trip through two offscreen positions must revoke it.
+        let selection = choice.selection
+        selection.holdReveal = true
+        defer { selection.holdReveal = false; selection.deferredReveal = nil }
+        guard !selection.isVisible(0), debugReturn(), replies.isEmpty, debugReturn(release: true) else {
+            return ["hidden tracker answered before the scroll barrier"]
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while selection.deferredReveal == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        guard let release = selection.deferredReveal, selection.request != nil else {
+            return ["tracker reveal did not reach the scroll barrier"]
+        }
+        let bottom = clip.bounds.origin
+        let commands = selection.scrollCommands
+        clip.scroll(to: CGPoint(x: bottom.x, y: bottom.y - 40))
+        scroll.reflectScrolledClipView(clip)
+        guard clip.bounds.origin != bottom, selection.request == nil, !selection.isVisible(0) else {
+            return ["manual scrolling failed to cancel a pending reveal"]
+        }
+        clip.scroll(to: bottom)
+        scroll.reflectScrolledClipView(clip)
+        selection.holdReveal = false
+        selection.deferredReveal = nil
+        release()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        guard clip.bounds.origin == bottom, selection.scrollCommands == commands,
+              !selection.isVisible(0), replies.isEmpty, debugChoice?.id == choice.id, debugChoice?.highlighted == 0 else {
+            return ["cancelled tracker reveal moved or answered after manual scrolling"]
+        }
+        print("Manual scroll cancelled a pending tracker reveal even after returning to the same offset")
         guard !choice.selection.isVisible(0), debugReturn(), replies.isEmpty,
               debugChoice?.highlighted == 0, debugChoice?.id == choice.id, await firstVisible(),
               debugReturn(repeated: true), replies.isEmpty, debugReturn(release: true),
@@ -3512,7 +3634,7 @@ private struct OverlayRootView: View {
             if let choice = viewState.trackerChoice {
                 panel.contentView?.layoutSubtreeIfNeeded()
                 choice.submit {
-                    if viewState.trackerChoice?.id == choice.id { viewState.trackerChoice?.reveal.toggle() }
+                    if viewState.trackerChoice?.id == choice.id { viewState.trackerChoice?.requestReveal() }
                 }
             } else { onInput?(.submit) }
             return true
