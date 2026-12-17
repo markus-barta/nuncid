@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [261217084718.0.0] - 2026-12-17
+
+- Check the repository before looking up a pull request or workflow run inferred from a command on screen. Complete GitHub links still work directly (NUNCID-327, NUNCID-323).
+- Keep a tracker choice or a missed ticket on screen separate from a saved pin. Entering a number there no longer borrows an unrelated project from that pin (NUNCID-332, NUNCID-333).
+- Scan lists of ticket keys faster by skipping duplicate work in the text parser (NUNCID-331).
+- Show more of a wrapped title on small Single ticket cards and keep the source link clear of hints and Retry (NUNCID-328, NUNCID-334).
+- Make the selected Settings page easier to read. In the tracker chooser, Return only confirms a visible selection (NUNCID-288, NUNCID-292).
+
 ## [261216115458.0.0] - 2026-12-16
 
 - Find likely ticket keys faster in dense text. Nuncid skips distant rows before comparing their characters (NUNCID-320).
