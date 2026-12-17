@@ -22,6 +22,19 @@ struct ReleaseNote: Identifiable, Equatable {
 enum ReleaseHistory {
     static let notes: [ReleaseNote] = [
         ReleaseNote(
+            version: "261217084718.0.0",
+            isoDate: "2026-12-17",
+            date: "17 December 2026",
+            theme: "Lookups",
+            headline: "Check the repository.",
+            intro: "Nuncid asks before looking up a pull request or run inferred from a command on screen. Complete GitHub links still work directly.",
+            items: [
+                ReleaseNoteItem(label: "Saved pins", detail: "When a ticket on screen needs a tracker or can’t be found, entering a number won’t switch you to an unrelated saved project."),
+                ReleaseNoteItem(label: "Small cards", detail: "Single ticket makes more room for wrapped titles and keeps hints and Retry clear of the source link.")
+            ],
+            versionScheme: .calVer3
+        ),
+        ReleaseNote(
             version: "261216115458.0.0",
             isoDate: "2026-12-16",
             date: "16 December 2026",
