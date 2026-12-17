@@ -941,14 +941,27 @@ private struct TrackerRowReveal: NSViewRepresentable {
             super.viewDidMoveToWindow()
             if let clip {
                 NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip)
+                NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: clip)
             }
             clip = nil
             guard window != nil, let content = enclosingScrollView?.contentView else { return }
             clip = content
             previous = content.bounds
             content.postsBoundsChangedNotifications = true
+            content.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(resized), name: NSView.frameDidChangeNotification,
+                                                   object: content)
             NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification,
                                                    object: content)
+            schedule()
+        }
+
+        // A clip's bounds can follow a frame resize without a bounds
+        // notification. Never infer the cause of an origin change from
+        // a cached size alone.
+        @objc private func resized() {
+            guard let clip else { return }
+            previous = clip.bounds
             schedule()
         }
 
@@ -956,9 +969,8 @@ private struct TrackerRowReveal: NSViewRepresentable {
             guard let clip else { return }
             let old = previous
             previous = clip.bounds
-            if previous.size != old.size {
-                schedule()
-            } else if previous.origin != old.origin, !revealing {
+            if previous.size != old.size { schedule() }
+            if previous.origin != old.origin, !revealing {
                 // Invalidate immediately, even if the user scrolls back
                 // to the same offset before the pending reveal can run.
                 target?.selection.request = nil
@@ -2808,11 +2820,24 @@ private struct OverlayRootView: View {
         guard await firstVisible(), let scroll = choice.selection.visibleRow(at: 0)?.enclosingScrollView,
               let document = scroll.documentView else { return ["missing visible first tracker or scroller"] }
         let clip = scroll.contentView
-        clip.scroll(to: CGPoint(x: 0, y: document.bounds.height - clip.bounds.height))
-        scroll.reflectScrolledClipView(clip)
+        let selection = choice.selection
+        func firstScrollWins() async -> Bool {
+            guard selection.request != nil, selection.isVisible(0), clip.window != nil else { return false }
+            let commands = selection.scrollCommands
+            let bottom = CGPoint(x: 0, y: document.bounds.height - clip.bounds.height)
+            clip.scroll(to: bottom)
+            scroll.reflectScrolledClipView(clip)
+            guard selection.request == nil, !selection.isVisible(0), clip.bounds.origin == bottom else { return false }
+            // Let any already queued reveal reach its identity check.
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            return clip.bounds.origin == bottom && selection.scrollCommands == commands &&
+                !selection.isVisible(0) && replies.isEmpty
+        }
+        guard await firstScrollWins() else { return ["first manual tracker scroll lost after initial layout"] }
         // Hold the first request before its final identity check. A
         // round trip through two offscreen positions must revoke it.
-        let selection = choice.selection
         selection.holdReveal = true
         defer { selection.holdReveal = false; selection.deferredReveal = nil }
         guard !selection.isVisible(0), debugReturn(), replies.isEmpty, debugReturn(release: true) else {
@@ -2843,6 +2868,26 @@ private struct OverlayRootView: View {
             return ["cancelled tracker reveal moved or answered after manual scrolling"]
         }
         print("Manual scroll cancelled a pending tracker reveal even after returning to the same offset")
+        guard !selection.isVisible(0), debugReturn(), replies.isEmpty,
+              debugChoice?.highlighted == 0, debugChoice?.id == choice.id, await firstVisible(),
+              debugReturn(repeated: true), replies.isEmpty, debugReturn(release: true) else {
+            return ["hidden tracker submitted or lost the reveal after cancellation"]
+        }
+        guard debugOnProbeDisplay, let screen = NuncidWindowPlacement.probeScreen ?? panel.screen else {
+            return ["missing display for the first scroll after resize"]
+        }
+        let oldSize = clip.frame.size
+        var size = panel.frame.size
+        size.height += size.height >= InspectionZoom.minimumWindow.height + 16 ? -16 : 16
+        let origin = PanelPlacement.clamped(origin: panel.frame.origin, size: size, visibleFrame: screen.visibleFrame)
+        let frame = CGRect(origin: origin, size: size)
+        guard screen.visibleFrame.contains(frame) else { return ["scroll resize outside probe display"] }
+        panel.setFrame(frame, display: true)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        guard debugOnProbeDisplay, clip.frame.size != oldSize, await firstVisible(), await firstScrollWins() else {
+            return ["first manual tracker scroll lost after resizing"]
+        }
+        print("First manual tracker scroll won after initial layout and a viewport resize")
         guard !choice.selection.isVisible(0), debugReturn(), replies.isEmpty,
               debugChoice?.highlighted == 0, debugChoice?.id == choice.id, await firstVisible(),
               debugReturn(repeated: true), replies.isEmpty, debugReturn(release: true),
