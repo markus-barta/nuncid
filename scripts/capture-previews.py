@@ -654,7 +654,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 149, "cards-100": 179}
+    counts = {"settings": 100, "cards-30": 149, "cards-100": 191}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:
