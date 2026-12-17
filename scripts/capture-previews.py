@@ -179,6 +179,7 @@ def check_status(name, frames, zoom, busy=False):
 
 
 def cards(zoom):
+    ax_failures = []
     empty = layout(f"empty-{zoom}", zoom, "--overlay-empty-probe")
     check_status("empty", empty, zoom)
     for mode in ("light", "dark"):
@@ -272,7 +273,7 @@ def cards(zoom):
             raise SystemExit(f"Single ticket left spare width or shrank the source target in {name}")
         # A live number draft can match the current key. Keep it until the
         # reply arrives. Then only Browse keeps the second copy.
-        issue = [*flags, "--overlay-first-probe", "--overlay-guidance-probe"]
+        issue = [*flags, "--overlay-first-probe", "--overlay-guidance-probe", "--overlay-key-accessibility-probe"]
         verified = [*issue, "--overlay-verified-issue-probe"]
         draft = layout(f"same-draft-{mode}-{zoom}", zoom, *issue, browse=False, preset=True)
         finished = layout(f"same-completed-{mode}-{zoom}", zoom, *verified, browse=False, preset=True)
@@ -280,6 +281,14 @@ def cards(zoom):
         if "chip" not in draft or "chip" in finished or "chip" not in retained or "resultKey" not in retained:
             raise SystemExit(f"Wrong manual lookup key visibility at {mode} {zoom}")
         compare(draft, finished, ("resultKey", "resultState", "source", "navigation", "close", "pin", "zoom"))
+        for variant, sample, expected in (("typed", draft, 2), ("verified", finished, 1), ("browse", retained, 2)):
+            counts = sample.get("keyAX", [])
+            print(f"Key AX {mode}-{zoom}-{variant} {counts}")
+            if (len(counts) != 10 or counts[0] < expected + 2 or counts[1] != expected or counts[3] != 1
+                    or counts[5] != 0 or counts[6] != 1 or sum(counts[7:]) == 0):
+                ax_failures.append((mode, zoom, variant, counts))
+            elif variant == "verified" and (counts[2] > 0 or counts[4] > 0):
+                ax_failures.append((mode, zoom, "extra static or unclassified key", counts))
         name = f"manual-lookup-{mode}-{zoom}"
         preview(name, "--overlay-layout-probe", "--overlay-minimum-stress-probe",
                 "--overlay-zoom-probe", zoom, *flags, "--manual-lookup-capture-probe")
@@ -502,6 +511,8 @@ def cards(zoom):
             if top + 0.5 < edge < top + height - 0.5:
                 raise SystemExit(f"Input guidance cuts through {row} in {mode} at {zoom}%: {invalid}")
 
+    if ax_failures:
+        raise SystemExit(f"Unverified Single ticket accessibility counts: {ax_failures}")
     if zoom == "30":
         return
 

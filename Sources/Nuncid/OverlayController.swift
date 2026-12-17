@@ -3073,7 +3073,53 @@ private struct OverlayRootView: View {
         guard let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: representation)
         guard let data = representation.representation(using: .png, properties: [:]) else { return nil }
-        return ProbeImage(png: data, frames: CardLayoutProbe.enabled ? CardLayoutProbe.frames(in: view) : nil)
+        var frames = CardLayoutProbe.enabled ? CardLayoutProbe.frames(in: view) : nil
+        if frames != nil, AutomatedWindowProbe.active, CommandLine.arguments.contains("--overlay-capture-probe"),
+           CommandLine.arguments.contains("--overlay-key-accessibility-probe"), let line = selectedLine {
+            frames?["keyAX"] = Self.keyCounts(in: view, key: line.key, link: SourceCaption(line).label(linked: true))
+        }
+        return ProbeImage(png: data, frames: frames)
+    }
+
+    /// Diagnostic branch only. Inspect this synthetic card's own accessible
+    /// children. Export counts only. No system AX client or settings change.
+    private static func keyCounts(in root: NSView, key: String, link: String) -> [CGFloat] {
+        var seen = Set<ObjectIdentifier>()
+        guard let window = root.window, window.isVisible, !root.isHiddenOrHasHiddenAncestor else { return [] }
+        var exact = 0, embedded = 0, actions = 0, other = 0, unknown = 0
+        var pins = 0
+        func visit(_ object: Any, depth: Int) {
+            guard depth <= 24, seen.count < 256, let element = object as? NSAccessibilityProtocol else {
+                unknown += 1
+                return
+            }
+            guard seen.insert(ObjectIdentifier(element)).inserted else { return }
+            let role = element.accessibilityRole()
+            let value = element.accessibilityValue()
+            let fields = [element.accessibilityLabel(), element.accessibilityTitle(), value as? String,
+                          (value as? NSAttributedString)?.string].compactMap { $0 }
+            if role == .button, fields.contains("Unpin card") { pins += 1 }
+            if fields.contains(where: { $0.contains(key) }) {
+                if role == .staticText {
+                    if fields.contains(key) { exact += 1 } else { embedded += 1 }
+                } else if (role == .link || role == .button) && fields.contains(link) {
+                    actions += 1
+                } else {
+                    other += 1
+                }
+            }
+            let children = element.accessibilityChildren() ?? []
+            for child in children { visit(child, depth: depth + 1) }
+            if children.isEmpty, role == .group {
+                for child in element.accessibilityChildrenInNavigationOrder() ?? [] { visit(child, depth: depth + 1) }
+            }
+        }
+        let children = window.accessibilityChildren() ?? []
+        let unignored = NSAccessibility.unignoredChildren(from: [root])
+        let content = root.accessibilityChildren() ?? []
+        for child in children + unignored + content { visit(child, depth: 0) }
+        return [seen.count, exact, embedded, actions, other, unknown, pins,
+                children.count, unignored.count, content.count].map { CGFloat($0) }
     }
 
     func captureProbe(to url: URL) { probeImage()?.save(to: url) }
@@ -3107,6 +3153,19 @@ private struct OverlayRootView: View {
     /// Only static layout fixtures may finish early. Preserve the normal
     /// capture deadline if focus, pixels or measured frames are unsettled.
     func captureStaticLayout(to url: URL, deadline: DispatchTime) {
+        if AutomatedWindowProbe.active, CommandLine.arguments.contains("--overlay-key-accessibility-probe") {
+            panel.makeKeyAndOrderFront(nil)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            _ = panel.accessibilityChildren()
+            if let root = panel.contentView {
+                _ = NSAccessibility.unignoredChildren(from: [root])
+            }
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [self] in
+                panel.contentView?.layoutSubtreeIfNeeded()
+                captureProbe(to: url)
+            }
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
             let first = panel.isKeyWindow ? probeImage() : nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
