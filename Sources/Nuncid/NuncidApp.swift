@@ -1171,7 +1171,11 @@ struct SettingsConfirmation {
                 }
             }
             if CommandLine.arguments.contains("--overlay-guidance-probe") {
-                overlay.setInput(overlay.selectedLine?.key)
+                if CommandLine.arguments.contains("--overlay-verified-issue-probe"), let line = overlay.selectedLine {
+                    overlay.showVerifiedIssue(line, key: line.key, generation: 1)
+                } else {
+                    overlay.setInput(overlay.selectedLine?.key)
+                }
                 if CommandLine.arguments.contains("--overlay-invalid-entry-probe") {
                     let message: EntryGuidance = CommandLine.arguments.contains("--overlay-layout-dark-probe")
                         ? .noProjects : .pullRequest

@@ -270,6 +270,16 @@ def cards(zoom):
                     raise SystemExit(f"{banner} overlaps the minimum card in {mode}: {tight}")
         if zoom == "100" and (card["primary"][2] < 380 or card["source"][2] < 44):
             raise SystemExit(f"Single ticket left spare width or shrank the source target in {name}")
+        # A live number draft can match the current key. Keep it until the
+        # reply arrives. Then only Browse keeps the second copy.
+        issue = [*flags, "--overlay-first-probe", "--overlay-guidance-probe"]
+        verified = [*issue, "--overlay-verified-issue-probe"]
+        draft = layout(f"same-draft-{mode}-{zoom}", zoom, *issue, browse=False, preset=True)
+        finished = layout(f"same-completed-{mode}-{zoom}", zoom, *verified, browse=False, preset=True)
+        retained = layout(f"same-browse-{mode}-{zoom}", zoom, *verified, preset=True)
+        if "chip" not in draft or "chip" in finished or "chip" not in retained or "resultKey" not in retained:
+            raise SystemExit(f"Wrong manual lookup key visibility at {mode} {zoom}")
+        compare(draft, finished, ("resultKey", "resultState", "source", "navigation", "close", "pin", "zoom"))
         name = f"manual-lookup-{mode}-{zoom}"
         preview(name, "--overlay-layout-probe", "--overlay-minimum-stress-probe",
                 "--overlay-zoom-probe", zoom, *flags, "--manual-lookup-capture-probe")
@@ -613,7 +623,7 @@ def main(suite):
         cards("30")
     if suite in ("cards-100", "all"):
         cards("100")
-    counts = {"settings": 100, "cards-30": 149, "cards-100": 179}
+    counts = {"settings": 100, "cards-30": 155, "cards-100": 185}
     expected = sum(counts.values()) if suite == "all" else counts[suite]
     found = len(list(output.glob("*.png")))
     if found != expected:

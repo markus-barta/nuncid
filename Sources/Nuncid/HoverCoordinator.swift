@@ -579,6 +579,8 @@ enum LookupSourceLifecyclePolicy {
         guard manualFailures.isEmpty else { return manualFailures }
         let refreshFailures = await checkProjectRefresh(near: center)
         guard refreshFailures.isEmpty else { return refreshFailures }
+        let singleFailures = await checkSingleManualResult(near: center)
+        guard singleFailures.isEmpty else { return singleFailures }
         let navigationFailures = await checkEntryCancellation(near: center, defaults: defaults)
         guard navigationFailures.isEmpty else { return navigationFailures }
         let escapeFailures = await checkTicketEscape(near: center, defaults: defaults)
@@ -2232,6 +2234,79 @@ enum LookupSourceLifecyclePolicy {
         return []
     }
 
+    private static func checkSingleManualResult(near center: CGPoint) async -> [String] {
+        let suite = "NuncidSelfTests.SingleResult.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return ["missing Single ticket fixture"] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = TrackerDirectory(connections: TrackerConnection.defaults, projects: [], persists: false)
+        let started = AsyncStream<Void>.makeStream()
+        let finish = AsyncStream<Void>.makeStream()
+        let typing = AsyncStream<Void>.makeStream()
+        let resolver = TicketResolver(lookupForTesting: { spec in
+            guard case let .issue(tracker, key) = spec else { return nil }
+            if key == "VIEW-2" {
+                started.continuation.finish()
+                for await _ in finish.stream {}
+            }
+            return TicketLine(key: key, state: "open", title: "Synthetic", source: tracker.rawValue)
+        })
+        let coordinator = HoverCoordinator(testResolver: resolver, defaults: defaults)
+        let card = coordinator.overlay
+        defer {
+            coordinator.resetEditing()
+            typing.continuation.finish()
+            finish.continuation.finish()
+            card.hide()
+        }
+        card.debugSetBrowsing(false)
+        card.showExploration([], status: "Look up a ticket", near: center)
+        card.pin()
+        guard card.debugOnProbeDisplay else { return ["Single ticket fixture left the probe display"] }
+        coordinator.resolveDirect(project: "VIEW", number: 1, explicitTracker: .ppm, directory: directory)
+        guard card.debugInputVisible, card.debugKeyHint == .resolving else { return ["pending key disappeared"] }
+        await coordinator.editTask?.value
+        guard let first = card.selectedLine, first.key == "VIEW-1", card.debugInput == first.key,
+              card.debugCompletion == coordinator.directGeneration, !card.debugInputVisible else {
+            return ["Single ticket repeated a completed key"]
+        }
+        card.debugSetBrowsing(true)
+        guard card.debugInputVisible else { return ["Browse lost its retained key"] }
+        card.debugSetBrowsing(false)
+        card.showGuidance(.number)
+        guard !card.debugInputVisible, card.dismissGuidance() else { return ["guidance restored a duplicate"] }
+        coordinator.handleInput(.digits("1"))
+        guard card.debugInputVisible, card.debugInput == first.key, card.debugCompletion == nil,
+              coordinator.editState.numberBuffer == "1" else { return ["same-key edit hidden or appended"] }
+        coordinator.escapeInspection()
+        coordinator.resolveDirect(project: "VIEW", number: 1, explicitTracker: .ppm, directory: directory)
+        guard card.debugInputVisible, card.debugKeyHint == .resolving, card.debugCompletion == nil else {
+            return ["a repeated lookup did not expose its pending key"]
+        }
+        await coordinator.editTask?.value
+        guard !card.debugInputVisible, card.debugCompletion == coordinator.directGeneration else {
+            return ["cached confirmation did not retire the repeated entry"]
+        }
+        coordinator.resolveDirect(project: "VIEW", number: 2, explicitTracker: .ppm, directory: directory)
+        guard let pending = coordinator.editTask else { return ["missing second manual request"] }
+        for await _ in started.stream {}
+        coordinator.entryPause = { _ in for await _ in typing.stream {} }
+        coordinator.handleInput(.digits("1"))
+        finish.continuation.finish()
+        await pending.value
+        guard pending.isCancelled, card.selectedLine == first, card.debugInput == first.key, card.debugInputVisible,
+              card.debugCompletion == nil else { return ["late reply hid the replacement draft"] }
+        coordinator.escapeInspection()
+        card.showVerifiedIssue(first, key: first.key, generation: coordinator.directGeneration)
+        card.replacePinnedResults([TicketLine(key: first.key, state: "open", title: "Other owner", source: "pma")])
+        card.replacePinnedResults([first])
+        guard card.debugCompletion == nil, card.debugInput == nil else { return ["old completion survived owner change"] }
+        let renamed = TicketLine(key: "NUNCID-1", state: "open", title: "Renamed", source: "ppm")
+        card.showVerifiedIssue(renamed, key: "GLINT-1", generation: coordinator.directGeneration)
+        guard card.debugInputVisible else { return ["a distinct requested key was hidden"] }
+        print("Single ticket retired only the verified duplicate and kept identical edits through late replies")
+        return []
+    }
+
     private static func checkEntryCancellation(near center: CGPoint, defaults: UserDefaults) async -> [String] {
         let first = TicketLine(key: "VIEW-1", state: "open", title: "First result", source: "ppm")
         let next = TicketLine(key: "VIEW-2", state: "open", title: "Next result", source: "ppm")
@@ -3804,12 +3879,12 @@ enum LookupSourceLifecyclePolicy {
                     return
                 }
                 editState.finishedProjectLookup()
-                if !retry { overlay.setInput(key) } // Retain the key without the pending cue.
                 if let line {
-                    overlay.replacePinnedResults([line], selecting: line.key)
+                    overlay.showVerifiedIssue(line, key: key, generation: generation)
                     PinnedTicketContext(project: project, number: number).persist(defaults: entryDefaults, verifiedBy: tracker)
                     activity.selected(line)
                 } else {
+                    if !retry { overlay.setInput(key) }
                     let target = "\(key) on \(tracker.rawValue)"
                     let status = ExplorationPolicy.manualMiss(target, problem: problem)
                     overlay.showPinnedStatus(status, miss: .init(project: project, number: number, tracker: tracker))

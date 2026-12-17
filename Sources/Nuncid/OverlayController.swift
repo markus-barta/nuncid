@@ -1070,12 +1070,25 @@ enum LiteralKeyHint: Equatable {
 /// Only the context row subscribes to draft changes. Measuring result
 /// titles and rebuilding the rest of the panel are independent of typing.
 @MainActor private final class OverlayEntry: ObservableObject {
+    struct Completion: Equatable {
+        let resultID: TicketLine.ID
+        let generation: Int
+    }
+
     struct Draft: Equatable {
         var text: String?
         var preview: String?
         var hint: LiteralKeyHint?
         var gitHub = false
+        var completion: Completion?
         var active: Bool { text != nil || preview != nil }
+
+        // A live number draft can spell the exact key already on the card.
+        // Only a verified reply retires the second copy in Single ticket.
+        func showsInput(beside singleResultID: TicketLine.ID?) -> Bool {
+            if let completion, completion.resultID == singleResultID { return false }
+            return active
+        }
     }
 
     @Published var draft = Draft()
@@ -1083,6 +1096,7 @@ enum LiteralKeyHint: Equatable {
 
 private struct PinnedContext: View {
     @ObservedObject var entry: OverlayEntry
+    let singleResultID: TicketLine.ID?
     private var keyHint: LiteralKeyHint? { entry.draft.hint }
     private var projectPrompt: Bool { keyHint?.isProjectPrompt == true }
 
@@ -1116,7 +1130,7 @@ private struct PinnedContext: View {
     var body: some View {
         let inputText = entry.draft.text
         let projectPreview = entry.draft.preview
-        if entry.draft.active {
+        if entry.draft.showsInput(beside: singleResultID) {
             HStack(spacing: projectPrompt ? 4 : 5) {
                 if let projectPreview {
                     match(ProjectMatchLabel(input: inputText, key: projectPreview))
@@ -1778,7 +1792,9 @@ private struct OverlayContent: View {
                 Spacer(minLength: 0)
                     .frame(height: 24)
                     .overlay(alignment: .leading) {
-                        if let entry { PinnedContext(entry: entry) }
+                        if let entry {
+                            PinnedContext(entry: entry, singleResultID: browseResults || trackerChoice != nil ? nil : selectedLine?.id)
+                        }
                     }
                     .clipped()
                 HStack(spacing: 6) {
@@ -2316,6 +2332,10 @@ private struct OverlayRootView: View {
     func debugOrderOutWithoutClosing() { panel.orderOut(nil) }
     var debugKeyHint: LiteralKeyHint? { viewState.entry.draft.hint }
     var debugInput: String? { viewState.entry.draft.text }
+    var debugInputVisible: Bool {
+        viewState.entry.draft.showsInput(beside: browsesResults || isChoosingTracker ? nil : selectedLine?.id)
+    }
+    var debugCompletion: Int? { viewState.entry.draft.completion?.generation }
     var debugGuidance: EntryGuidance? { viewState.guidance }
     var debugChoice: TrackerChoice? { viewState.trackerChoice }
     var debugOnLookupReview: ((NSAlert) -> Void)?
@@ -2804,7 +2824,10 @@ private struct OverlayRootView: View {
         let previous = board.changeCount
         setInput(line.key)
         guard perform(.key, ticket) == "Not copied" else { return ["copy allowed a pending lookup of the same key"] }
-        replacePinnedResults([line], selecting: line.key)
+        showVerifiedIssue(line, key: line.key, generation: 1)
+        var copied: String?
+        guard copy.perform(.key, on: ticket, write: { copied = $0; return true }) == "Copied",
+              copied == line.key else { return ["confirmed result lost key copy"] }
         guard copy.perform(.key, on: ticket, write: { _ in false }) == "Copy failed" else {
             return ["a confirmed lookup lost copy or reported false success"]
         }
@@ -3531,8 +3554,12 @@ private struct OverlayRootView: View {
     func showGuidance(_ guidance: EntryGuidance) {
         guard isVisible, !requiresPermissionGuide else { return }
         resetResultInteraction()
-        let text = viewState.entry.draft.text
-        setInput(text == selectedLine?.key ? text : nil)
+        let draft = viewState.entry.draft
+        if let receipt = draft.completion, receipt.resultID == selectedLine?.id {
+            applyInput(draft)
+        } else {
+            setInput(draft.text == selectedLine?.key ? draft.text : nil)
+        }
         viewState.referenceCopy.setEditing(false)
         viewState.guidance = guidance
     }
@@ -3557,12 +3584,25 @@ private struct OverlayRootView: View {
 
     func setInput(_ value: String?, projectPreview: String? = nil, keyHint: LiteralKeyHint? = nil,
                   gitHub: Bool = false) {
+        applyInput(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint,
+                         gitHub: value != nil && gitHub))
+    }
+
+    // Only the coordinator can accept a current, authorized reply. Keep the
+    // resolved key for Browse and for existing keyboard and focus behavior.
+    func showVerifiedIssue(_ line: TicketLine, key: String, generation: Int) {
+        // A historic project alias can resolve to a different canonical key.
+        let receipt = OverlayEntry.Completion(resultID: line.id, generation: generation)
+        applyInput(.init(text: key, completion: line.key.utf8.elementsEqual(key.utf8) ? receipt : nil))
+        replacePinnedResults([line], selecting: line.key)
+    }
+
+    private func applyInput(_ draft: OverlayEntry.Draft) {
         // An older queued arrow must not clear a newer draft or pending key.
-        if value != nil { resetResultInteraction() } else { dismissGuidance() }
+        if draft.text != nil { resetResultInteraction() } else { dismissGuidance() }
         discardTrackerChoice()
         let wasGitHub = hasGitHubDraft
-        viewState.updateEntry(.init(text: value, preview: projectPreview, hint: value == nil ? nil : keyHint,
-                                    gitHub: value != nil && gitHub))
+        viewState.updateEntry(draft)
         if hasGitHubDraft != wasGitHub { syncNavigation() }
     }
 
@@ -4066,6 +4106,9 @@ private struct OverlayRootView: View {
     }
 
     private func syncViewState(baseline: OverlayMetrics.InspectionLayout? = nil) {
+        if let completed = viewState.entry.draft.completion, completed.resultID != selectedLine?.id {
+            viewState.updateEntry()
+        }
         syncNavigation()
         viewState.permissionRequired = requiresPermissionGuide
         viewState.browseResults = browsesResults
