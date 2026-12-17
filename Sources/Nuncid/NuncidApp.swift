@@ -1596,6 +1596,7 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var permissionFlow: ScreenRecordingPermissionFlow
     @ObservedObject private var navigation: SettingsNavigation
+    @ObservedObject private var updater: AppUpdater
     @StateObject private var signIn = GitHubSignIn()
     private static let defaultShortcutConflict = PreferenceFeedback.problem(
         "Pinned Card uses \(HotKey.inspect.label). Change its shortcut before restoring detection defaults."
@@ -1610,6 +1611,7 @@ struct SettingsView: View {
         self.state = state
         self.permissionFlow = state.permissionFlow
         self.navigation = state.settingsNavigation
+        self.updater = state.updater
         self.forgetFeedback = state.forgetFeedback
 #if DEBUG
         if CommandLine.arguments.contains("--settings-capture-probe"),
@@ -1672,6 +1674,7 @@ struct SettingsView: View {
 
             VStack(spacing: 4) {
                 ForEach(SettingsPane.allCases) { pane in
+                    let ready = pane == .updates && updater.state == .ready
                     Button {
                         if navigation.selection != pane { recorderFeedback = nil }
                         navigation.selection = pane
@@ -1681,6 +1684,11 @@ struct SettingsView: View {
                                 .symbolRenderingMode(.hierarchical)
                                 .frame(width: 16, height: 18)
                             Text(pane.title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            if ready {
+                                Spacer(minLength: 4)
+                                Text("Ready").font(.caption.weight(.medium)).fixedSize()
+                                    .accessibilityHidden(true)
+                            }
                         }
                         .font(.body.weight(navigation.selection == pane ? .semibold : .regular))
                         .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
@@ -1696,6 +1704,7 @@ struct SettingsView: View {
                     }
                     .accessibilityLabel(pane.title)
                     .accessibilityAddTraits(navigation.selection == pane ? .isSelected : [])
+                    .accessibilityValue(ready ? updater.presentation.status : "")
                 }
             }
             .padding(.horizontal, 10)
@@ -1706,7 +1715,7 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 12)
             }
-            let installed = state.updater.installedRelease
+            let installed = updater.installedRelease
             Button { state.openVersionHistory() } label: {
                 Label {
                     VStack(alignment: .leading, spacing: 3) {
@@ -1738,10 +1747,10 @@ struct SettingsView: View {
         case .trackers:
             TrackerSettingsPage(setup: $trackerSetup, settingsWindow: { state.settingsWindow },
                                 clearFailed: forgetFeedback.phase == .failed, clearCache: state.clearCache)
-        case .updates: UpdateSettingsPage(updater: state.updater)
+        case .updates: UpdateSettingsPage(updater: updater)
         case .privacy: privacyPage
         case .developer:
-            DeveloperSettingsPage(updater: state.updater, log: state.updater.developerLog, signIn: signIn,
+            DeveloperSettingsPage(updater: updater, log: updater.developerLog, signIn: signIn,
                                   settingsWindow: { state.settingsWindow }) { navigation.selection = .updates }
         }
     }
