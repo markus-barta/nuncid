@@ -3513,6 +3513,7 @@ private struct OverlayRootView: View {
         let last = options.count - 1
         let now = { DispatchTime.now().uptimeNanoseconds }
         func run(_ index: Int, control: Bool) async {
+            guard !heldInputKeys.contains(36) else { Darwin.exit(8) }
             let epoch = now()
             var worstGap: UInt64 = 0
             var beat = epoch
@@ -3598,6 +3599,9 @@ private struct OverlayRootView: View {
                 armed = true
                 guard debugReturn(), replies == [options[0]], debugChoice == nil else { Darwin.exit(12) }
                 armed = false
+                guard debugReturn(release: true), replies == [options[0]], !heldInputKeys.contains(36) else {
+                    Darwin.exit(8)
+                }
                 answered = true
             } else {
                 guard cancelTrackerChoice(), replies.isEmpty else { Darwin.exit(13) }
