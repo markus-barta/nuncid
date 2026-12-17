@@ -1139,6 +1139,150 @@ private struct TrackerChoiceView: View {
     }
 }
 
+#if DEBUG
+private struct ControlTrackerChoiceView: View {
+    let choice: TrackerChoice
+    let compact: Bool
+
+    private struct Reveal: Equatable, PreferenceKey {
+        let index: Int
+        let requested: UUID?
+        let viewport: CGSize
+
+        static var defaultValue: Reveal? { nil }
+        static func reduce(value: inout Reveal?, nextValue: () -> Reveal?) {
+            value = nextValue() ?? value
+        }
+    }
+
+    private var sole: Bool { choice.options.count == 1 }
+    private var previous: Tracker? {
+        guard sole, choice.previousTracker != choice.options.first else { return nil }
+        return choice.previousTracker
+    }
+
+    private var cue: String {
+        let replacing = choice.replacingProject.flatMap { choice.key.hasPrefix($0 + "-") ? nil : "Replacing \($0)" }
+        if sole { return replacing ?? (previous == nil ? "Confirm tracker" : "Confirm tracker change") }
+        let count = choice.options.count
+        let title = replacing ?? "Choose a tracker"
+        guard compact else { return "\(title) (\(count))" }
+        // Only one row may be visible and the compact card has no footer.
+        let position = choice.highlighted.map { "\($0 + 1)/" } ?? ""
+        return "↑ ↓ \(title) (\(position)\(count))"
+    }
+
+    private func label(for tracker: Tracker) -> String {
+        let name = tracker.rawValue
+        if sole && name.count <= 24 { return "Use \(name)" }
+        // Tracker IDs are 1–64 ASCII characters. Keep the distinguishing
+        // suffix visible even when the name contains hyphens or underscores.
+        guard name.count > 32 else { return name }
+        let split = name.index(name.startIndex, offsetBy: (name.count + 1) / 2)
+        return "\(name[..<split])\n\(name[split...])"
+    }
+
+    private var explanation: String {
+        if choice.replacingProject != nil { return "The project list changed. Confirm where to look up this ticket." }
+        if sole {
+            if let previous {
+                if let next = choice.options.first, next.rawValue.count <= 24 {
+                    return "Use \(next.rawValue) instead of \(previous.rawValue)?"
+                }
+                return "Use the tracker below instead of \(previous.rawValue)?"
+            }
+            return "Confirm where to look up this ticket."
+        }
+        return choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?"
+    }
+
+    private var columns: [GridItem] {
+        let pair = compact && choice.options.count == 2 && choice.options.allSatisfy { $0.rawValue.count <= 12 }
+        return Array(repeating: GridItem(.flexible(), spacing: 4), count: pair ? 2 : 1)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(cue)
+                        .font(compact ? .caption.weight(.medium) : .callout.weight(.medium))
+                        .lineLimit(1).measureForCardProbe("choiceCue")
+                    // Even a 12-character project and Int.max fit beside Cancel.
+                    Text(choice.key)
+                        .font((compact ? Font.callout : Font.headline).monospaced().weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .measureForCardProbe("choiceKey")
+                }
+                Spacer(minLength: 0)
+                Button("Cancel") { choice.answer(choice.id, nil) }
+                    .controlSize(.small).fixedSize().measureForCardProbe("choiceCancel")
+            }
+            if !compact {
+                Text(explanation).font(.callout).settingsInstruction()
+            }
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 4) {
+                        ForEach(choice.options.indices, id: \.self) { index in
+                            let tracker = choice.options[index]
+                            let active = choice.highlighted == index
+                            Button {
+                                choice.answer(choice.id, tracker)
+                            } label: {
+                                HStack(spacing: compact ? 5 : 8) {
+                                    if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
+                                    Text(verbatim: label(for: tracker))
+                                        .font(.system(size: compact ? 11 : 13, weight: .medium, design: .monospaced))
+                                        .multilineTextAlignment(.leading).fixedSize()
+                                        .measureForCardProbe(active ? "selectedTrackerName" : "trackerName\(index)")
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, compact ? 7 : 10).frame(minHeight: compact ? 30 : 34)
+                                .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
+                                            in: RoundedRectangle(cornerRadius: 7))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                            .background {
+                                if active {
+                                    TrackerSelectionMarker(selection: choice.selection, index: index)
+                                        .allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            .measureForCardProbe("option\(index)")
+                            .id(index)
+                        }
+                    }
+                }
+                .measureForCardProbe("choiceList")
+                // Up can arrive before the list settles. Reveal for the
+                // actual viewport size, never for a change in scroll offset.
+                .background {
+                    GeometryReader { viewport in
+                        if let index = choice.highlighted, viewport.size.width > 0, viewport.size.height > 0 {
+                            let target = Reveal(index: index, requested: choice.reveal, viewport: viewport.size)
+                            Color.clear.preference(key: Reveal.self, value: target)
+                        }
+                    }
+                }
+                .onPreferenceChange(Reveal.self) { target in
+                    // AppKit can still report visibility for the previous
+                    // frame here. Check it at Return, after layout.
+                    guard let target else { return }
+                    reader.scrollTo(target.index)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+}
+
+#endif
+
 enum LiteralKeyHint: Equatable {
     case incomplete, submit, confirmProject, reviewProject, pausedProject, invalidKey, resolving
     case invalidNumber(PinnedEditState.NumberProblem)
@@ -1516,8 +1660,18 @@ private struct OverlayContent: View {
                                available.height / (minimum.height - InspectionZoom.headerHeight)))
         let compact = available.height < 172 || available.width < minimum.width
         return VStack(alignment: .leading, spacing: 8) {
-            TrackerChoiceView(choice: choice, compact: compact)
-                .id(choice.id)
+            Group {
+#if DEBUG
+                if CommandLine.arguments.contains("--chooser-control") {
+                    ControlTrackerChoiceView(choice: choice, compact: compact)
+                } else {
+                    TrackerChoiceView(choice: choice, compact: compact)
+                }
+#else
+                TrackerChoiceView(choice: choice, compact: compact)
+#endif
+            }
+            .id(choice.id)
             if !compact {
                 Text("↑ ↓ Choose   ·   Return to look up   ·   Esc to cancel")
                     .font(.caption).settingsInstruction().padding(.horizontal, 8)
@@ -3218,6 +3372,112 @@ private struct OverlayRootView: View {
         view.cacheDisplay(in: view.bounds, to: representation)
         guard let data = representation.representation(using: .png, properties: [:]) else { return nil }
         return ProbeImage(png: data, frames: CardLayoutProbe.enabled ? CardLayoutProbe.frames(in: view) : nil)
+    }
+
+    func timeChooser(_ count: Int, delayed: Bool) {
+        let options: [Tracker]
+        if count == 2 {
+            options = [.ppm, .pma]
+        } else {
+            let prefix = String(repeating: "W", count: 63)
+            options = [Tracker(rawValue: prefix + "W")!] +
+                (1..<(count - 1)).map { $0 == 1 ? Tracker.pma : Tracker(rawValue: "example-\($0)")! } +
+                [Tracker(rawValue: prefix + "A")!]
+        }
+        var replies: [Tracker] = []
+        var freshVisibleReturn = false
+        let epoch = DispatchTime.now().uptimeNanoseconds
+        func trace(_ event: String, _ flag: Bool) {
+            print("Choice event", DispatchTime.now().uptimeNanoseconds - epoch, event, flag ? 1 : 0)
+        }
+        func present() -> Bool {
+            chooseTracker(for: "LONGPROJECT1-\(Int.max)", options: options, verified: false) {
+                if let tracker = $0 {
+                    trace("answerAllowed", freshVisibleReturn)
+                    guard freshVisibleReturn else { Darwin.exit(90) }
+                    replies.append(tracker)
+                }
+            }
+        }
+        let start = DispatchTime.now().uptimeNanoseconds
+        guard present(), let first = debugChoice else { Darwin.exit(4) }
+        func arrow() {
+            let arrowTime = DispatchTime.now().uptimeNanoseconds
+            guard debugChoiceKey(126) else { Darwin.exit(5) }
+            let target = options.count - 1
+            func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+            func ready(_ choice: TrackerChoice, _ index: Int) -> Bool {
+                debugChoice?.id == choice.id && debugChoice?.highlighted == index &&
+                    choice.selection.isVisible(index) && replies.isEmpty
+            }
+            func observe(_ choice: TrackerChoice, _ index: Int, _ since: UInt64) async -> Int {
+                let deadline = since + 250_000_000
+                while !ready(choice, index) && now() < deadline {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                let end = now()
+                guard end <= deadline, ready(choice, index) else { return -1 }
+                return Int((end - since) / 1000)
+            }
+            Task { @MainActor in
+                let up = await observe(first, target, arrowTime)
+                let end = arrowTime + 250_000_000
+                let current = now()
+                if current < end { try? await Task.sleep(nanoseconds: end - current) }
+                let held = ready(first, target)
+                trace("withinBudget", up >= 0)
+                trace("held", held)
+                var manual = 0
+                var reveal = -2
+                if held, count >= 17, let scroll = first.selection.visibleRow(at: target)?.enclosingScrollView {
+                    trace("beforeScroll", first.selection.isVisible(target))
+                    scroll.contentView.scroll(to: .zero)
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                    trace("afterScroll", first.selection.isVisible(target))
+                    try? await Task.sleep(for: .milliseconds(50))
+                    let visible = first.selection.isVisible(target)
+                    trace("beforeReturn", visible)
+                    guard !visible else { Darwin.exit(70) }
+                    let submitted = now()
+                    let handled = debugReturn()
+                    trace("handled", handled)
+                    trace("afterReturn", first.selection.isVisible(target))
+                    trace("hasAnswer", !replies.isEmpty)
+                    trace("same", debugChoice?.id == first.id)
+                    trace("highlighted", debugChoice?.highlighted == target)
+                    guard handled else { Darwin.exit(71) }
+                    guard replies.isEmpty else { Darwin.exit(90) }
+                    guard debugChoice?.id == first.id else { Darwin.exit(73) }
+                    guard debugChoice?.highlighted == target else { Darwin.exit(74) }
+                    reveal = await observe(first, target, submitted)
+                    trace("revealed", reveal >= 0)
+                    guard debugReturn(release: true), replies.isEmpty else { Darwin.exit(8) }
+                    trace("released", replies.isEmpty)
+                    manual = 1
+                }
+                guard cancelTrackerChoice(), present(), let replacement = debugChoice,
+                      replacement.id != first.id else { Darwin.exit(9) }
+                let downTime = now()
+                guard debugChoiceKey(125) else { Darwin.exit(10) }
+                let down = await observe(replacement, 0, downTime)
+                first.answer(first.id, options[target])
+                guard replies.isEmpty, debugChoice?.id == replacement.id else { Darwin.exit(11) }
+                if down >= 0 {
+                    guard ready(replacement, 0) else { Darwin.exit(12) }
+                    trace("freshVisible", true)
+                    freshVisibleReturn = true
+                    guard debugReturn(), replies == [options[0]], debugChoice == nil else { Darwin.exit(12) }
+                    freshVisibleReturn = false
+                }
+                print("Chooser trial", (arrowTime - start) / 1000, up, held ? 1 : 0, manual, reveal, down)
+                Darwin.exit(0)
+            }
+        }
+        if delayed {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { arrow() }
+        } else {
+            arrow()
+        }
     }
 
     func captureProbe(to url: URL) { probeImage()?.save(to: url) }

@@ -985,6 +985,20 @@ struct SettingsConfirmation {
             Task { @MainActor [weak self] in self?.showScanFeedbackProbe() }
         }
         if CommandLine.arguments.contains("--overlay-probe") || CommandLine.arguments.contains("--overlay-stress-probe") {
+            if CommandLine.arguments.contains("--chooser-barrier-capture-probe") {
+                let barrierSuite = "org.example.nuncid.barrier-" + UUID().uuidString
+                guard AutomatedWindowProbe.active, let isolated = UserDefaults(suiteName: barrierSuite),
+                      let screen = NuncidWindowPlacement.probeScreen ?? NSScreen.main else { Darwin.exit(3) }
+                let center = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+                Task { @MainActor in
+                    let early = await OverlayController(windowDefaults: isolated).checkEarlyChoice(near: center)
+                    let scroll = await OverlayController(windowDefaults: isolated).checkScrolledChoice(near: center)
+                    isolated.removePersistentDomain(forName: barrierSuite)
+                    print("Choice barriers", early.isEmpty ? 1 : 0, scroll.isEmpty ? 1 : 0)
+                    Darwin.exit(early.isEmpty && scroll.isEmpty ? 0 : 91)
+                }
+                return
+            }
             let reopen = CommandLine.arguments.contains("--overlay-reopen-probe")
             let suite = "org.example.nuncid.lookup-" + UUID().uuidString
             guard let store = reopen ? UserDefaults(suiteName: suite) : UserDefaults.standard else { Darwin.exit(2) }
@@ -1246,6 +1260,14 @@ struct SettingsConfirmation {
             if CommandLine.arguments.contains("--overlay-replaced-project-probe") {
                 overlay.chooseTracker(for: "LONGPROJECT1-123456789", options: [.pma], verified: true,
                                       replacingProject: "SAMPLE") { _ in }
+            }
+            if let i = CommandLine.arguments.firstIndex(of: "--chooser-timing-capture-probe"),
+               CommandLine.arguments.indices.contains(i + 1), let count = Int(CommandLine.arguments[i + 1]),
+               [2, 3, 17, 200].contains(count), minimumStress {
+                guard AutomatedWindowProbe.active else { Darwin.exit(3) }
+                probeOverlay = overlay
+                overlay.timeChooser(count, delayed: CommandLine.arguments.contains("--chooser-delayed"))
+                return
             }
             if CommandLine.arguments.contains("--overlay-tracker-choice-probe") {
                 if CommandLine.arguments.contains("--overlay-choice-light-probe") {

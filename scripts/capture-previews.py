@@ -603,6 +603,71 @@ def cards(zoom):
             raise SystemExit(f"Unexpected standard zoom layout at {zoom}%: {frames}")
 
 
+def chooser_barriers():
+    checks = [
+        b"Early Up revealed the last tracker and a replacement confirmed only its own visible row",
+        b"Tracker selection stayed fully visible through compact and one-point resizes",
+        b"Manual scroll cancelled a pending tracker reveal even after returning to the same offset",
+        b"First manual tracker scroll won after initial layout and a viewport resize",
+        b"Hidden tracker revealed without a read and confirmed exactly once on fresh Return",
+        b"Choice barriers 1 1",
+    ]
+    with tempfile.TemporaryDirectory(prefix="chooser-barriers-") as home:
+        result = subprocess.run([binary, "--overlay-probe", "--chooser-barrier-capture-probe"],
+                                capture_output=True, timeout=25,
+                                env={"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"})
+    flags = [result.stdout.splitlines().count(k) for k in checks]
+    print("Choice barriers result", result.returncode, *flags, flush=True)
+    if result.returncode != 0 or flags != [1] * len(checks):
+        raise SystemExit(91)
+
+
+def chooser_timings(zoom):
+    import re
+    failures = 0
+    for series in range(6):
+        for count, timing in ((2, "early"), (3, "early"), (3, "delayed"), (17, "early"), (200, "early")):
+            for layout in (("old", "new") if series % 2 == 0 else ("new", "old")):
+                args = ["-popup.browseResults", "YES", "--overlay-probe", "--overlay-minimum-stress-probe",
+                        "--overlay-zoom-probe", zoom, "--chooser-timing-capture-probe", str(count)]
+                if layout == "old":
+                    args.append("--chooser-control")
+                if timing == "delayed":
+                    args.append("--chooser-delayed")
+                with tempfile.TemporaryDirectory(prefix="chooser-home-") as home:
+                    try:
+                        result = subprocess.run([binary, *args], capture_output=True, timeout=8,
+                                                env={"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"})
+                    except subprocess.TimeoutExpired:
+                        print("Chooser invalid", zoom, series, count, timing, layout, -99)
+                        failures += 1
+                        continue
+                events = re.findall(rb"^Choice event ([0-9]+) ([A-Za-z]+) ([01])\r?$", result.stdout, re.M)
+                times = [int(t) for t, _, _ in events]
+                for t, name, flag in events:
+                    print("Choice trace", zoom, series, count, timing, layout, int(t), name.decode(), int(flag))
+                if (result.returncode == 90 or (b"answerAllowed", b"0") in [(n, v) for _, n, v in events] or
+                        (b"hasAnswer", b"1") in [(n, v) for _, n, v in events]):
+                    print("Choice premature answer", series, layout, flush=True)
+                    raise SystemExit(90)
+                if not events or times != sorted(times):
+                    print("Chooser invalid", zoom, series, count, timing, layout, -98)
+                    failures += 1
+                    continue
+                rows = re.findall(rb"^Chooser trial (\d+) (-?\d+) ([01]) ([01]) (-?\d+) (-?\d+)\r?$", result.stdout, re.M)
+                if result.returncode or len(rows) != 1:
+                    print("Chooser invalid", zoom, series, count, timing, layout, result.returncode)
+                    failures += 1
+                    continue
+                onset, up, held, manual, reveal, down = map(int, rows[0])
+                print("Chooser measured", zoom, series, count, timing, layout, onset, up, held, manual, reveal, down)
+                if layout == "new" and not (0 <= up <= 250000 and held and 0 <= down <= 250000 and
+                        ((count < 17 and not manual and reveal == -2) or (manual and 0 <= reveal <= 250000))):
+                    failures += 1
+    if failures:
+        raise SystemExit(f"Chooser timing or safety failures: {failures}")
+
+
 def main(suite):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use the manual Capture release visuals workflow on a hosted Mac.")
@@ -619,6 +684,10 @@ def main(suite):
     if found != expected:
         raise SystemExit(f"{suite}: expected {expected} previews, found {found}")
     print(f"{suite}: verified {found} previews")
+    if suite == "cards-30":
+        chooser_barriers()
+    if suite in ("cards-30", "cards-100"):
+        chooser_timings(suite.split("-")[1])
 
 
 if __name__ == "__main__":
