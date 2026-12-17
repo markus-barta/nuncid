@@ -3073,7 +3073,42 @@ private struct OverlayRootView: View {
         guard let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: representation)
         guard let data = representation.representation(using: .png, properties: [:]) else { return nil }
-        return ProbeImage(png: data, frames: CardLayoutProbe.enabled ? CardLayoutProbe.frames(in: view) : nil)
+        var frames = CardLayoutProbe.enabled ? CardLayoutProbe.frames(in: view) : nil
+        if frames != nil, AutomatedWindowProbe.active, CommandLine.arguments.contains("--overlay-capture-probe"),
+           CommandLine.arguments.contains("--overlay-key-accessibility-probe"), let line = selectedLine {
+            frames?["keyAX"] = Self.keyCounts(in: view, key: line.key, link: SourceCaption(line).label(linked: true))
+        }
+        return ProbeImage(png: data, frames: frames)
+    }
+
+    /// Diagnostic branch only. Inspect this synthetic card's own accessible
+    /// children. Export counts only. No system AX client or settings change.
+    private static func keyCounts(in root: NSView, key: String, link: String) -> [CGFloat] {
+        var seen = Set<ObjectIdentifier>()
+        var exact = 0, embedded = 0, actions = 0, other = 0, unknown = 0
+        func visit(_ object: Any, depth: Int) {
+            guard depth <= 24, seen.count < 256, let element = object as? NSAccessibilityProtocol else {
+                unknown += 1
+                return
+            }
+            guard seen.insert(ObjectIdentifier(element)).inserted else { return }
+            let role = element.accessibilityRole()
+            let value = element.accessibilityValue()
+            let fields = [element.accessibilityLabel(), element.accessibilityTitle(), value as? String,
+                          (value as? NSAttributedString)?.string].compactMap { $0 }
+            if fields.contains(where: { $0.contains(key) }) {
+                if role == .staticText {
+                    if fields.contains(key) { exact += 1 } else { embedded += 1 }
+                } else if (role == .link || role == .button) && fields.contains(link) {
+                    actions += 1
+                } else {
+                    other += 1
+                }
+            }
+            for child in element.accessibilityChildren() ?? [] { visit(child, depth: depth + 1) }
+        }
+        for child in root.accessibilityChildren() ?? [] { visit(child, depth: 0) }
+        return [seen.count, exact, embedded, actions, other, unknown].map { CGFloat($0) }
     }
 
     func captureProbe(to url: URL) { probeImage()?.save(to: url) }

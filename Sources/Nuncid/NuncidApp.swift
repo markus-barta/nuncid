@@ -1162,6 +1162,10 @@ struct SettingsConfirmation {
                         })
                     }
                 } else if CommandLine.arguments.contains("--overlay-first-probe") {
+                    if AutomatedWindowProbe.active, CommandLine.arguments.contains("--overlay-key-accessibility-probe"),
+                       let demo = TrackerConnection.validated(name: "ppm", endpoints: ["https://example.invalid"]) {
+                        TrackerDirectory.shared.replace(connections: [demo], projects: [], persist: false)
+                    }
                     overlay.replacePinnedResults(Array(lines.prefix(1)))
                 } else if CommandLine.arguments.contains("--overlay-long-keys-probe") {
                     let neighbors = ["LONGPROJECT1-123456789", "LONGPROJECT1-123456790"].map {
