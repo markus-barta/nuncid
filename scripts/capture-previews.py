@@ -124,6 +124,11 @@ def check_single_margin(name, frames):
             raise SystemExit(f"Missing Single ticket key in {name}")
         return
     leading = frames["resultKey"][0]
+    if "resultTitle" in frames:
+        left, _, width, _ = frames["primary"]
+        x, _, title_width, _ = frames["resultTitle"]
+        if min(leading, x) < left + 5 or x + title_width > left + width + 0.5:
+            raise SystemExit(f"Text outside the Single ticket background in {name}")
     if abs(leading - 10) > 0.5:
         raise SystemExit(f"Misaligned Single ticket key in {name}")
     for field in ("resultTitle", "summaryTitle"):
@@ -550,6 +555,23 @@ def cards(zoom):
         raise SystemExit("Single ticket reserved height beyond its fitted content")
     if abs(enlarged_body - body * scale) > 2:
         raise SystemExit("Single ticket lost content scale at high zoom")
+
+    # Enter the real resize delegate path without changing window defaults.
+    for scale in ("30", "100", "300"):
+        for appearance in ("light", "dark"):
+            flags = ["--overlay-layout-dark-probe"] if appearance == "dark" else []
+            if scale == "300":
+                flags += ["--overlay-max-type-probe"]
+            for phase in ("steady", "resizing"):
+                extra = ["--overlay-live-resize-probe"] if phase == "resizing" else []
+                label = f"single-margin-{appearance}-{scale}-{phase}"
+                sample = layout(label, scale, *flags, *extra, browse=False)
+                if "resultKey" not in sample or not {"summaryTitle", "resultTitle"}.intersection(sample):
+                    raise SystemExit(f"No measurable Single text in {label}")
+                if ("resizing" in sample) != (phase == "resizing"):
+                    raise SystemExit(f"Wrong resize state in {label}")
+                if scale == "300" and ("maxType" not in sample or "resultTitle" not in sample):
+                    raise SystemExit(f"Missing full card at maximum type in {label}")
 
     # Open on a long ticket, then select its shorter peer in the same window.
     # Compare action rectangles in screen pixels, including any panel movement.

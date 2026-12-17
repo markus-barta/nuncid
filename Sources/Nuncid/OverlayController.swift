@@ -171,7 +171,6 @@ enum OverlayMetrics {
         let bottom: CGFloat
         let bodyInset: CGFloat
         let headingTextOffset: CGFloat
-        let bodyTextOffset: CGFloat
         let titleOffset: CGFloat
         let requiresSummary: Bool
 
@@ -200,9 +199,8 @@ enum OverlayMetrics {
             let spacing: CGFloat = density == .compact ? 6 : 10
             // Match the summary's 10 pt margin in window coordinates.
             // Heading and body zoom separately. Translate only text so
-            // changing the title never changes wrapping or action targets.
+            // alignment does not change wrapping or action targets.
             headingTextOffset = outerPadding / scale - inset
-            bodyTextOffset = outerPadding / bodyScale - bodyInset - density.verticalPadding
             let start = bodyInset + density.verticalPadding + height + spacing
             titleOffset = max(0, bottom / bodyScale - start)
             requiresSummary = titleOffset > density.verticalPadding - 1
@@ -680,16 +678,22 @@ private struct TicketTitleLabel: View {
 #if DEBUG
 private struct CardLayoutProbe: NSViewRepresentable {
     static let enabled = CommandLine.arguments.contains("--overlay-layout-probe")
+    static let maximumType = enabled && CommandLine.arguments.contains("--overlay-capture-probe")
+        && CommandLine.arguments.contains("--overlay-max-type-probe")
     static let increasedContrast = enabled && CommandLine.arguments.contains("--overlay-capture-probe")
         && CommandLine.arguments.contains("--overlay-contrast-probe")
     let name: String
 
     final class Marker: NSView {
         var name = ""
+        var maximumType = false
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
     func makeNSView(context: Context) -> Marker { Marker() }
-    func updateNSView(_ view: Marker, context: Context) { view.name = name }
+    func updateNSView(_ view: Marker, context: Context) {
+        view.name = name
+        view.maximumType = Self.maximumType && context.environment.dynamicTypeSize == .accessibility5
+    }
 
     // Sample the final native hierarchy at bitmap capture. A view can
     // appear while the hosting panel still has its initial zero frame.
@@ -700,6 +704,7 @@ private struct CardLayoutProbe: NSViewRepresentable {
                 let box = marker.convert(marker.bounds, to: root)
                 let y = root.isFlipped ? box.minY : root.bounds.height - box.maxY
                 result[marker.name] = [box.minX, y, box.width, box.height]
+                if marker.maximumType && marker.name == "primary" { result["maxType"] = result[marker.name] }
             }
             view.subviews.forEach(visit)
         }
@@ -757,40 +762,50 @@ struct PrimaryResultCard: View {
     let fixedHeight: CGFloat
     let bodyScale: CGFloat
     let row: OverlayMetrics.ActionRow?
+    let single: Bool
     let titleSlotHeight: CGFloat
     let primaryTitleSettled: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: preferences.density == .compact ? 6 : 10) {
+        // The Single card covers the full width so its fill and clip
+        // include the 10 pt margin, even when the body zooms. Reserve
+        // the same total padding inside it to preserve text wrapping.
+        let inset = single ? (row?.bodyInset ?? OverlayMetrics.outerPadding) : 0
+        let horizontal = preferences.density.verticalPadding + inset
+        let textOffset = single ? OverlayMetrics.outerPadding / bodyScale - horizontal : 0
+        return VStack(alignment: .leading, spacing: preferences.density == .compact ? 6 : 10) {
             if let row {
                 Color.clear.frame(height: row.height)
                     .allowsHitTesting(false).accessibilityHidden(true)
             } else {
-                ResultHeading(line: line, preferences: preferences, keyNamespace: keyNamespace, bodyScale: bodyScale)
+                ResultHeading(line: line, preferences: preferences, keyNamespace: keyNamespace,
+                              bodyScale: bodyScale, textOffset: textOffset)
             }
-            TicketTitleLabel(
-                line: line,
-                role: .primary,
-                preferences: preferences,
-                namespace: keyNamespace,
-                primaryTitleSettled: primaryTitleSettled
-            )
-            .frame(height: titleSlotHeight, alignment: .topLeading)
-            .measureForCardProbe("resultTitle")
-            .clipped()
-            if preferences.density.showsDetail, !line.detail.isEmpty {
-                Text(line.detail).font(.system(size: 13 * preferences.textSize.scale)).foregroundStyle(.secondary).lineLimit(preferences.density.detailLines).fixedSize(horizontal: false, vertical: true)
+            Group {
+                TicketTitleLabel(
+                    line: line,
+                    role: .primary,
+                    preferences: preferences,
+                    namespace: keyNamespace,
+                    primaryTitleSettled: primaryTitleSettled
+                )
+                .frame(height: titleSlotHeight, alignment: .topLeading)
+                .measureForCardProbe("resultTitle")
+                .clipped()
+                if preferences.density.showsDetail, !line.detail.isEmpty {
+                    Text(line.detail).font(.system(size: 13 * preferences.textSize.scale)).foregroundStyle(.secondary).lineLimit(preferences.density.detailLines).fixedSize(horizontal: false, vertical: true)
+                }
+                if preferences.density.showsMetadata, !line.metadata.isEmpty { Text(line.metadata).font(.caption).foregroundStyle(.tertiary).lineLimit(1) }
             }
-            if preferences.density.showsMetadata, !line.metadata.isEmpty { Text(line.metadata).font(.caption).foregroundStyle(.tertiary).lineLimit(1) }
+            .offset(x: textOffset)
         }
-        .padding(.horizontal, preferences.density.verticalPadding)
+        .padding(.horizontal, horizontal)
         .padding(.top, preferences.density.verticalPadding + (row?.titleOffset ?? 0))
         .padding(.bottom, preferences.density.verticalPadding - (row?.titleOffset ?? 0))
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: fixedHeight, alignment: .top)
-        .clipped()
-        .offset(x: row?.bodyTextOffset ?? 0)
         .measureForCardProbe("primary")
+        .clipped()
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.82)))
     }
 }
@@ -1611,9 +1626,10 @@ private struct OverlayContent: View {
         return VStack(alignment: .leading, spacing: 8) {
             resultBody(line, row: row)
                 .frame(height: OverlayMetrics.pinnedBodyHeight(totalHeight: contentSize.height), alignment: .top)
+                .padding(.horizontal, browseResults ? inset : 0)
             pinnedFooter.fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, inset)
         }
-        .padding(.horizontal, inset)
         .padding(.top, inset)
         .padding(.bottom, OverlayMetrics.outerPadding)
         .frame(width: natural.width, height: natural.height, alignment: .top)
@@ -1750,6 +1766,7 @@ private struct OverlayContent: View {
                 fixedHeight: slots.height,
                 bodyScale: bodyScale,
                 row: row,
+                single: !browseResults,
                 titleSlotHeight: slots.title,
                 primaryTitleSettled: TicketTitleSettlePolicy.isSettled(
                     navigationGeneration: navigationGeneration,
@@ -2149,6 +2166,9 @@ private struct OverlayRootView: View {
             // read-only contrast environment on a hosted Mac.
             .transformEnvironment(\._colorSchemeContrast) { value in
                 if CardLayoutProbe.increasedContrast { value = .increased }
+            }
+            .transformEnvironment(\.dynamicTypeSize) { value in
+                if CardLayoutProbe.maximumType { value = .accessibility5 }
             }
 #endif
             }
@@ -3068,7 +3088,9 @@ private struct OverlayRootView: View {
         guard let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: representation)
         guard let data = representation.representation(using: .png, properties: [:]) else { return nil }
-        return ProbeImage(png: data, frames: CardLayoutProbe.enabled ? CardLayoutProbe.frames(in: view) : nil)
+        var frames = CardLayoutProbe.enabled ? CardLayoutProbe.frames(in: view) : nil
+        if viewState.liveResize, let frame = frames?["primary"] { frames?["resizing"] = frame }
+        return ProbeImage(png: data, frames: frames)
     }
 
     func captureProbe(to url: URL) { probeImage()?.save(to: url) }
@@ -3102,6 +3124,9 @@ private struct OverlayRootView: View {
     /// Only static layout fixtures may finish early. Preserve the normal
     /// capture deadline if focus, pixels or measured frames are unsettled.
     func captureStaticLayout(to url: URL, deadline: DispatchTime) {
+        if AutomatedWindowProbe.active, CommandLine.arguments.contains("--overlay-live-resize-probe") {
+            windowWillStartLiveResize(Notification(name: NSWindow.willStartLiveResizeNotification, object: panel))
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
             let first = panel.isKeyWindow ? probeImage() : nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
