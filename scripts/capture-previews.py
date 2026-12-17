@@ -117,6 +117,20 @@ def check_source(name, frames):
                 or x + w > px + pw + 0.5 or y + h > py + ph + 0.5):
             raise SystemExit(f"Overlapping, clipped or shrunken source control in {name}")
 
+def check_single_margin(name, frames):
+    # Measured in window points even when heading and title scales differ.
+    if "resultKey" not in frames:
+        if "resultTitle" in frames or "summaryTitle" in frames:
+            raise SystemExit(f"Missing Single ticket key in {name}")
+        return
+    leading = frames["resultKey"][0]
+    if abs(leading - 10) > 0.5:
+        raise SystemExit(f"Misaligned Single ticket key in {name}")
+    for field in ("resultTitle", "summaryTitle"):
+        if field in frames and abs(frames[field][0] - leading) > 0.5:
+            raise SystemExit(f"Misaligned Single ticket {field} in {name}")
+
+
 def layout(name, zoom, *args, browse=True, preset=False):
     size = [] if preset else ["--overlay-minimum-stress-probe"]
     preview(name, "--overlay-probe", "--overlay-layout-probe", *size,
@@ -124,6 +138,8 @@ def layout(name, zoom, *args, browse=True, preset=False):
     frames = json.loads((output / f"{name}.json").read_text())
     print(f"Card frames {name} {frames}")
     check_source(name, frames)
+    if not browse:
+        check_single_margin(name, frames)
     return frames
 
 def compare(before, after, controls):
@@ -521,6 +537,7 @@ def cards(zoom):
                 "--overlay-zoom-probe", zoom, "--overlay-capture-probe", browse=False)
         frames = json.loads((output / f"{name}.json").read_text())
         print(f"Card frames {name} {frames}")
+        check_single_margin(name, frames)
         width, height = struct.unpack(">II", (output / f"{name}.png").read_bytes()[16:24])
         return width, height, frames["primary"][2]
 
@@ -570,6 +587,8 @@ def cards(zoom):
                 frames = json.loads((output / f"{name}.json").read_text())
                 print(f"Card frames {name} {frames}")
                 check_source(name, frames)
+                if not browse:
+                    check_single_margin(name, frames)
                 if mixed and "summary" not in frames:
                     raise SystemExit(f"Expected a Browse summary for {name}")
                 start = frames["summaryTitle" if "summary" in frames else "resultTitle"][1]

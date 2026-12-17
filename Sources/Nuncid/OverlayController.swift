@@ -170,6 +170,8 @@ enum OverlayMetrics {
         let headingBottom: CGFloat
         let bottom: CGFloat
         let bodyInset: CGFloat
+        let headingTextOffset: CGFloat
+        let bodyTextOffset: CGFloat
         let titleOffset: CGFloat
         let requiresSummary: Bool
 
@@ -196,6 +198,11 @@ enum OverlayMetrics {
             // If that is still too tight, retain the heading in the summary.
             bodyInset = min(outerPadding, max(0, (middle - half - 1) / bodyScale))
             let spacing: CGFloat = density == .compact ? 6 : 10
+            // Match the summary's 10 pt margin in window coordinates.
+            // Heading and body zoom separately. Translate only text so
+            // changing the title never changes wrapping or action targets.
+            headingTextOffset = outerPadding / scale - inset
+            bodyTextOffset = outerPadding / bodyScale - bodyInset - density.verticalPadding
             let start = bodyInset + density.verticalPadding + height + spacing
             titleOffset = max(0, bottom / bodyScale - start)
             requiresSummary = titleOffset > density.verticalPadding - 1
@@ -725,14 +732,17 @@ private struct ResultHeading: View {
     let preferences: PresentationPreferences
     let keyNamespace: Namespace.ID
     let bodyScale: CGFloat
+    var textOffset: CGFloat = 0
 
     var body: some View {
         HStack(spacing: 8) {
             TicketKeyLabel(line: line, role: .primary, preferences: preferences, namespace: keyNamespace)
                 .layoutPriority(2)
                 .measureForCardProbe("resultKey")
+                .offset(x: textOffset)
             StatusPill(state: line.state).lineLimit(1)
                 .measureForCardProbe("resultState")
+                .offset(x: textOffset)
             Spacer(minLength: 8)
             SourceDestinationLink(line: line, bodyScale: bodyScale).lineLimit(1)
                 .layoutPriority(1)
@@ -778,8 +788,9 @@ struct PrimaryResultCard: View {
         .padding(.bottom, preferences.density.verticalPadding - (row?.titleOffset ?? 0))
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: fixedHeight, alignment: .top)
-        .measureForCardProbe("primary")
         .clipped()
+        .offset(x: row?.bodyTextOffset ?? 0)
+        .measureForCardProbe("primary")
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.82)))
     }
 }
@@ -1579,7 +1590,8 @@ private struct OverlayContent: View {
         }
         .overlay(alignment: .topTrailing) {
             if let row {
-                ResultHeading(line: line, preferences: preferences, keyNamespace: ticketKeyNamespace, bodyScale: row.scale)
+                ResultHeading(line: line, preferences: preferences, keyNamespace: ticketKeyNamespace,
+                              bodyScale: row.scale, textOffset: row.headingTextOffset)
                     .frame(height: row.height)
                     .padding(.horizontal, row.inset)
                     .padding(.top, row.top)
@@ -1662,7 +1674,7 @@ private struct OverlayContent: View {
             if browseResults { summaryNeighbor(indices.next.first, previous: false) }
             if height >= 150 { pinnedFooter.frame(height: 20) }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, OverlayMetrics.outerPadding)
         .frame(width: constrainedSize.width, height: max(0, height))
         .measureForCardProbe("summary")
         .clipped()
