@@ -1068,9 +1068,42 @@ private struct TrackerChoiceView: View {
         return choice.verified ? "Several trackers have this project." : "This project isn’t in the local list. Where should Nuncid check?"
     }
 
-    private var columns: [GridItem] {
-        let pair = compact && choice.options.count == 2 && choice.options.allSatisfy { $0.rawValue.count <= 12 }
-        return Array(repeating: GridItem(.flexible(), spacing: 4), count: pair ? 2 : 1)
+    private var paired: Bool {
+        compact && choice.options.count == 2 && choice.options.allSatisfy { $0.rawValue.count <= 12 }
+    }
+
+    private var options: some View {
+        ForEach(choice.options.indices, id: \.self) { index in
+            let tracker = choice.options[index]
+            let active = choice.highlighted == index
+            Button {
+                choice.answer(choice.id, tracker)
+            } label: {
+                HStack(spacing: compact ? 5 : 8) {
+                    if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
+                    Text(verbatim: label(for: tracker))
+                        .font(.system(size: compact ? 11 : 13, weight: .medium, design: .monospaced))
+                        .multilineTextAlignment(.leading).fixedSize()
+                        .measureForCardProbe(active ? "selectedTrackerName" : "trackerName\(index)")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, compact ? 7 : 10).frame(height: rowHeight)
+                .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
+                            in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .background {
+                if active {
+                    TrackerSelectionMarker(selection: choice.selection, index: index)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .measureForCardProbe("option\(index)")
+        }
     }
 
     var body: some View {
@@ -1094,42 +1127,16 @@ private struct TrackerChoiceView: View {
                 Text(explanation).font(.callout).settingsInstruction()
             }
             ScrollView {
-                LazyVGrid(columns: columns, spacing: TrackerRowReveal.spacing) {
-                    ForEach(choice.options.indices, id: \.self) { index in
-                        let tracker = choice.options[index]
-                        let active = choice.highlighted == index
-                        Button {
-                            choice.answer(choice.id, tracker)
-                        } label: {
-                            HStack(spacing: compact ? 5 : 8) {
-                                if !compact { Image(systemName: "tray").foregroundStyle(.secondary) }
-                                Text(verbatim: label(for: tracker))
-                                    .font(.system(size: compact ? 11 : 13, weight: .medium, design: .monospaced))
-                                    .multilineTextAlignment(.leading).fixedSize()
-                                    .measureForCardProbe(active ? "selectedTrackerName" : "trackerName\(index)")
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Image(systemName: active ? "return" : "chevron.right").foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, compact ? 7 : 10).frame(height: rowHeight)
-                            .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
-                                        in: RoundedRectangle(cornerRadius: 7))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Look up \(choice.key) on \(tracker.rawValue)")
-                        .accessibilityAddTraits(active ? .isSelected : [])
-                        .background {
-                            if active {
-                                TrackerSelectionMarker(selection: choice.selection, index: index)
-                                    .allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        .measureForCardProbe("option\(index)")
+                Group {
+                    if paired {
+                        HStack(spacing: TrackerRowReveal.spacing) { options }
+                    } else {
+                        LazyVStack(spacing: TrackerRowReveal.spacing) { options }
                     }
                 }
                 .background {
                     TrackerRowReveal(selection: choice.selection, request: choice.reveal,
-                                     row: choice.highlighted.map { $0 / columns.count }, height: rowHeight)
+                                     row: choice.highlighted.map { paired ? 0 : $0 }, height: rowHeight)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
